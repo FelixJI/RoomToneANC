@@ -10,7 +10,7 @@ jobs:
   required:
     name: required
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -32,7 +32,11 @@ jobs:
           c++ -DROOMTONE_LAUNCHER=1 -std=c++17 -Wall -Wextra -Werror tests/launcher/test.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-launcher && /tmp/test-launcher
           c++ -DROOMTONE_LAUNCHER=1 -std=c++17 -Wall -Wextra -Werror -pedantic -pthread -Ifirmware/ui tests/ui/test.cpp -o /tmp/launcher-ui
           /tmp/launcher-ui
-      - name: V7 / V16 双板三形态隔离构建、内存预算和失败路径
+      - name: 验证共享调度、块期限和启动失败清理
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/scheduler/test.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-scheduler
+          /tmp/test-scheduler
+      - name: V7 / V16 双板三形态默认与集成构建、内存预算和失败路径
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware dsp
