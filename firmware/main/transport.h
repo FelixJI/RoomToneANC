@@ -1,6 +1,7 @@
 #pragma once
 #include "port.h"
 #include "es8311.h"
+#include "bus.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "freertos/FreeRTOS.h"
@@ -84,15 +85,9 @@ class I2s {
     }
 
     bool prepare_codec() {
-        i2c_master_bus_config_t cfg{};
-        cfg.i2c_port = I2C_NUM_0;
-        cfg.sda_io_num = gpio_num_t(Board::sda);
-        cfg.scl_io_num = gpio_num_t(Board::scl);
-        cfg.clk_source = I2C_CLK_SRC_DEFAULT;
-        cfg.glitch_ignore_cnt = 7;
-        cfg.flags.enable_internal_pullup = true;
-        return i2c_new_master_bus(&cfg, &bus_) == ESP_OK &&
-               Board::prepare(bus_, amp_, codec_);
+        // Shared I2C0: the panel keyboard holds the same bus (board/bus.h).
+        bus_ = shared_bus::I2c<Board>::acquire();
+        return bus_ && Board::prepare(bus_, amp_, codec_);
     }
 
     Reason transfer(esp_err_t result, size_t bytes) const {
@@ -172,7 +167,7 @@ public:
         const bool codec_clear = codec_.detach();
         const bool amp_clear = amp_.detach();
         if (!codec_clear || !amp_clear) return false;
-        if (bus_ && i2c_del_master_bus(bus_) != ESP_OK) return false;
+        if (bus_ && !shared_bus::I2c<Board>::release(bus_)) return false;
         bus_ = nullptr;
         return tx_clear && rx_clear;
     }
