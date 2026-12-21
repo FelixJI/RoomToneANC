@@ -34,6 +34,19 @@ static launcher::Lifecycle lifecycle;
 #endif
 static runtime::Guard<Panel> guard;
 static runtime::Worker worker;
+#if ROOMTONE_STANDALONE
+#include "esp_heap_caps.h"
+#include <new>
+extern "C" bool roomtone_first_boot(bool test);
+extern "C" bool roomtone_release_audio() {
+    if (!web::port.exclusive || web::port.users.load()) return false;
+    worker.~Worker();
+    new (&worker) runtime::Worker{};
+    audio::Snapshot snap{};
+    return backend(audio::Action::reset,snap) && !snap.status.running && snap.status.digital_clear &&
+           snap.frame && snap.frame->input==audio::Block{} && snap.frame->output==audio::Block{};
+}
+#endif
 
 // Separate single-owner entry points. Pass value copies across task boundaries.
 extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
@@ -44,6 +57,10 @@ extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& tick
         input.error = audio::Reason::reset;
         return false;
     }
+#endif
+#if ROOMTONE_STANDALONE
+    web::Port::Lease active(web::port);
+    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
 #endif
     return runtime::capture(backend, action, ticket, input);
 }
@@ -58,6 +75,10 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
         return;
     }
 #endif
+#if ROOMTONE_STANDALONE
+    web::Port::Lease active(web::port);
+    if (web::port.exclusive) { result={}; result.fault="maintenance"; return; }
+#endif
     result = worker.process(ticket, input);
 }
 
@@ -65,6 +86,18 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
                                 const runtime::Result* completed, runtime::Dispatch& out) {
 #if ROOMTONE_LAUNCHER
     if (lifecycle.view().revoke) web::port.shutdown();
+#endif
+#if ROOMTONE_STANDALONE
+    static bool atom_released=false;
+    if (web::port.exclusive) {
+        out={};
+        if (signals.high) atom_released=true;
+        if (signals.stop || signals.reboot || signals.command==runtime::Command::Stop ||
+            !signals.panel_ok || signals.failure!=audio::Reason::none ||
+            (board==runtime::Board::Atom ? atom_released && !signals.high : signals.key==129))
+            web::port.shutdown();
+        return;
+    }
 #endif
     auto incoming = signals;
     web::port.receive(now, incoming);
@@ -89,7 +122,20 @@ extern "C" void app_main() {
     runtime::Signals boot{{board, 1, audio::rate, 1, 1, 0}};
     runtime::Dispatch out{};
     roomtone_protect(0, boot, nullptr, out);
-    if (out.ticket.mode != ui::Mode::Muted || out.ticket.applied != runtime::IQ{})
-        __builtin_trap();
-    for (float x : out.output) if (x != 0) __builtin_trap();
+    const bool muted=out.ticket.mode==ui::Mode::Muted && out.ticket.applied==runtime::IQ{} &&
+                     out.output==audio::Block{} && !guard.calibrated() && !guard.snapshot().grants;
+#if ROOMTONE_STANDALONE
+    // Exercise the real protection branch without invoking a transport.
+    static runtime::Guard<Panel> probe;
+    boot.stop=true;
+    probe.tick(0,boot,nullptr,out);
+    const bool healthy=muted && probe.mode()==ui::Mode::Locked && out.output==audio::Block{} &&
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)>=128*1024;
+    if (!roomtone_first_boot(healthy)) {
+        web::port.exclusive=1; // fail closed, require external USB recovery
+        web::port.shutdown();
+    }
+#else
+    if (!muted) __builtin_trap();
+#endif
 }

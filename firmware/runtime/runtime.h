@@ -126,6 +126,7 @@ struct Dispatch {
     audio::Block output{}; // Offline sink only. Never passed to the hardware TX.
     ui::Frame frame{};
     bool draw{};
+    unsigned maintenance{};
 #if ROOMTONE_LAUNCHER
     bool exit_requested{};
 #endif
@@ -258,13 +259,13 @@ public:
         if (remote && !panel_.offered()) {
             auto expected = displayed_offer_;
             if (!s.offer->compare_exchange_strong(expected, 0) &&
-                (request == ui::Request::Enable || request == ui::Request::Continuous))
+                (request == ui::Request::Maintain || request == ui::Request::Enable || request == ui::Request::Continuous))
                 request = ui::Request::None;
         }
         if (s.offer && s.offer_id && !remote && displayed_offer_ != s.offer_id) {
             displayed_offer_ = s.offer_id;
-            if (mode_ != Mode::Listening || !calibrated_ || request != ui::Request::None ||
-                s.command != Command::None || s.key || !s.high || !panel_.offer(s.offer_id & 1)) {
+            if (mode_ != Mode::Listening || (!(s.offer_id & 2) && !calibrated_) || request != ui::Request::None ||
+                s.command != Command::None || s.key || !s.high || !panel_.offer(s.offer_id)) {
                 auto expected = s.offer_id;
                 s.offer->compare_exchange_strong(expected, 0);
             }
@@ -302,6 +303,9 @@ public:
         } else if (result->fault) {
             ++drops_;
             enter(Mode::Locked, now, result->fault);
+        } else if (mode_ == Mode::Listening && request == ui::Request::Maintain && remote) {
+            enter(Mode::Muted, now, "maintenance");
+            out.maintenance = displayed_offer_;
         } else {
             estimate_ = result->estimate;
             power_ = result->power;

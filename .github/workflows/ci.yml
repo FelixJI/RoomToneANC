@@ -19,6 +19,8 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/audio/test.cpp -o /tmp/audio-test
           /tmp/audio-test
+      - name: V17 独立版维护互斥、备用槽与首启回滚
+        run: c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/update/test.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-update && /tmp/test-update
       - name: 验证 Web 会话、实体确认、临时 TLS 与双视口
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/web/test.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-web && /tmp/test-web

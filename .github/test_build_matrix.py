@@ -72,6 +72,23 @@ def main(commit):
         reject(name, error, check)
         path.write_bytes(saved)
 
+    # Inject each remaining layout fault into one artifact, then restore it.
+    for label, path, error, fault in [
+            ("wrong flash size", adv / "build/config/sdkconfig.json", "wrong flash size",
+             lambda raw: json.dumps({**json.loads(raw), "ESPTOOLPY_FLASHSIZE": "4MB"}).encode()),
+            ("wrong USB layout", adv / "build/flasher_args.json", "wrong USB layout",
+             lambda raw: json.dumps({**json.loads(raw), "flash_files": {
+                 k: v for k, v in json.loads(raw)["flash_files"].items() if k != "0xd000"}}).encode()),
+            ("wrong initial otadata", adv / "build/ota_data_initial.bin", "wrong initial otadata",
+             lambda raw: bytes(len(raw))),
+            ("Launcher rollback", Path(matrix.LAUNCHER, "firmware/build/config/sdkconfig.json"),
+             "unexpected rollback", lambda raw: json.dumps(
+                 {**json.loads(raw), "BOOTLOADER_APP_ROLLBACK_ENABLE": True}).encode())]:
+        saved = path.read_bytes()
+        path.write_bytes(fault(saved))
+        reject(label, error, check)
+        path.write_bytes(saved)
+
     manifest = dist / "manifest.json"
     records = json.loads(manifest.read_text())
     records["cardputer_adv"]["board"] = "atoms3r_v1b_a166"

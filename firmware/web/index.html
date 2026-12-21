@@ -113,6 +113,16 @@ footer{padding:8px 16px 20px;font-size:.75rem;color:var(--muted);text-align:cent
     </div>
     <p class="note confirm"><strong>设备确认　</strong>单次、持续等可能发声的操作须在设备上限时确认，设备屏幕会显示即将执行的动作，超时、重复、旧会话或乱序的请求均无效。</p>
     <p class="note warn"><strong>停止</strong>立即撤权，无需二次确认，但网页停止不能代替本机急停，设备按键与保护始终优先，本页不承诺网络急停时延。断网不影响本机已确认的安全逻辑。</p>
+    <section id="maintenance" hidden>
+      <h2 class="mt">独立版维护</h2>
+      <p id="target"></p>
+      <input id="image" type="file" accept=".bin" aria-label="选择本板签名应用镜像">
+      <div class="row mt">
+        <button id="prepare" type="button" data-cmd="maintain" class="needs">请求维护</button>
+        <button id="upload" type="button" disabled>上传并校验</button>
+      </div>
+      <p id="progress" role="status">仅监听时可申请，进入维护后须重启才能继续使用。</p>
+    </section>
     <div class="row mt"><button type="button" id="export">导出本次摘要</button></div>
     <p class="note">只导出本次匿名摘要，不含原始声音、设备标识或精确时间。</p>
   </section>
