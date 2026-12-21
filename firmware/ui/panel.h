@@ -89,9 +89,10 @@ inline Text render(const Frame& frame) {
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us", s.remaining);
     std::snprintf(text.lines, sizeof text.lines,
-                  "%s%s\n> %s\n%.16s\n%s\nCal %s %s\nEvents %llu", mode, window, action,
+                  "%s%s\n> %s\n%.16s\n%s\nCal %s %s\nEvents %llu\nDrop %u Fault %llu", mode, window, action,
                   s.reason ? s.reason : "", data, s.calibrated ? "Y" : "N",
-                  s.valid ? "Locked" : s.candidate ? "Candidate" : "--", (unsigned long long)a.events);
+                  s.valid ? "Locked" : s.candidate ? "Candidate" : "--", (unsigned long long)a.events,
+                  unsigned(a.drops), (unsigned long long)a.faults);
     return text;
 }
 
@@ -225,7 +226,7 @@ public:
         case 21: if (mode == Mode::Locked) select(Choice::Reset); break;
         case 25: select(Choice::Status, false); break;
         case 35:
-            if (mode == Mode::Listening || mode == Mode::Controlling) {
+            if (mode == Mode::Listening || mode == Mode::Controlling || mode == Mode::Locked) {
                 age_ = choice_ == Choice::History ? (age_ + 1) % 16 : 0;
                 select(Choice::History);
             }

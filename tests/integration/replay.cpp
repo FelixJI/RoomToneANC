@@ -590,6 +590,37 @@ void sessions() {
     }
 }
 
+void summary_controls() {
+    scenario = "summary_controls";
+    for (bool manual : {true, false}) {
+        Guard<ui::Adv> g;
+        Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};
+        s.ready = true;
+        Result r{};
+        Dispatch d{};
+        for (at = 0; at <= 126; ++at) {
+            s.key = at == 30 ? 169 : at == 31 ? 41 : at == 65 ? 195 : at == 66 ? 67 :
+                    at == 80 ? 163 : at == 81 ? 35 : 0;
+            s.stop = manual && at == 75;
+            if (!manual && at == 75) s.failure = audio::Reason::timeout;
+            else s.failure = audio::Reason::none;
+            g.tick(at * block, s, &r, d);
+            s.displayed = d.draw ? d.frame.revision : 0;
+            r.session = d.ticket.session;
+            r.first = d.ticket.first;
+            r.estimate.valid = true;
+            r.estimate.hz = 100;
+            r.power = 0.01;
+            if (at == 64) require(g.summary().total == 64*block, "missing history");
+            if (at == 65) require(g.summary().total == block && g.summary().count == 1, "clear");
+            require(g.mode() == (at < 75 ? Mode::Listening : Mode::Locked) && !g.snapshot().grants &&
+                    d.output == audio::Block{}, "summary changed mode or output");
+            if (at == 126) require(d.draw && d.frame.choice == ui::Choice::History &&
+                std::strstr(ui::render(d.frame).lines, manual ? "Drop 0 Fault 0" : "Drop 1 Fault 1"), "locked history");
+        }
+    }
+}
+
 void permissions() {
     using namespace diagnostics;
     scenario = "permissions";
@@ -794,6 +825,7 @@ int main() {
         frequency_cases();
         faults();
         test_trends();
+        summary_controls();
         std::cout << "V15 trends=" << sizeof(ui::Trends) << " frame=" << sizeof(ui::Frame) << std::endl;
         sessions();
         permissions();

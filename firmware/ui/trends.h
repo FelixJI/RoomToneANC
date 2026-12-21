@@ -41,12 +41,12 @@ public:
         epoch_ = now;
     }
     void update(Clock now, bool valid, float hz, float mic_db, bool external,
-                std::uint32_t drops, bool locked) {
+                std::uint32_t drops, bool locked, bool manual = false) {
         if (!initialized_) clear(now);
         if (!seen_) baseline_ = drops;
         if (seen_ && now - prev_ != 128) finish(prev_ + 128);
         prev_ = now;
-        if (locked && !locked_) ++s_.faults;
+        if (locked && !locked_ && !manual) ++s_.faults;
         locked_ = locked;
         s_.drops = drops - baseline_;
         valid = valid && !locked && std::isfinite(mic_db) && hz >= 95 && hz <= 105;

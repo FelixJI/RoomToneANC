@@ -214,6 +214,7 @@ class Guard {
     }
 
 public:
+    // Guard owner only. Publish value copies to asynchronous consumers.
     ui::Summary summary() const { return trends_.summary(); }
     ui::Point recent(unsigned age) const { return trends_.recent(age); }
     Mode mode() const { return mode_; }
@@ -384,7 +385,8 @@ public:
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
             if (clear) trends_.clear(now);
             if (mode_ != Mode::Muted)
-                trends_.update(now, status.valid, status.hz, status.relative_db, status.external, drops_, mode_ == Mode::Locked);
+                trends_.update(now, status.valid, status.hz, status.relative_db, status.external, drops_,
+                               mode_ == Mode::Locked, reason_ && std::strcmp(reason_, "stop") == 0);
             status.summary = trends_.summary();
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);
