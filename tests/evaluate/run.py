@@ -1,0 +1,447 @@
+"""Exercise the offline measurement rehearsal from the repository root.
+
+python3 tests/evaluate/run.py -v
+Synthetic data only: fixed hand-computed values, temporary directories, no device access.
+The formal docs/measurements.csv must stay byte-identical throughout.
+"""
+import csv
+import io
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "host"))
+from evaluate import bench  # noqa: E402
+from evaluate.attenuation import FIELDS, InvalidHeader, MissingField, attenuation, parse_power  # noqa: E402
+from evaluate.groups import CONFIG, MixedConfiguration, evaluate_groups, summarize  # noqa: E402
+
+TABLE = ROOT / "docs" / "measurements.csv"
+ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+EXPECTED_NARROW = 10 * math.log10(1 / 0.25)   # +6.0206 dB, independent of the tool
+EXPECTED_WIDE = 10 * math.log10(1 / 0.5)      # +3.0103 dB
+
+
+def make_row(**overrides):
+    row = {name: "" for name in FIELDS}
+    row.update(事件代号="E1", 组号="1", 测点="P0", 相对横移_cm="0", 板型="boardA", 固件提交="abc1234",
+               校准代号="cal1", 音量档="3", 增益固定="是", 关前主峰_Hz="99.6", 关后主峰_Hz="99.6", 中心_Hz="99.6",
+               关前窄带功率="1", 开启窄带功率="0.25", 关后窄带功率="1", 窄带衰减_dB="",
+               关前宽带功率="1", 开启宽带功率="0.5", 关后宽带功率="1", 宽带衰减_dB="",
+               关前突出度_dB="15", 关后突出度_dB="15", 有效时长每段_s="20", 掉块数="0", 保护原因="",
+               有效性="", 无效原因="", 备注="SIMULATED 合成")
+    row.update(overrides)
+    return row
+
+
+def to_csv(rows):
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=FIELDS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
+
+def cli(*args, stdin=None):
+    return subprocess.run([sys.executable, "-m", "host.evaluate", *args], input=stdin, capture_output=True,
+                          text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+
+
+def qualified(event, group, point, narrow_on=0.25, wide_on=0.5):
+    offset = {"P0": "0", "PL": "-20", "PR": "20", "P1": "40"}[point]
+    return make_row(事件代号=event, 组号=str(group), 测点=point, 相对横移_cm=offset,
+                    开启窄带功率=str(narrow_on), 开启宽带功率=str(wide_on))
+
+
+def qualified_set():
+    rows = []
+    for point in ("P0", "PL", "PR", "P1"):
+        rows += [qualified("E1", 1, point), qualified("E1", 2, point), qualified("E2", 1, point)]
+    return rows
+
+
+class Attenuation(unittest.TestCase):
+    def test_reference_powers_give_plus_six_db(self):
+        out = attenuation(make_row())
+        self.assertAlmostEqual(out["narrow_db"], EXPECTED_NARROW, places=9)
+        self.assertAlmostEqual(out["narrow_db"], 6.02, places=2)
+        self.assertAlmostEqual(out["wide_db"], EXPECTED_WIDE, places=9)
+        self.assertTrue(out["valid"], out["reasons"])
+        self.assertGreater(out["narrow_db"], 0, "正号表示改善")
+
+    def test_db_inputs_convert_back_to_linear(self):
+        row = make_row(关前窄带功率="0dB", 开启窄带功率="-6.0206", 关后窄带功率="0 dB",
+                       关前宽带功率="10 db", 开启宽带功率="6.9897dB", 关后宽带功率="10dB")
+        out = attenuation(row, unit="db")
+        self.assertTrue(out["valid"], out["reasons"])
+        self.assertAlmostEqual(out["narrow_db"], EXPECTED_NARROW, places=3)
+        self.assertAlmostEqual(out["wide_db"], EXPECTED_WIDE, places=3)
+        self.assertEqual(parse_power("触底"), (0.0, True))
+        self.assertEqual(parse_power(""), (0.0, True))
+        self.assertEqual(parse_power("nan"), (0.0, True))
+        self.assertEqual(parse_power("inf"), (0.0, True))
+        self.assertEqual(parse_power("-1"), (0.0, True))
+
+    def test_zero_and_floor_values(self):
+        on = attenuation(make_row(开启窄带功率="0"))
+        self.assertFalse(on["valid"])
+        self.assertIsNone(on["narrow_db"], "零值不得给出数值衰减")
+        self.assertIn("narrow开启窗零值,仅报测量下限", on["reasons"])
+        pre = attenuation(make_row(关前宽带功率="触底"))
+        self.assertFalse(pre["valid"])
+        self.assertIn("wide关窗零值或触底", pre["reasons"])
+        self.assertIsNone(pre["wide_db"])
+
+    def test_non_finite_values(self):
+        for field, value in (("关后主峰_Hz", "nan"), ("有效时长每段_s", "inf"), ("关前突出度_dB", "-inf")):
+            out = attenuation(make_row(**{field: value}))
+            self.assertFalse(out["valid"])
+            self.assertIn("非有限值", out["reasons"])
+        bad = attenuation(make_row(中心_Hz="abc"))
+        self.assertFalse(bad["valid"])
+        self.assertEqual(bad["reasons"], ["无法解析:中心_Hz"], "只报字段名，不回显单元格内容")
+
+    def test_missing_column(self):
+        row = make_row()
+        del row["关后宽带功率"]
+        with self.assertRaises(MissingField) as caught:
+            attenuation(row)
+        self.assertEqual(str(caught.exception), "关后宽带功率")
+
+    def test_gain_protection_drops_duration(self):
+        self.assertIn("增益变化", attenuation(make_row(增益固定="否"))["reasons"])
+        self.assertIn("增益变化", attenuation(make_row(增益固定=""))["reasons"])
+        self.assertIn("保护触发", attenuation(make_row(保护原因="急停"))["reasons"])
+        self.assertNotIn("急停", " ".join(attenuation(make_row(保护原因="急停"))["reasons"]))
+        self.assertIn("掉块", attenuation(make_row(掉块数="1"))["reasons"])
+        self.assertFalse(attenuation(make_row(掉块数="1"))["valid"])
+        for seconds, valid in (("10", False), ("20", True), ("9.99", False), ("20.01", False), ("0", False)):
+            out = attenuation(make_row(有效时长每段_s=seconds))
+            self.assertEqual(out["valid"], valid, seconds)
+            self.assertEqual("时长" in out["reasons"], not valid, seconds)
+
+    def test_threshold_equalities(self):
+        self.assertTrue(attenuation(make_row(关后主峰_Hz="99.8", 中心_Hz="99.7"))["valid"], "频差恰 0.2 Hz")
+        self.assertIn("频差>0.2Hz", attenuation(make_row(关后主峰_Hz="99.81", 中心_Hz="99.705"))["reasons"])
+        edge = 10 ** -0.2   # exactly 2 dB below the pre window
+        self.assertTrue(attenuation(make_row(关后窄带功率=str(edge)))["valid"], "基线差恰 2 dB")
+        self.assertIn("narrow基线差>2dB", attenuation(make_row(关后窄带功率=str(10 ** -0.21)))["reasons"])
+        self.assertTrue(attenuation(make_row(关前突出度_dB="10"))["valid"], "突出度恰 10 dB")
+        self.assertIn("突出度<10dB", attenuation(make_row(关前突出度_dB="9.99"))["reasons"])
+
+    def test_center_frequency(self):
+        self.assertIn("中心频率", attenuation(make_row(中心_Hz="100.5"))["reasons"])
+        self.assertIn("中心频率", attenuation(make_row(关前主峰_Hz="94", 关后主峰_Hz="94", 中心_Hz="94"))["reasons"])
+
+    def test_recorded_values_are_cross_checked(self):
+        self.assertIn("narrow衰减记录不符", attenuation(make_row(窄带衰减_dB="-6.02"))["reasons"], "错误符号须被拒绝")
+        self.assertIn("narrow衰减记录不符", attenuation(make_row(窄带衰减_dB="nan"))["reasons"])
+        self.assertIn("narrow衰减记录不符", attenuation(make_row(窄带衰减_dB="abc"))["reasons"])
+        self.assertTrue(attenuation(make_row(窄带衰减_dB="6.02", 宽带衰减_dB="3.01"))["valid"])
+        self.assertIn("记录标无效", attenuation(make_row(有效性="无效"))["reasons"])
+        reasons = attenuation(make_row(增益固定="否", 有效性="有效"))["reasons"]
+        self.assertIn("有效性记录不符", reasons)
+
+    def test_row_is_not_mutated(self):
+        row = make_row()
+        before = dict(row)
+        attenuation(row)
+        self.assertEqual(row, before)
+
+    def test_extra_duplicate_or_sensitive_columns_are_refused(self):
+        row = make_row()
+        row["备注2"] = "x"
+        with self.assertRaises(InvalidHeader) as caught:
+            attenuation(row)
+        self.assertEqual(caught.exception.problems, ["未知列:#29"])
+        row = make_row()
+        row["设备ID"] = "x"
+        with self.assertRaises(InvalidHeader) as caught:
+            attenuation(row)
+        self.assertEqual(caught.exception.problems, ["敏感列:#29"])
+        row = make_row()
+        del row["掉块数"]
+        with self.assertRaises(MissingField) as caught:
+            attenuation(row)
+        self.assertEqual(str(caught.exception), "掉块数")
+
+
+class Groups(unittest.TestCase):
+    def test_qualified_sample_passes_in_simulation(self):
+        report = summarize(qualified_set())
+        self.assertEqual(report["mode"], "SIMULATED")
+        self.assertEqual(report["verdict"], "SIMULATED_PASS")
+        for name in ("P0", "PL", "PR", "P1"):
+            entry = report["positions"][name]
+            self.assertEqual((entry["valid_groups"], entry["events"]), (3, ["E1", "E2"]), name)
+            self.assertEqual(entry["verdict"], "SIMULATED_PASS", name)
+            self.assertAlmostEqual(entry["median_narrow_db"], EXPECTED_NARROW, places=9)
+            self.assertEqual(len(entry["groups"]), 3, "有效与无效组都保留")
+        self.assertEqual(report["worst_position"], "P0")
+
+    def test_neighbor_increase_fails_v4(self):
+        rows = qualified_set()
+        rows[3] = qualified("E1", 1, "PL", narrow_on=10 ** 0.31)   # +3.1 dB increase
+        report = summarize(rows)
+        self.assertEqual(report["positions"]["PL"]["verdict"], "FAIL")
+        self.assertEqual(report["positions"]["PL"]["failures"], ["V4增噪>3dB"])
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertEqual(report["positions"]["PL"]["worst_group"][4], "PL")
+        rows[3] = qualified("E1", 1, "PL", narrow_on=10 ** 0.3)   # exactly +3 dB, still allowed
+        self.assertEqual(summarize(rows)["positions"]["PL"]["verdict"], "SIMULATED_PASS")
+        rows[6] = qualified("E1", 1, "PR", wide_on=10 ** 0.31)
+        self.assertIn("V4增噪>3dB", summarize(rows)["positions"]["PR"]["failures"], "宽带增噪同样拒绝")
+
+    def test_target_thresholds(self):
+        rows = qualified_set()
+        for i in range(3):
+            rows[i] = qualified("E1" if i < 2 else "E2", i + 1 if i < 2 else 1, "P0", narrow_on=10 ** -0.6)
+        self.assertEqual(summarize(rows)["positions"]["P0"]["verdict"], "SIMULATED_PASS", "中位数恰 6 dB")
+        rows[1] = qualified("E1", 2, "P0", narrow_on=10 ** -0.29)
+        rows[2] = qualified("E2", 1, "P0", narrow_on=10 ** -0.29)
+        entry = summarize(rows)["positions"]["P0"]
+        self.assertEqual(sorted(entry["failures"]), ["V3中位数<6dB", "V3单组<3dB"])
+        rows = qualified_set()
+        rows[1] = qualified("E1", 2, "P0", narrow_on=10 ** -0.3)
+        self.assertEqual(summarize(rows)["positions"]["P0"]["verdict"], "SIMULATED_PASS", "单组恰 3 dB")
+
+    def test_insufficient_evidence(self):
+        report = summarize(qualified_set()[:2])
+        entry = report["positions"]["P0"]
+        self.assertEqual(entry["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(entry["missing_evidence"], ["有效组不足3", "独立事件不足2"])
+        self.assertEqual(report["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(report["positions"]["PL"]["missing_evidence"], ["测点缺记录"])
+        neighbors = [qualified("E1", i, "PL") for i in range(3)]
+        self.assertEqual(summarize(neighbors)["positions"]["PL"]["verdict"], "SIMULATED_PASS")
+        self.assertFalse(attenuation(make_row(开启窄带功率="bad"))["valid"])
+        self.assertFalse(attenuation(make_row(开启宽带功率="99999db"))["valid"])
+        same_event = [qualified("E1", i, "P0") for i in range(3)]
+        self.assertEqual(summarize(same_event)["positions"]["P0"]["missing_evidence"], ["独立事件不足2"])
+
+    def test_invalid_groups_are_retained_with_reasons(self):
+        rows = qualified_set()
+        rows[0] = qualified("E1", 1, "P0", narrow_on=0.25)
+        rows[0]["增益固定"] = "否"
+        report = summarize(rows)
+        entry = report["positions"]["P0"]
+        self.assertEqual(len(entry["groups"]), 3)
+        self.assertEqual(entry["valid_groups"], 2)
+        self.assertEqual(entry["invalid_reasons"], {"增益变化": 1})
+        self.assertEqual(entry["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(len(report["groups"]), len(rows))
+
+    def test_duplicates_are_rejected_not_merged(self):
+        rows = qualified_set()
+        rows.append(dict(rows[0]))
+        report = summarize(rows)
+        dupes = [g for g in report["groups"] if "重复组" in g["reasons"]]
+        self.assertEqual(len(dupes), 2)
+        self.assertFalse(any(g["valid"] for g in dupes))
+        self.assertEqual(report["positions"]["P0"]["valid_groups"], 2)
+        self.assertIn("重复组", report["positions"]["P0"]["invalid_reasons"])
+
+    def test_mixed_configurations_are_refused_without_values(self):
+        rows = qualified_set()
+        rows[3]["板型"] = "boardB"
+        with self.assertRaises(MixedConfiguration) as caught:
+            evaluate_groups(rows)
+        self.assertEqual(caught.exception.count, 2)
+        self.assertEqual(caught.exception.columns, ["板型"])
+        self.assertNotIn("boardB", str(caught.exception))
+        for name in CONFIG:
+            rows = qualified_set()
+            rows[3][name] = "other"
+            with self.assertRaises(MixedConfiguration, msg=name) as caught:
+                summarize(rows)
+            self.assertEqual(caught.exception.columns, [name])
+            self.assertNotIn("other", str(caught.exception))
+        self.assertEqual(len(CONFIG), 4)
+
+    def test_position_and_event_isolation(self):
+        report = summarize(qualified_set())
+        keys = {g["key"] for g in report["groups"]}
+        self.assertEqual(len(keys), 12, "同一事件在不同测点或不同组号算不同组")
+        self.assertEqual({k[4] for k in keys}, {"P0", "PL", "PR", "P1"})
+
+
+class Bench(unittest.TestCase):
+    def test_precheck_is_simulated_and_anonymous(self):
+        for board in bench.BOARDS:
+            for issue in bench.ISSUES:
+                data = bench.precheck(board, issue)
+                self.assertEqual(data["mode"], "SIMULATED")
+                self.assertTrue(all(i["real"] == "待实测" for i in data["items"]))
+                self.assertTrue(all(r["real"] == "待实测" for r in data["timeline"]))
+                self.assertEqual(data["verdict"], "EVIDENCE_MISSING")
+                self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+                self.assertTrue(bench.assert_anonymous(data))
+                self.assertEqual(data["config"]["build_target"], board)
+                self.assertEqual([p["point"] for p in data["layout"]], ["P0", "PL", "PR", "P1"])
+        self.assertEqual(set(bench.ISSUES), {"#7", "#16", "#30", "#32"})
+
+    def test_timeline_covers_stop_recovery_and_checks(self):
+        data = bench.precheck("cardputer_adv", "#30")
+        checks = {r["check"] for r in data["timeline"]}
+        self.assertTrue({"V5", "V6", "V9", "V10"} <= checks, checks)
+        text = json.dumps(data, ensure_ascii=False)
+        for needle in ("人工复位", "校准作废", "1600 样本", "32000 样本", "30 min", "旧帧残留", "掉块"):
+            self.assertIn(needle, text)
+        self.assertTrue(data["missing"])
+        self.assertIn("重测", data["retest_rule"])
+        v6 = [r for r in data["timeline"] if r["step"].startswith("连续 30")]
+        self.assertEqual(v6[0]["sample"], 30 * 60 * 16000)
+
+    def test_record_uses_formal_header_and_recomputes(self):
+        for board in bench.BOARDS:
+            data = bench.record(board, "#32")
+            self.assertEqual(data["mode"], "SIMULATED")
+            row = data["rows"][0]
+            self.assertEqual(list(row), FIELDS)
+            self.assertIn("SIMULATED", row["备注"])
+            out = attenuation(row)
+            self.assertTrue(out["valid"], out["reasons"])
+            self.assertAlmostEqual(out["narrow_db"], EXPECTED_NARROW, places=9)
+        for point in ("PL", "PR", "P1"):
+            self.assertEqual(bench.record("atoms3r_v1b_a166", "#7", point=point)["rows"][0]["测点"], point)
+
+    def test_retest_never_yields_real_pass(self):
+        data = bench.precheck("atoms3r_v1b_a166", "#16")
+        for item in data["items"] + data["timeline"]:
+            item["simulated"] = "SIMULATED_PASS"
+            item["real"] = "SIMULATED_PASS"   # 仅合成演练可填；实测流程不得这样填
+        self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+        self.assertNotIn("PASS", bench.VERDICTS)
+        data["items"][0]["real"] = "PASS"
+        with self.assertRaises(ValueError):
+            bench.retest(data)
+        data["items"][0]["real"] = "FAIL"
+        self.assertEqual(bench.retest(data), "FAIL")
+        del data["mode"]
+        with self.assertRaises(ValueError):
+            bench.retest(data)
+
+    def test_anonymity_guard(self):
+        with self.assertRaises(ValueError):
+            bench.assert_anonymous(dict(mode="SIMULATED", config={"设备ID": "x"}))
+        with self.assertRaises(ValueError):
+            bench.assert_anonymous(dict(mode="SIMULATED", timeline=[{"timestamp": 1}]))
+        self.assertTrue(bench.assert_anonymous(dict(mode="SIMULATED", sample=1600)))
+
+
+class CommandLine(unittest.TestCase):
+    def test_recompute_exit_codes_and_output(self):
+        result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["mode"], report["verdict"]), ("SIMULATED", "SIMULATED_PASS"))
+        text = cli("recompute", "-", stdin=to_csv(qualified_set()[:1]))
+        self.assertEqual(text.returncode, 0)
+        self.assertIn("EVIDENCE_MISSING", text.stdout)
+        self.assertIn("不代表实机", text.stdout)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rows.csv"
+            path.write_text(to_csv(qualified_set()[:4]), encoding="utf-8")
+            out = Path(tmp) / "report.json"
+            result = cli("recompute", str(path), "--json", "--output", str(out))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["verdict"], "EVIDENCE_MISSING")
+
+    def test_recompute_rejections(self):
+        rows = qualified_set()
+        rows[3]["固件提交"] = "other-secret-sha"
+        mixed = cli("recompute", "-", stdin=to_csv(rows))
+        self.assertEqual(mixed.returncode, 1)
+        self.assertIn("拒绝混用: 2 种配置, 差异列: 固件提交", mixed.stderr)
+        self.assertNotIn("other-secret-sha", mixed.stderr)
+        lines = to_csv(qualified_set()[:1]).splitlines()
+        reader = csv.DictReader(lines)
+        fields = reader.fieldnames
+        del fields[fields.index("掉块数")]
+        missing = cli("recompute", "-", stdin=",".join(fields) + "\n")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("缺列:掉块数", missing.stderr)
+        self.assertEqual(cli("recompute", "-", stdin="not,a,header\n").returncode, 1)
+        self.assertEqual(cli("recompute", "-", stdin="").returncode, 1)
+        self.assertEqual(cli("recompute", str(ROOT / "nope.csv")).returncode, 1)
+
+    def test_header_rules(self):
+        header = to_csv(qualified_set()[:1]).splitlines()
+        duplicate = ",".join(header[0].split(",") + ["测点"])
+        result = cli("recompute", "-", stdin="\n".join([duplicate, header[1] + ",P0"]) + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("重复表头:#29", result.stderr)
+        unknown = ",".join(header[0].split(",") + ["房间号"])
+        result = cli("recompute", "-", stdin="\n".join([unknown, header[1] + ",x"]) + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("未知列:#29", result.stderr)
+        self.assertNotIn("房间号", result.stderr)
+        sensitive = ",".join(header[0].split(",") + ["设备ID"])
+        result = cli("recompute", "-", stdin="\n".join([sensitive, header[1] + ",x"]) + "\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("敏感列:#29", result.stderr)
+        ragged = cli("recompute", "-", stdin=header[0] + "\n" + header[1] + ",extra\n")
+        self.assertEqual(ragged.returncode, 1)
+        self.assertIn("列数不符:第2行", ragged.stderr)
+        self.assertNotIn("extra", ragged.stderr)
+        secret = make_row(中心_Hz="SECRET-DEVICE-123")
+        result = cli("recompute", "-", stdin=to_csv([secret]))
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("SECRET-DEVICE-123", result.stdout + result.stderr)
+        self.assertIn("无法解析:中心_Hz", result.stdout)
+
+    def test_formal_table_is_never_written(self):
+        before = TABLE.read_bytes()
+        refused = cli("recompute", "-", "--output", str(TABLE), stdin=to_csv(qualified_set()))
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("拒绝写入", refused.stderr)
+        self.assertNotIn(str(ROOT), refused.stderr, "错误不回显路径")
+        with TemporaryDirectory() as tmp:
+            self.assertEqual(cli("recompute", "-", "--output", str(ROOT / "docs" / "x.json"),
+                                 stdin=to_csv(qualified_set())).returncode, 2)
+            outside = ROOT / "build" / "evaluate" / "never.json"
+            self.assertEqual(cli("recompute", "-", "--output", str(outside), stdin=to_csv(qualified_set())).returncode, 2)
+            self.assertFalse(outside.exists())
+            target = Path(tmp) / "sim.json"
+            allowed = cli("recompute", "-", "--json", "--output", str(target), stdin=to_csv(qualified_set()))
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            first = target.read_bytes()
+            again = cli("recompute", "-", "--json", "--output", str(target), stdin=to_csv(qualified_set()[:1]))
+            self.assertEqual(again.returncode, 2, "不覆盖已有文件")
+            self.assertEqual(target.read_bytes(), first)
+        self.assertEqual(TABLE.read_bytes(), before)
+        self.assertEqual(len(TABLE.read_text(encoding="utf-8").strip().splitlines()), 1, "原表只保留表头")
+
+    def test_bench_template_and_retest(self):
+        result = cli("bench", "--board", "atoms3r_v1b_a166", "--issue", "#32")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("mode: SIMULATED", result.stdout)
+        self.assertIn("不代表实机", result.stdout)
+        self.assertIn(",".join(FIELDS), result.stdout)
+        self.assertIn("待实测", result.stdout)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bench.json"
+            path.write_text(json.dumps(bench.precheck("cardputer_adv", "#30"), ensure_ascii=False), encoding="utf-8")
+            retest = cli("bench", "--board", "cardputer_adv", "--issue", "#30", "--retest", str(path))
+            self.assertEqual(retest.returncode, 0, retest.stderr)
+            self.assertEqual(json.loads(retest.stdout)["verdict"], "EVIDENCE_MISSING")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["items"][0]["real"] = "PASS"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            forged = cli("bench", "--board", "cardputer_adv", "--issue", "#30", "--retest", str(path))
+            self.assertEqual(forged.returncode, 1)
+            self.assertIn("禁止生成实机通过记录", forged.stderr)
+        self.assertEqual(cli("bench", "--board", "unknown", "--issue", "#7").returncode, 2)
+        self.assertEqual(cli("bench", "--board", "cardputer_adv", "--issue", "#99").returncode, 2)
+        missing = cli("bench", "--board", "cardputer_adv", "--issue", "#7", "--retest", str(ROOT / "nope.json"))
+        self.assertEqual(missing.returncode, 1)
+        self.assertNotIn(str(ROOT), missing.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
