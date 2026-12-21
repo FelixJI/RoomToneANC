@@ -92,6 +92,31 @@ struct Button {
     }
 };
 
+void rapid_stop(Mode mode, int high_ticks) {
+    Button b;
+    b.ticks(true, 5);
+    b.tap();
+    if (mode == output) b.tap();
+    b.show();
+    b.ticks(false, 80);
+    auto expected = mode == output ? Request::Enable : Request::Calibrate;
+    assert(b.board.poll(b.t, listen, false).request == expected);
+    b.t += 160;
+    b.mode = mode;
+    if (high_ticks == 1) b.ticks(false, 5); // same press, no new edge
+    b.ticks(true, high_ticks);
+    auto event = b.board.poll(b.t, mode, false);
+    assert(event.request == Request::Stop && event.sample == b.t);
+    std::cout << (mode == output ? "control" : "calibration")
+              << " release ticks=" << high_ticks << " Stop@" << event.sample << '\n';
+    b.t += 160;
+    b.ticks(false, 2);
+    b.mode = lockout;
+    b.ticks(false, 100);
+    b.ticks(true, 5);
+    assert(b.show().choice == Choice::Status);
+}
+
 void atom() {
     Button at_boot;
     assert(at_boot.board.poll(0, output, false).request == Request::Stop);
@@ -210,6 +235,10 @@ void blocked(Mode mode) {
 int main() {
     adv();
     atom();
+    for (int ticks : {3, 1, 4}) {
+        rapid_stop(output, ticks);
+        rapid_stop(probe, ticks);
+    }
     blocked(output);
     blocked(probe);
 }

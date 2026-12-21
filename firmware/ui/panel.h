@@ -199,12 +199,17 @@ public:
             }
             return none;
         }
-        // A partial release cannot contribute to a continuous hold.
+        // One observed high re-arms the stop edge. Ordinary gestures
+        // still require a stable release before another press.
+        const bool falling = !down_ || releasing_;
         if (releasing_ && down_) pending_ = false;
         releasing_ = false;
+        if (falling && active(mode)) {
+            down_ = true;
+            return stop(now);
+        }
         if (!down_) {
             down_ = true;
-            if (active(mode)) return stop(now);
             if (!ready_) return none;
             if (!lit_) {
                 select(Choice::Status);
