@@ -23,8 +23,8 @@ static runtime::Guard<Panel> guard;
 static runtime::Worker worker;
 
 // Separate single-owner entry points. Pass value copies across task boundaries.
-extern "C" bool roomtone_audio(audio::Action action, runtime::Input& input) {
-    return runtime::capture(backend, action, input);
+extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
+    return runtime::capture(backend, action, ticket, input);
 }
 
 extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::Input& input,

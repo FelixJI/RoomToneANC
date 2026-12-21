@@ -137,11 +137,15 @@ struct Rig {
                 require(!prior.fault && std::abs(prior.proposal) > 0.1, "not a live result");
                 available = true;
             }
-            if (duplex.status().running) require(capture(backend, audio::Action::reset, input), "cleanup");
+            // A transport fault stops the port but retains its fault reason.
+            // Acknowledge that latch on manual reset even when already disabled.
+            const auto status = duplex.status();
+            if (status.running || (guard.mode() == Mode::Muted && status.reason != audio::Reason::reset))
+                require(capture(backend, audio::Action::reset, out.ticket, input), "cleanup");
             require(duplex.status().digital_clear, "pending transport");
             return;
         }
-        if (!duplex.status().running) require(capture(backend, audio::Action::start, input), "start");
+        if (!duplex.status().running) require(capture(backend, audio::Action::start, out.ticket, input), "start");
         for (unsigned i = 0; i < block; ++i) {
             const IQ analytic = out.ticket.applied * simulation::oscillator(out.ticket.hz, at * block + i);
             require(std::abs(out.output[i] - analytic.real()) < 1e-7, "synthesis");
@@ -150,7 +154,18 @@ struct Rig {
         if (f == Fault::overload) bus.input.back() = 1;
         if (f == Fault::nan) bus.input.back() = std::numeric_limits<float>::quiet_NaN();
         bus.skip = f == Fault::gap;
-        capture(backend, audio::Action::tick, input);
+        capture(backend, audio::Action::tick, out.ticket, input);
+        if (scenario == "reset" && at == 1) captured = input;
+        if (scenario == "reset" && at == 3351) {
+            require(!captured.sequence && !input.sequence && !captured.first && !input.first &&
+                    captured.session != input.session, "first-frame collision");
+            const auto stale = worker.process(out.ticket, captured);
+            require(stale.fault && std::strcmp(stale.fault, "stale") == 0, "accepted stale first frame");
+            // An old session must be rejected even with a matching block timestamp.
+            captured.requested_at = out.ticket.first;
+            const auto wrong_session = worker.process(out.ticket, captured);
+            require(wrong_session.fault && std::strcmp(wrong_session.fault, "stale") == 0, "wrong session");
+        }
         if (scenario == "deferred" && at + 1 == event) {
             deferred = out.ticket;
             captured = input;
@@ -237,12 +252,25 @@ void faults() {
             }
         }
     }
-    for (const char* test : {"self", "loud", "reset", "deferred", "uncalibrated", "unconfirmed", "no_lock"}) {
+    scenario = "reset";
+    for (Fault f : {Fault::stop, Fault::gap, Fault::overload, Fault::nan}) {
+        Pair p;
+        for (at = 0; at < 4100; ++at) {
+            p.step(at == event ? f : Fault::none);
+            if (at > event && at < 3350) require(p.a.guard.mode() == Mode::Locked, "not latched");
+            if (at == 3350) require(p.a.guard.mode() == Mode::Muted, "reset");
+            if (at > 3350) require(p.a.guard.mode() == Mode::Listening && !p.a.guard.calibrated(),
+                                   "failed to resume uncalibrated listening");
+            if (at > event) require(p.a.last < (event + 1) * block, "replay");
+        }
+        require(p.a.guard.estimate().valid && p.a.duplex.status().running && p.b.duplex.status().running,
+                "did not reacquire");
+    }
+    for (const char* test : {"self", "loud", "deferred", "uncalibrated", "unconfirmed", "no_lock"}) {
         scenario = test;
         Pair p;
         for (at = 0; at < 4100; ++at) {
-            p.step((scenario == "reset" || scenario == "deferred") && at == event ? Fault::stop : Fault::none);
-            if (scenario == "reset" && at == 3350) require(p.a.guard.mode() == Mode::Muted, "reset");
+            p.step(scenario == "deferred" && at == event ? Fault::stop : Fault::none);
         }
         auto& g = p.a.guard;
         if (scenario == "deferred") {
@@ -260,7 +288,7 @@ void faults() {
         } else {
             require(g.mode() == Mode::Listening && g.estimate().valid == (scenario != "no_lock"), "listen");
             require(g.calibrated() == (scenario == "unconfirmed" || scenario == "no_lock"), "unexpected model");
-            require(!p.a.active_blocks || (scenario == "reset" && p.a.last < event * block), "replay");
+            require(!p.a.active_blocks, "replay");
         }
     }
 }

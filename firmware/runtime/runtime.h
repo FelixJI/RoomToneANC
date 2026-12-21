@@ -46,12 +46,15 @@ struct Ticket {
 struct Input {
     audio::Block mic{};
     audio::Reason error{};
-    Sample sequence{}, first{};
+    Sample session{}, requested_at{}, sequence{}, first{};
 };
 template<class Backend>
-bool capture(Backend backend, audio::Action action, Input& in) {
+bool capture(Backend backend, audio::Action action, const Ticket& ticket, Input& in) {
     audio::Snapshot snap{};
     in = {};
+    // Bind before the potentially blocking read, never on delivery.
+    in.session = ticket.session;
+    in.requested_at = ticket.first;
     const bool ok = backend(action, snap);
     if (!ok || action != audio::Action::tick || !snap.frame || !snap.status.running) {
         in.error = snap.status.reason == audio::Reason::none ? audio::Reason::reset : snap.status.reason;

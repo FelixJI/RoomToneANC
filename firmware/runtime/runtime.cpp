@@ -14,7 +14,8 @@ Result Worker::process(const Ticket& t, const Input& in) {
         out.fault = why;
         return out;
     };
-    if (t.session < session_ || t.mode == Mode::Locked || t.mode == Mode::Muted)
+    if (!t.session || t.session < session_ || in.session != t.session || in.requested_at != t.first ||
+        t.mode == Mode::Locked || t.mode == Mode::Muted)
         return fail("stale");
     if (session_ != t.session) {
         // No shared state with Guard. Reconstruct in place, off the task stack.
