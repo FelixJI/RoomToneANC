@@ -2,12 +2,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include "trends.h"
 
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
 enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
-enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark };
-enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear };
+enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear };
 
 struct Event {
     Request request;
@@ -20,6 +21,10 @@ struct Status {
     float relative_db = 0, output_fraction = 0;
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
+    bool single{}, calibrated{}, candidate{}, valid{}, external{};
+    unsigned remaining{}, age{};
+    Summary summary{};
+    Point past{};
 };
 
 struct Frame {
@@ -27,12 +32,13 @@ struct Frame {
     Choice choice;
     bool lit;
     Sample revision;
+    Sample sampled{};
 };
 
 // Format only in the display task. Keep lines short for the smaller LCD.
 // Use short ASCII reason codes for this view, full reasons on serial.
 struct Text {
-    char lines[128]{};
+    char lines[256]{};
 };
 
 inline Text render(const Frame& frame) {
@@ -44,8 +50,8 @@ inline Text render(const Frame& frame) {
     case Mode::Listening: mode = "Listening"; break;
     case Mode::Calibrating: mode = "Calibrating"; break;
     case Mode::Controlling: mode = "Controlling"; break;
-    case Mode::Locked: mode = "Locked"; break;
-    case Mode::Waiting: mode = "Wait"; break;
+    case Mode::Locked: mode = "Lockout"; break;
+    case Mode::Waiting: mode = frame.status.single ? "Wait once" : "Wait repeat"; break;
     case Mode::Withdraw: mode = "Withdraw"; break;
     case Mode::Recur: mode = "Recur"; break;
     }
@@ -57,12 +63,43 @@ inline Text render(const Frame& frame) {
     case Choice::Continuous: action = "Continuous"; break;
     case Choice::Reset: action = "Reset"; break;
     case Choice::Dark: action = "Screen off"; break;
+    case Choice::History: action = "History"; break;
+    case Choice::Clear: action = "Clear stats"; break;
     }
     const auto& s = frame.status;
+    const auto& a = s.summary;
+    if (frame.choice == Choice::History) {
+        char point[64] = "--";
+        if (s.past.valid)
+            std::snprintf(point, sizeof point, "%s %.2f Hz\nMic %.1f dBFS",
+                          s.past.external ? "Ext" : "Mic", s.past.hz, s.past.mic_db);
+        char range[64] = "--";
+        if (a.total)
+            std::snprintf(range, sizeof range, "%.2f..%.2f Hz\nDrift %+.3f Hz", a.low, a.high, a.drift);
+        std::snprintf(text.lines, sizeof text.lines,
+                      "History -%u/%u\n%s\n%s\nEvents %llu\nNow %.2f s\nSum %.2f s\nDrop %u Fault %llu",
+                      s.age, unsigned(a.count), point, range, (unsigned long long)a.events,
+                      double(a.current)/16000, double(a.total)/16000, unsigned(a.drops), (unsigned long long)a.faults);
+        return text;
+    }
+    char data[112] = "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --";
+    if (s.valid)
+        std::snprintf(data, sizeof data, "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
+                      s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence);
+    char window[24] = "";
+    if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us", s.remaining);
     std::snprintf(text.lines, sizeof text.lines,
-                  "%s\n> %s\n%.16s\n%.2f Hz\nPeak %.1f dB\nConf %.2f",
-                  mode, action, s.reason ? s.reason : "", s.hz, s.prominence_db, s.confidence);
+                  "%s%s\n> %s\n%.16s\n%s\nCal %s %s\nEvents %llu\nDrop %u Fault %llu", mode, window, action,
+                  s.reason ? s.reason : "", data, s.calibrated ? "Y" : "N",
+                  s.valid ? "Locked" : s.candidate ? "Candidate" : "--", (unsigned long long)a.events,
+                  unsigned(a.drops), (unsigned long long)a.faults);
     return text;
+}
+
+// Delayed consumers must discard stale frames without acknowledging them.
+inline Text render(const Frame& frame, Sample now) {
+    if (!frame.lit || now - frame.sampled < 16000) return render(frame);
+    return Text{"Stale"};
 }
 
 struct Capabilities {
@@ -84,9 +121,10 @@ class Panel {
 public:
     bool frame(Sample now, Status status, Frame& out) {
         sync(status.mode);
-        if (now < next_frame_) return false;
-        next_frame_ = now + 8000;
-        out = {status, choice_, lit_, revision_};
+        if (sent_ && now - last_frame_ < 8000) return false;
+        sent_ = true;
+        last_frame_ = now;
+        out = {status, choice_, lit_, revision_, now};
         return true;
     }
 
@@ -134,6 +172,8 @@ protected:
                 result = Request::Enable;
             if (mode_ == Mode::Listening && choice_ == Choice::Continuous)
                 result = Request::Continuous;
+            if (mode_ == Mode::Listening && choice_ == Choice::Clear)
+                result = Request::Clear;
             if (mode_ == Mode::Locked && choice_ == Choice::Reset)
                 result = Request::Reset;
         }
@@ -142,13 +182,16 @@ protected:
     }
 
 private:
-    Sample next_frame_ = 0;
+    bool sent_{};
+    Sample last_frame_{};
 };
 
 class Adv : public Panel {
 public:
     static constexpr Capabilities capabilities{true, true, true, true};
     static constexpr int interrupt_gpio = 11;
+
+    unsigned age() const { return age_; }
 
     // Raw TCA8418 FIFO, bit 7 = down. Track each physical key across mode
     // changes so another key's release never re-arms a held Enter or Esc.
@@ -182,12 +225,20 @@ public:
         case 31: if (mode == Mode::Listening) select(Choice::Continuous); break;
         case 21: if (mode == Mode::Locked) select(Choice::Reset); break;
         case 25: select(Choice::Status, false); break;
+        case 35:
+            if (mode == Mode::Listening || mode == Mode::Controlling || mode == Mode::Locked) {
+                age_ = choice_ == Choice::History ? (age_ + 1) % 16 : 0;
+                select(Choice::History);
+            }
+            break;
+        case 41: if (mode == Mode::Listening) select(Choice::Clear); break;
         case 67: return confirm(now);  // Enter
         }
         return none;
     }
 
 private:
+    unsigned age_{};
     bool down_[69]{};
 };
 
@@ -261,6 +312,8 @@ private:
         else if (choice_ == Choice::Status && mode_ == Mode::Locked)
             select(Choice::Reset);
         else if (choice_ == Choice::Dark)
+            select(mode_ == Mode::Listening ? Choice::Clear : Choice::Status);
+        else if (choice_ == Choice::Clear)
             select(Choice::Status);
         else
             select(Choice::Dark);

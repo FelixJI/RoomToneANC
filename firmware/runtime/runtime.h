@@ -134,11 +134,12 @@ IQ carrier(double hz, Sample n);
 
 // Single writer on an independent block clock. Exchange tickets/results by
 // value, never wait for the worker, a display acknowledgment or a bus.
-template<class Panel>
+template<class Panel, bool collect = true>
 class Guard {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
     static constexpr Board board = atom ? Board::Atom : Board::Adv;
     Panel panel_;
+    ui::Trends trends_{};
     Mode mode_ = Mode::Muted;
     Config config_{};
     Sample session_ = 1, next_{}, transition_{};
@@ -213,6 +214,9 @@ class Guard {
     }
 
 public:
+    // Guard owner only. Publish value copies to asynchronous consumers.
+    ui::Summary summary() const { return trends_.summary(); }
+    ui::Point recent(unsigned age) const { return trends_.recent(age); }
     Mode mode() const { return mode_; }
     bool calibrated() const { return calibrated_; }
     Sample transition() const { return transition_; }
@@ -225,6 +229,10 @@ public:
 
     void tick(Sample now, const Signals& s, const Result* result, Dispatch& out) {
         out = {};
+        if constexpr (collect) {
+            if (mode_ == Mode::Muted) trends_.clear(now, drops_);
+        }
+        const auto previous = mode_;
         auto request = read(now, s).request;
         const bool late = now != next_;
         next_ = now + block;
@@ -366,9 +374,26 @@ public:
             for (unsigned i = 0; i < block; ++i)
                 out.output[i] = static_cast<float>(std::real(u * carrier(hz, now + i)));
         }
-        const ui::Status status{mode_, float(estimate_.hz), float(estimate_.prominence_db),
+        ui::Status status{mode_, float(estimate_.hz), float(estimate_.prominence_db),
             float(estimate_.confidence), float(10 * std::log10(power_ + 1e-20)),
             float(std::abs(u) / roomtone::Control::limit), drops_, reason_};
+        status.single = single_;
+        status.calibrated = calibrated_;
+        status.valid = estimate_.valid && mode_ != Mode::Calibrating && mode_ != Mode::Withdraw;
+        status.candidate = mode_ != Mode::Calibrating && (candidate_ || roomtone::qualified(estimate_));
+        status.external = previous == Mode::Controlling;
+        if (mode_ == Mode::Recur && now - missing_ < recurrence)
+            status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
+        if constexpr (collect) {
+            const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
+            if (clear) trends_.clear(now, drops_);
+            if (mode_ != Mode::Muted)
+                trends_.update(now, status.valid, status.hz, status.relative_db, status.external, drops_,
+                               mode_ == Mode::Locked, reason_ && std::strcmp(reason_, "stop") == 0);
+            status.summary = trends_.summary();
+            if constexpr (!atom) status.age = panel_.age();
+            status.past = trends_.recent(status.age);
+        }
         out.draw = panel_.frame(now, status, out.frame);
     }
 

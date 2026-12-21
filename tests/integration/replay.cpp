@@ -3,6 +3,7 @@
 #include "../../host/plant/path.h"
 #include "atoms3r.h"
 #include "cardputer_adv/board.h"
+#include "trends.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -51,6 +52,7 @@ template<class Panel, class Hardware>
 struct Rig {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
     Guard<Panel> guard;
+    Guard<Panel, false> baseline;
     Worker worker;
     Bus bus;
     audio::Duplex<Bus> duplex{bus};
@@ -117,7 +119,13 @@ struct Rig {
         if (scenario == "reset" && at == event) late = prior;
         const auto* done = available && f != Fault::blocked ? &prior : nullptr;
         if (scenario == "reset" && at == 3350) done = &late;
+        Dispatch plain{};
+        baseline.tick(at * block, signals, done, plain);
         guard.tick(at * block, signals, done, out);
+        require(baseline.mode() == guard.mode() && baseline.transition() == guard.transition() &&
+                baseline.calibrated() == guard.calibrated() && plain.ticket.session == out.ticket.session &&
+                plain.ticket.enable == out.ticket.enable && plain.draw == out.draw && plain.output == out.output &&
+                baseline.snapshot().grants == guard.snapshot().grants, "summary affected protection");
         signals.displayed = out.draw ? out.frame.revision : 0;
         available = false;
         if (guard.mode() == Mode::Calibrating) ++probe_blocks;
@@ -556,6 +564,11 @@ void sessions() {
         }
         auto& g = p.a.guard;
         const auto s = g.snapshot();
+        if (!c.arm) {
+            const auto report = g.summary();
+            require(report.events >= 2 && report.total > 0 && report.evicted && report.count == 16 &&
+                    !p.a.active_blocks && !p.b.active_blocks && report.total == p.b.guard.summary().total, "listen history");
+        }
         if (c.mismatch) {
             require(g.mode() == Mode::Locked && g.transition() > stop * block && !g.calibrated() &&
                     p.a.last < g.transition() && s.events == 1, g.reason());
@@ -574,6 +587,47 @@ void sessions() {
         log << c.name << ',' << c.gap << ',' << s.events << ',' << s.grants << ','
             << (c.estop ? back + 100 : c.cancel ? cancel_at : stop) * block << ','
             << last_before << ',' << first_after << ',' << int(g.mode()) << ',' << g.transition() << ',' << reason << '\n';
+    }
+}
+
+void summary_controls() {
+    scenario = "summary_controls";
+    for (unsigned trigger : {0u, 1u}) {
+        Guard<ui::Adv> g;
+        Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};
+        Dispatch d{};
+        if (trigger) g.tick(0, s, nullptr, d);
+        s.failure = audio::Reason::timeout;
+        g.tick(trigger * block, s, nullptr, d);
+        require(g.mode() == Mode::Locked && g.summary().drops == 1 && g.summary().faults == 1,
+                "self-test first drop");
+    }
+    for (bool manual : {true, false}) {
+        Guard<ui::Adv> g;
+        Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};
+        s.ready = true;
+        Result r{};
+        Dispatch d{};
+        for (at = 0; at <= 126; ++at) {
+            s.key = at == 30 ? 169 : at == 31 ? 41 : at == 65 ? 195 : at == 66 ? 67 :
+                    at == 80 ? 163 : at == 81 ? 35 : 0;
+            s.stop = manual && at == 75;
+            if (!manual && at == 75) s.failure = audio::Reason::timeout;
+            else s.failure = audio::Reason::none;
+            g.tick(at * block, s, &r, d);
+            s.displayed = d.draw ? d.frame.revision : 0;
+            r.session = d.ticket.session;
+            r.first = d.ticket.first;
+            r.estimate.valid = true;
+            r.estimate.hz = 100;
+            r.power = 0.01;
+            if (at == 64) require(g.summary().total == 64*block, "missing history");
+            if (at == 65) require(g.summary().total == block && g.summary().count == 1, "clear");
+            require(g.mode() == (at < 75 ? Mode::Listening : Mode::Locked) && !g.snapshot().grants &&
+                    d.output == audio::Block{}, "summary changed mode or output");
+            if (at == 126) require(d.draw && d.frame.choice == ui::Choice::History &&
+                std::strstr(ui::render(d.frame).lines, manual ? "Drop 0 Fault 0" : "Drop 1 Fault 1"), "locked history");
+        }
     }
 }
 
@@ -780,6 +834,9 @@ int main() {
         probe_withdrawal();
         frequency_cases();
         faults();
+        test_trends();
+        summary_controls();
+        std::cout << "V15 trends=" << sizeof(ui::Trends) << " frame=" << sizeof(ui::Frame) << std::endl;
         sessions();
         permissions();
         diagnostic_faults();

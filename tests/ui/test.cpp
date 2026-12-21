@@ -12,7 +12,7 @@ constexpr Mode output = Mode::Controlling, probe = Mode::Calibrating;
 
 Frame draw(Panel& panel, Sample now, Mode mode, bool acknowledge = true) {
     Frame frame{};
-    assert(panel.frame(now, {mode, 99.6f, 12, .9f, -24, .25f, 3, "noise"}, frame));
+    assert(panel.frame(now, {mode, 99.6f, 12, .9f, -24, .25f, 3, "noise", false, false, false, true}, frame));
     assert(frame.status.mode == mode && frame.status.hz == 99.6f);
     assert(frame.status.drops == 3 && frame.status.reason[0] == 'n');
     if (acknowledge) panel.displayed(frame.revision);
@@ -238,7 +238,49 @@ void blocked(Mode mode) {
     serial.join();
 }
 
+void trends_ui() {
+    Frame f{};
+    Adv adv;
+    Status s{Mode::Waiting};
+    s.single = true;
+    s.candidate = true;
+    Sample tick = ~Sample(0) - 3999;
+    assert(adv.frame(tick, s, f));
+    std::string first = render(f).lines;
+    assert(first.find("Wait once") == 0 && first.find("-- Hz") != std::string::npos &&
+           first.find("Candidate") != std::string::npos);
+    assert(std::string(render(f, tick + 16000).lines) == "Stale");
+    s.single = false;
+    assert(!adv.frame(tick + 7999, s, f));
+    assert(adv.frame(tick + 8000, s, f));
+    assert(std::string(render(f).lines).find("Wait repeat") == 0);
+    s.mode = Mode::Recur;
+    s.remaining = 21;
+    assert(adv.frame(12000, s, f));
+    assert(std::string(render(f).lines).find("Recur 21s") == 0);
+    s.mode = Mode::Listening;
+    s.past = {true, true, 99.5f, -18};
+    s.summary.count = 2;
+    assert(adv.key(13000, s.mode, 163).request == Request::None);
+    assert(adv.frame(20000, s, f) && f.choice == Choice::History);
+    assert(std::string(render(f).lines).find("Ext 99.50 Hz\nMic -18.0 dBFS") != std::string::npos);
+    assert(adv.key(21000, s.mode, 35).request == Request::None);
+    assert(adv.key(22000, s.mode, 163).request == Request::None && adv.age() == 1);
+    assert(adv.key(23000, s.mode, 35).request == Request::None);
+    assert(adv.key(24000, s.mode, 169).request == Request::None);
+    assert(adv.key(25000, s.mode, 41).request == Request::None);
+    assert(adv.frame(28000, s, f) && f.choice == Choice::Clear);
+    adv.displayed(f.revision);
+    assert(adv.key(28001, s.mode, 195).request == Request::Clear);
+    Button b;
+    b.ticks(true, 5);
+    for (int i = 0; i < 5; ++i) b.tap();
+    assert(b.show().choice == Choice::Clear);
+    b.hold(Request::Clear);
+}
+
 int main() {
+    trends_ui();
     adv();
     atom();
     for (Mode wait : {Mode::Waiting, Mode::Recur, Mode::Withdraw}) {
