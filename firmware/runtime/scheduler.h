@@ -1,0 +1,125 @@
+#pragma once
+#include "runtime.h"
+#include <new>
+
+namespace runtime::sched {
+constexpr Sample period = 8000;
+static_assert(block * 1000000ULL == audio::rate * period);
+constexpr unsigned protection_stack = 8192, serial_stack = 24576;
+
+// Exactly one producer and one consumer. Clear only after both tasks join.
+template<class T> class Slot {
+    std::atomic<bool> full_{false};
+    T value_{};
+public:
+    bool full() const { return full_.load(std::memory_order_acquire); }
+    bool send(const T& value) {
+        if (full()) return false;
+        value_ = value;
+        full_.store(true, std::memory_order_release);
+        return true;
+    }
+    bool receive(T& value) {
+        if (!full()) return false;
+        value = value_;
+        full_.store(false, std::memory_order_release);
+        return true;
+    }
+};
+static_assert(std::atomic<bool>::is_always_lock_free);
+struct Request { Ticket ticket; Sample deadline; };
+struct Reply { Result result; Sample deadline, finished; };
+
+template<class Port> class Scheduler {
+    Port& port;
+    Slot<Request>* requests{};
+    Slot<Reply>* replies{};
+    unsigned tasks{};
+    std::atomic<bool> running{}, overflow{};
+    Sample due{}, sample{};
+    bool pending{};
+    Ticket expected{};
+
+    template<class T> bool create(T*& slot) {
+        auto p = port.allocate(sizeof(T));
+        if (p) slot = new (p) T{};
+        return slot != nullptr;
+    }
+    template<class T> void release(T*& slot) {
+        if (!slot) return;
+        slot->~T();
+        port.erase_free(slot, sizeof(T));
+        slot = nullptr;
+    }
+
+public:
+    explicit Scheduler(Port& p) : port(p) {}
+    bool active() const { return running.load(); }
+    // Lifecycle owner only. Tasks wait behind running until boot checks finish.
+    bool start() {
+        if (active()) return false;
+        bool ok = create(requests) && create(replies);
+        while (ok && tasks < 2) {
+            ok = port.spawn(tasks, tasks ? serial_stack : protection_stack);
+            if (ok) ++tasks;
+        }
+        if (!port.boot(ok) || !ok) {
+            stop();
+            return false;
+        }
+        due = port.now();
+        running.store(true);
+        return true;
+    }
+    void stop() {
+        if (!running.exchange(false) && !tasks && !requests && !replies) return;
+        port.revoke();
+        while (tasks) port.join(--tasks);
+        port.clear();
+        release(replies);
+        release(requests);
+        pending = false;
+        expected = {};
+        overflow = false;
+        due = sample = 0;
+    }
+    // Protection owner. Never catch up by emitting multiple blocks.
+    bool tick(Signals signals, Dispatch& out) {
+        out = {};
+        if (!active()) return false;
+        const auto now = port.now();
+        if (now < due) return false;
+        Reply reply{};
+        bool got = replies->receive(reply);
+        const bool late = now - due >= period;
+        const bool invalid = got != pending || (got &&
+            (reply.deadline != due || reply.finished >= due ||
+             reply.result.session != expected.session || reply.result.first != expected.first));
+        if (late || invalid || overflow.exchange(false) || requests->full() ||
+            (pending && !signals.ready)) {
+            signals.stop = true;
+            got = false;
+        }
+        port.protect(sample, signals, got ? &reply.result : nullptr, out);
+        due = (late ? now : due) + period;
+        sample += block;
+        expected = out.ticket;
+        pending = expected.mode != Mode::Muted && expected.mode != Mode::Locked;
+        // Only this task can fill requests. A full slot above forces Guard to lock.
+        if (pending && !requests->send({expected, due})) {
+            overflow = true;
+            out = {};
+        }
+        return true;
+    }
+    // Serial owner. A stalled capture cannot hold a lock needed by tick().
+    bool process() {
+        Request job{};
+        if (!active() || !requests->receive(job)) return false;
+        Result result{};
+        port.compute(job.ticket, result);
+        if (active() && !replies->send({result, job.deadline, port.now()})) overflow = true;
+        return true;
+    }
+};
+} // namespace runtime::sched
