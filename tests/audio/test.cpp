@@ -1,17 +1,47 @@
 #include "duplex.h"
-#include "../../firmware/board/atoms3r.h"
+#include "atoms3r.h"
+#include "cardputer_adv/board.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <type_traits>
 using namespace audio;
 
 void zero(const Block& block) {
     assert(std::all_of(block.begin(), block.end(), [](float x) { return x == 0; }));
 }
 
+struct Registers {
+    unsigned address{}, writes{}, fail_at{};
+    bool attach(int, unsigned device) {
+        address = device;
+        return true;
+    }
+    std::array<unsigned, 256> reg{};
+    bool write(unsigned index, unsigned value) {
+        assert(address);
+        if (++writes == fail_at) return false;
+        reg[index] = value;
+        return true;
+    }
+    bool set(unsigned address, unsigned value) { return write(address, value); }
+    void wait_reset() { assert(reg[0] == 0x1f); }
+};
+
+struct Clock {
+    bool ok = true, enabled{};
+    bool enable() {
+        enabled = ok;
+        return enabled;
+    }
+};
+
+template<class Board>
 struct FakeBus {
+    Clock rx, tx;
+    Registers amp, adc;
     std::string trace;
     bool init_ok = true, disable_ok = true, clear_ok = true;
     bool active{}, leased{};
@@ -21,11 +51,11 @@ struct FakeBus {
     unsigned acquired{}, released{};
 
     bool open(std::uint64_t id) {
-        assert(!active && !leased);
+        assert(!active && !leased && !rx.enabled && !tx.enabled);
         trace += 'O';
         generation = id;
         active = true;  // even a partial init must be stopped
-        return init_ok;
+        return init_ok && Board::prepare(0, amp, adc) && es8311::start(rx, tx, adc);
     }
     Completion read() {
         assert(active && !leased);
@@ -48,7 +78,7 @@ struct FakeBus {
     }
     bool disable() {
         trace += 'D';
-        if (disable_ok) active = false;
+        if (disable_ok) active = rx.enabled = tx.enabled = false;
         return disable_ok;
     }
     bool clear() {
@@ -58,35 +88,35 @@ struct FakeBus {
     }
 };
 
-struct Registers {
-    unsigned writes{}, fail_at{};
-    std::array<unsigned, 256> reg{};
-    bool write(unsigned address, unsigned value) {
-        if (++writes == fail_at) return false;
-        reg[address] = value;
-        return true;
-    }
-    bool set(unsigned address, unsigned value) { return write(address, value); }
-    void wait_reset() { assert(reg[0] == 0x1f); }
-};
-
+template<class Board>
 void codec() {
     Registers amp, adc;
-    assert(atoms3r::mute_amp(amp) && amp.reg[5] == 0);
-    assert(atoms3r::configure_adc(adc));
-    assert(adc.reg[0x31] == 0x60 && adc.reg[0x32] == 0);
-    for (unsigned i = 1; i <= adc.writes; ++i) {
-        Registers broken;
-        broken.fail_at = i;
-        assert(!atoms3r::configure_adc(broken) && broken.writes == i);
+    assert(Board::prepare(0, amp, adc));
+    assert(adc.address == 0x18 && adc.reg[0x31] == 0x60 && adc.reg[0x32] == 0);
+    assert(adc.reg[0x14] == 0x10 && adc.reg[0x17] == 0xbf);
+    if constexpr (std::is_same_v<Board, cardputer_adv::Board>) {
+        assert(!amp.address && !amp.writes);
+        assert(adc.reg[1] == 0xba && adc.reg[0x12] == 2 && adc.reg[0x13] == 0x40);
+    } else {
+        assert(amp.address == 0x43 && amp.writes && amp.reg[5] == 0);
+    }
+    // Fail every register transaction in turn, including the post-clock write.
+    for (unsigned i = 1; i <= adc.writes + 1; ++i) {
+        FakeBus<Board> bus;
+        Duplex<FakeBus<Board>> port(bus);
+        bus.adc.fail_at = i;
+        assert(!port.start() && bus.adc.writes == i);
+        assert(port.status().reason == Reason::initialization && port.status().digital_clear);
+        assert(!bus.rx.enabled && !bus.tx.enabled && !port.start());
+        zero(port.frame().output);
     }
 }
 
-int main() {
-    codec();
+template<class Board>
+void regression() {
     static_assert(rate == 16000 && period_us == 8000);
-    FakeBus bus;
-    Duplex<FakeBus> port(bus);
+    FakeBus<Board> bus;
+    Duplex<FakeBus<Board>> port(bus);
     Block signal{};
     signal.fill(0.25f);
     auto tick = [&](std::uint64_t sequence, const Block* mic, unsigned elapsed_us) {
@@ -128,6 +158,17 @@ int main() {
     assert(!port.start() && bus.trace == "ODC");
     stopped(Reason::initialization);
     bus.init_ok = true;
+
+    // RX armed, but the TX clock never started. No frame can escape.
+    bus.tx.ok = false;
+    Snapshot status{};
+    assert(run_muted(port, Action::reset, status));
+    bus.trace.clear();
+    assert(!run_muted(port, Action::start, status) && bus.trace == "ODC");
+    assert(!bus.rx.enabled && !bus.tx.enabled && status.status.digital_clear);
+    zero(status.frame->output);
+    stopped(Reason::initialization);
+    bus.tx.ok = true;
 
     assert(port.reset() && port.start());
     bus.next = old;  // sequence zero still matches, generation does not
@@ -185,5 +226,13 @@ int main() {
     }
     assert(port.status().blocks == 7500 && port.status().samples == 960000);
     assert(port.reset() && bus.released == bus.acquired);
-    std::puts("7500 duplex blocks, TX silent; init, stale DMA, gaps, timeout, release, cleanup OK");
+}
+
+int main() {
+    codec<atoms3r::Board>();
+    regression<atoms3r::Board>();
+    std::puts("atoms3r_v1b_a166: 7500 silent blocks, codec, clock, stale DMA, gaps and cleanup OK");
+    codec<cardputer_adv::Board>();
+    regression<cardputer_adv::Board>();
+    std::puts("cardputer_adv: 7500 silent blocks, codec, clock, stale DMA, gaps and cleanup OK");
 }
