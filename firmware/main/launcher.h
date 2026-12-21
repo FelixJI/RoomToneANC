@@ -24,7 +24,15 @@ struct Cleanup {
 
 class Lifecycle {
     std::atomic<Phase> phase_{Phase::Release};
+    std::atomic<unsigned> users_{0};
+    ui::Sample last_draw_{};
 public:
+    struct Lease {
+        Lifecycle& owner;
+        explicit Lease(Lifecycle& app) : owner(app) { ++owner.users_; }
+        ~Lease() { --owner.users_; }
+        Lease(const Lease&) = delete;
+    };
     View view() const {
         const auto phase = phase_.load();
         const char* message = phase == Phase::Manual ? "Restart manually\nLauncher: Enter"
@@ -39,6 +47,13 @@ public:
         if (phase_ == Phase::Stopping || phase_ == Phase::Manual || phase_ == Phase::Failed) {
             out = {};
             out.ticket.mode = ui::Mode::Locked;
+            if (now - last_draw_ >= 8000) {
+                out.frame.status.mode = ui::Mode::Locked;
+                out.frame.status.notice = view().prompt;
+                out.frame.lit = true;
+                out.frame.sampled = last_draw_ = now;
+                out.draw = true;
+            }
             return;
         }
         const bool esc = s.key == 129;
@@ -56,6 +71,7 @@ public:
             guard.mode() != ui::Mode::Locked && !s.reboot) s.stop = true;
         if (esc) s.stop = true;
         guard.tick(now, s, completed, out);
+        if (out.draw) last_draw_ = now;
         if (out.exit_requested) phase_ = Phase::Stopping;
     }
 
@@ -63,7 +79,7 @@ public:
     bool finish(runtime::Worker& worker, Backend backend, Cleanup hooks) {
         if (phase_ != Phase::Stopping) return false;
         phase_ = Phase::Failed;
-        if (!hooks.quiesce || !hooks.quiesce()) return false;
+        if (!hooks.quiesce || !hooks.quiesce() || users_.load()) return false;
         worker.~Worker();
         new (&worker) runtime::Worker{};
         audio::Snapshot snap{};

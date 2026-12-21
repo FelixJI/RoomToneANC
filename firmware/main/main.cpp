@@ -36,7 +36,8 @@ static runtime::Worker worker;
 // Separate single-owner entry points. Pass value copies across task boundaries.
 extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
 #if ROOMTONE_LAUNCHER
-    if (!lifecycle.view().accept_commands && action != audio::Action::reset) {
+    launcher::Lifecycle::Lease lease(lifecycle);
+    if (!lifecycle.view().accept_commands) {
         input = {};
         input.error = audio::Reason::reset;
         return false;
@@ -48,6 +49,7 @@ extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& tick
 extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::Input& input,
                                 runtime::Result& result) {
 #if ROOMTONE_LAUNCHER
+    launcher::Lifecycle::Lease lease(lifecycle);
     if (!lifecycle.view().accept_commands) {
         result = {};
         result.fault = "stopped";

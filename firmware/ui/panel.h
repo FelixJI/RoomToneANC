@@ -25,6 +25,9 @@ struct Status {
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
+#if ROOMTONE_LAUNCHER
+    const char* notice{};
+#endif
 };
 
 struct Frame {
@@ -44,6 +47,12 @@ struct Text {
 inline Text render(const Frame& frame) {
     Text text;
     if (!frame.lit) return text;
+#if ROOMTONE_LAUNCHER
+    if (frame.status.notice) {
+        std::snprintf(text.lines, sizeof text.lines, "%s", frame.status.notice);
+        return text;
+    }
+#endif
     const char* mode = "Unknown";
     switch (frame.status.mode) {
     case Mode::Muted: mode = "Muted"; break;
@@ -109,6 +118,7 @@ inline Text render(const Frame& frame, Sample now) {
 
 struct Capabilities {
     bool keyboard, serial_details, battery, sd;
+    bool launcher_exit = false;
 };
 
 inline bool active(Mode mode) {
@@ -133,6 +143,7 @@ public:
         return true;
     }
 
+    void invalidate() { select(Choice::Status, lit_); }
     void displayed(Sample revision) {
         if (revision == revision_) visible_ = lit_;
     }
@@ -196,7 +207,11 @@ private:
 
 class Adv : public Panel {
 public:
+#if ROOMTONE_LAUNCHER
+    static constexpr Capabilities capabilities{true, true, true, true, true};
+#else
     static constexpr Capabilities capabilities{true, true, true, true};
+#endif
     static constexpr int interrupt_gpio = 11;
 
     unsigned age() const { return age_; }

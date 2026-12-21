@@ -241,9 +241,15 @@ public:
         }
         const auto previous = mode_;
 #if ROOMTONE_LAUNCHER
-        if (s.reboot) panel_ = {};
+        if (s.reboot) {
+            panel_ = {};
+            grants_ = events_ = 0;
+        }
 #endif
         auto request = read(now, s).request;
+#if ROOMTONE_LAUNCHER
+        if (s.stop || !s.panel_ok || s.command == Command::Stop) panel_.invalidate();
+#endif
         const bool late = now != next_;
         next_ = now + block;
         IQ u{};

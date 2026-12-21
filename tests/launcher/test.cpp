@@ -37,6 +37,28 @@ bool release() {
     return fail != 6;
 }
 
+void reentry() {
+    static_assert(ui::Adv::capabilities.launcher_exit && !ui::Atom::capabilities.launcher_exit);
+    Lifecycle app;
+    Guard<ui::Adv> g;
+    Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};
+    s.ready = s.keys_released = s.path_verified = true;
+    Dispatch d{};
+    Result done{};
+    for (unsigned i = 0; i <= 70; ++i) {
+        s.key = i == 5 ? 143 : i == 6 ? 15 : i == 65 ? 195 : i == 66 ? 67 : 0;
+        s.reboot = i == 70;
+        app.tick(g, i * block, s, &done, d);
+        done.first = i * block;
+        done.session = d.ticket.session;
+        done.calibrated = true; // inject compatible session from the calibration owner
+        s.displayed = d.draw ? d.frame.revision : 0;
+        if (i == 69) assert(g.calibrated() && g.mode() == Mode::Waiting && g.snapshot().grants == 1);
+    }
+    assert(g.mode() == Mode::Muted && !g.calibrated() && !g.snapshot().grants &&
+           !d.ticket.enable && d.output == audio::Block{} && app.view().revoke);
+}
+
 void replay() {
     Lifecycle app;
     Guard<ui::Adv> guard;
@@ -88,6 +110,15 @@ void replay() {
     key(45);
     while (!d.draw) key(0);
     assert(d.frame.choice == ui::Choice::Exit);
+    assert(std::strstr(ui::render(d.frame).lines, "Exit? Enter"));
+    key(129);
+    key(1);
+    key(195);
+    assert(!d.exit_requested && app.view().phase == Phase::Running);
+    key(67);
+    key(173);
+    key(45);
+    while (!d.draw) key(0);
     s.stop = true;
     key(195);
     assert(!d.exit_requested && app.view().phase == Phase::Running);
@@ -101,22 +132,28 @@ void replay() {
     assert(d.exit_requested && app.view().revoke && !app.view().accept_commands);
     key(67);
     assert(!d.exit_requested && d.ticket.mode == Mode::Locked);
-    assert(app.finish(worker, reset, {drain, release}) == !fail);
+    if (fail == 7) {
+        Lifecycle::Lease busy(app);
+        assert(!app.finish(worker, reset, {drain, release}));
+    } else assert(app.finish(worker, reset, {drain, release}) == !fail);
     assert(app.view().phase == (fail ? Phase::Failed : Phase::Manual));
     assert(fail || std::strstr(app.view().prompt, "Enter"));
-    assert(!remote && step == (fail == 1 ? 1u : fail >= 2 && fail <= 5 ? 2u : 3u));
+    assert(!remote && step == (fail == 1 || fail == 7 ? 1u : fail >= 2 && fail <= 5 ? 2u : 3u));
     assert(!app.finish(worker, reset, {drain, release}));
     s.reboot = true;
     key(0);
     assert(d.ticket.mode == Mode::Locked && !app.view().accept_commands);
+    for (int i = 0; !d.draw && i < 64; ++i) key(0);
+    assert(d.draw && std::strstr(ui::render(d.frame).lines, fail ? "failed" : "Launcher: Enter"));
 }
 }
 
 int main() {
+    reentry();
     const auto before = sentinels;
-    for (fail = 0; fail <= 6; ++fail) {
+    for (fail = 0; fail <= 7; ++fail) {
         replay();
         assert(!writes && before == sentinels);
     }
-    std::puts("Launcher: re-entry, held keys, stop race, manual return and six cleanup failures passed");
+    std::puts("Launcher: re-entry, held keys, stop race, manual return and seven cleanup failures passed");
 }

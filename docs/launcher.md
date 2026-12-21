@@ -33,4 +33,4 @@
 
 [保护适配](../firmware/main/launcher.h)要求调用方确认按键矩阵释放且 FIFO 已排空，path_verified 须来自本轮自检，默认均为假。启动不读卡、不尝试发现或修复配置区。Esc 后沿用锁止态，在独立的退出确认后立即停止接单。所有者用 roomtone_launcher_finish(nullptr) 获取阶段和提示，revoke 为真须作废外部会话。停机时仅所有者调用一次带钩子的入口，先撤权、排空票据并等待工作任务退出，随后重建工作对象，调用双工 reset 销毁 DMA、释放音频总线并复核静音，最后释放其余外设。任何失败均无选单提示。硬件挂起、软件复位和 ROM 在 GPIO43 上的瞬态不能靠应用的控制台配置排除。
 
-仓库根执行 [required](../.github/workflows/ci.yml) 中 ADV Launcher 的 C++17 命令。[回放](../tests/launcher/test.cpp)核对上电按住、软件复位、自检缺失、Esc 与退出竞争、六种释放失败及五类模拟写入口的哨兵。[链接检查](../.github/build_matrix.py)比对三形态入口和自刷符号。上电仍只做内存自检，未连接硬件调度器、屏幕或实际启动选单。
+仓库根执行 [required](../.github/workflows/ci.yml) 中 ADV Launcher 的 C++17 命令。[回放](../tests/launcher/test.cpp)核对上电按住、软件复位、自检缺失、Esc 与退出竞争、七种释放失败（包括排空后仍有在途访问）及五类模拟写入口的哨兵。[链接检查](../.github/build_matrix.py)比对三形态入口和自刷符号。上电仍只做内存自检，未连接硬件调度器、屏幕或实际启动选单。
