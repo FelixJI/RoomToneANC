@@ -50,7 +50,7 @@ Result Worker::process(const Ticket& t, const Input& in) {
             if (!(std::abs(model_.h) >= 0.2 && std::abs(model_.h) <= 4)) return fail("weak_path");
             control_.~Control();
             new (&control_) roomtone::Control{};
-            origin_ = t.first + block * (1 + settle);
+            origin_ = t.first + block * (1 + post_probe_silence);
             samples_ = 0;
             energy_ = baseline_ = 0;
             out.calibrated = true;

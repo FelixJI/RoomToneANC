@@ -182,6 +182,7 @@ struct Pair {
     std::mt19937 random{6200};
     double max_hz{}, max_output{};
     double frequency = tone, noise = 0.0002;
+    unsigned withdraw{};
 
     void step(Fault f = Fault::none, bool authorize = true) {
         a.clock(f, authorize);
@@ -205,6 +206,7 @@ struct Pair {
             double x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7)
                        + (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "self" && at >= event && at < event + 250) x = 0;
+            if (withdraw && at >= withdraw && at < withdraw + 250) x = 0;
             if (scenario == "no_lock" && at >= calibration + probes) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
             external[i] = static_cast<float>(x);
@@ -213,6 +215,27 @@ struct Pair {
         b.sample(external, f);
     }
 };
+
+void probe_withdrawal() {
+    scenario = "probe_withdrawal";
+    for (unsigned stop : {calibration, calibration - 1, calibration + 100}) {
+        Pair p;
+        p.withdraw = stop;
+        for (at = 0; at <= event; ++at) {
+            // Restore the source after 2 s, without a second authorization.
+            p.step(Fault::none, at <= calibration + 1);
+            if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "probe did not start");
+            if (at >= stop + 250) {
+                require(p.a.last < stop * block + 2 * audio::rate &&
+                        p.b.last < stop * block + 2 * audio::rate, "V5 probe timeout or replay");
+                require(!ui::active(p.a.guard.mode()), "still active");
+            }
+        }
+        require(p.a.last >= stop * block && !p.a.active_blocks, "missing probe or unauthorized control");
+        std::cout << "probe withdrawal block=" << stop << " silent_after_samples="
+                  << p.a.last + 1 - stop * block << std::endl;
+    }
+}
 
 void frequency_cases() {
     using roomtone::Control;
@@ -350,6 +373,7 @@ void stress() {
 
 int main() {
     try {
+        probe_withdrawal();
         frequency_cases();
         faults();
         stress();

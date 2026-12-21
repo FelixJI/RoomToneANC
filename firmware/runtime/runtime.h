@@ -8,7 +8,10 @@ namespace runtime {
 using ui::Mode;
 using ui::Sample;
 using roomtone::IQ;
-constexpr unsigned block = 128, settle = 13, half = settle + 125, probes = half * 2;
+constexpr unsigned block = 128, settle = 13, half = 110, probes = half * 2;
+// Reserve at least 200 ms of the V5 deadline for stale lock information.
+static_assert(probes * block <= 2 * audio::rate - audio::rate / 5);
+constexpr unsigned post_probe_silence = 69;
 constexpr double level = 0.04;
 enum class Board { Atom, Adv };
 
