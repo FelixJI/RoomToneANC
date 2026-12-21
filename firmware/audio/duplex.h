@@ -26,7 +26,11 @@ Reason submit_current(Executor& executor, const Permit* permit,
     Reason result = Reason::none;
     if (permit && executor.now() >= permit->deadline) result = Reason::timeout;
     else if (executor.overflowed() || (permit && epoch.load() != permit->epoch)) result = Reason::gap;
-    else result = submit();
+    else {
+        result = submit();
+        if (result == Reason::none && permit && executor.now() >= permit->deadline)
+            result = Reason::timeout;
+    }
     executor.leave();
     if (permit && epoch.load() != permit->epoch) return Reason::gap;
     return result;

@@ -405,7 +405,8 @@ void commit_race() {
         void revoke() { if (deferred) pending = true; else ++epoch; }
         void leave() { deferred = false; if (pending) { pending = false; ++epoch; } }
         bool overflowed() const { return full; }
-        unsigned now() const { return 4; }
+        unsigned clock{4};
+        unsigned now() const { return clock; }
     } e;
     Permit p{1, 0, 8, true, 0};
     auto send = [&] {
@@ -424,6 +425,14 @@ void commit_race() {
     e.full = false;
     p.deadline = 4;
     assert(submit_current(e, &p, e.epoch, send) == Reason::timeout && e.writes == 1);
+    p.deadline = 8;
+    for (unsigned finish : {7u, 8u, 9u}) {
+        e.clock = 7;
+        auto copy = [&] { e.clock = finish; return Reason::none; };
+        assert(submit_current(e, &p, e.epoch, copy) ==
+               (finish < p.deadline ? Reason::none : Reason::timeout));
+        assert(!e.deferred);
+    }
 }
 
 int main() {
