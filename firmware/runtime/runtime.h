@@ -19,6 +19,7 @@ constexpr double level = 0.04;
 // v0.3 session rules. All limits count the monotonic 16 kHz sample clock.
 constexpr Sample recurrence = 480000;             // 30 s from the first missing sample
 constexpr unsigned steady_blocks = 80000 / block;  // continuous re-check before ramp-in
+constexpr unsigned warmup_blocks = audio::rate / block; // first 1 s spectrum
 constexpr unsigned quiet_blocks = 2;               // raw mic confirmation after zeroing
 constexpr double screen_level = 0.01;              // block pre-screen, about -40 dBFS
 constexpr double quiet_fraction = 0.5;             // of the external amplitude at enable
@@ -195,7 +196,9 @@ class Guard {
 
     // Count continuous qualified blocks. Any break restarts the re-check.
     void recheck() {
-        if (roomtone::qualified(estimate_) && compatible()) ++steady_;
+        if (run_ > 1 && roomtone::qualified(estimate_) && compatible()) {
+            if (steady_ < steady_blocks) ++steady_;
+        }
         else steady_ = 0;
         reason_ = calibrated_ && estimate_.valid && !compatible() ? "frequency"
                 : steady_ ? "recheck" : mode_ == Mode::Recur ? "recur" : "wait";
@@ -298,10 +301,10 @@ public:
                     if (result->present) {
                         if (!run_) { candidate_ = first; release_ = true; }
                         ++run_;
-                        // One uninterrupted 5 s re-check, plus the block that triggered a fresh tracker.
+                        // Trigger, one spectrum warmup, then a single continuous qualified run.
                         if (candidate_ >= deadline || (first >= deadline &&
-                            (run_ > steady_blocks + 1 ||
-                             (steady_ && (!roomtone::qualified(estimate_) || !compatible())))))
+                            (run_ > warmup_blocks + steady_blocks + 1 ||
+                             (run_ >= warmup_blocks + 1 && (!roomtone::qualified(estimate_) || !compatible())))))
                             revoke(now, "expired");
                     } else {
                         run_ = 0; candidate_ = 0;
@@ -316,7 +319,7 @@ public:
                 if (mode_ != Mode::Listening) {
                     if (!run_) steady_ = 0;
                     else recheck();
-                    if (run_ > steady_blocks && steady_ && estimate_.valid && calibrated_ && compatible()) {
+                    if (steady_ >= steady_blocks && estimate_.valid && calibrated_ && compatible()) {
                         start_control = true;
                         capture(now, mode_ != Mode::Recur);
                     }

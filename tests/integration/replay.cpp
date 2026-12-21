@@ -194,7 +194,7 @@ struct Pair {
     Rig<ui::Adv, cardputer_adv::Board> b;
     std::mt19937 random{6200};
     double max_hz{}, max_output{};
-    double frequency = tone, noise = 0.0002;
+    double frequency = tone, noise = 0.0002, amplitude = 0.12, phase = 0.7;
     double interferer{}, interference{};
     unsigned withdraw{}, silence_blocks = 250;
     unsigned withdraw2{}, silence2{}, flip{};
@@ -223,7 +223,7 @@ struct Pair {
             require(diff <= 0.00001, "output");
             max_output = std::max(max_output, diff);
             const auto n = at * block + i;
-            double x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7)
+            double x = amplitude * std::cos(simulation::tau * frequency * n / audio::rate + phase)
                        + (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "self" && at >= event && at < event + 250) x = 0;
             if (interference && at >= calibration && at < calibration + probes)
@@ -431,8 +431,8 @@ void faults() {
             const auto snap = g.snapshot();
             require(g.mode() == Mode::Controlling && snap.single && snap.events == 1 && snap.grants == 1 &&
                     quiet_start && quiet_start <= trigger + 2 * audio::rate && last_self >= trigger && last_self < quiet_start, "no re-entry");
-            require(g.transition() >= (event + 250 + steady_blocks) * block &&
-                    g.transition() < (event + 250 + steady_blocks + 100) * block, "recheck length");
+            require(g.transition() >= (event + 250 + warmup_blocks + steady_blocks) * block &&
+                    g.transition() < (event + 250 + warmup_blocks + steady_blocks + 100) * block, "recheck length");
             log << "3," << scenario << ',' << trigger << ',' << last_self << ','
                 << quiet_start << ",source_lost" << '\n';
         } else if (scenario == "loud") {
@@ -454,6 +454,35 @@ void faults() {
 // v0.3 sessions: silent arming, normal stop, 30 s recurrence (V12), continuous
 // re-entry (V13), concurrent cancel, mismatch and stop while waiting.
 void sessions() {
+    for (bool weak : {false, true}) {
+        scenario = weak ? "weak" : "late_match";
+        Pair p;
+        p.noise = 0;
+        p.withdraw = 2000;
+        p.silence_blocks = 2000;
+        unsigned good = 0;
+        for (at = 0; at < 5800; ++at) {
+            if (at == 4000) {
+                if (weak) p.amplitude = 0.011;
+                else p.frequency = 100.06;
+            }
+            if (!weak && at == 4550) {
+                p.phase += simulation::tau * 0.02 * at * block / audio::rate;
+                p.frequency = 100.04;
+            }
+            p.step();
+            if (at <= 4000) continue;
+            const auto& e = p.a.guard.estimate();
+            if (roomtone::qualified(e) && std::abs(e.hz - tone) <= 0.05) ++good;
+            else good = 0;
+            if (p.a.guard.mode() == Mode::Controlling) {
+                require(good >= steady_blocks, "premature match");
+                break;
+            }
+            require(p.a.guard.mode() == Mode::Waiting && !p.a.active_blocks, "unsafe recheck");
+        }
+        require(at < 5800, "stable candidate never captured");
+    }
     std::ofstream log("sessions.csv");
     log.exceptions(std::ios::failbit | std::ios::badbit);
     log << "case,gap_blocks,events,grants,trigger,last_nonzero,first_output_after,final_mode,transition,reason\n";
@@ -463,6 +492,7 @@ void sessions() {
         {"single_300", 3750, false, true, false, false, false, false},
         {"single_301", 3763, false, true, false, false, false, false},
         {"single_blip", 4000, false, true, false, false, false, true},
+        {"continuous_short", 250, true, true, false, false, false, false},
         {"continuous_301", 3763, true, true, false, false, false, false},
         {"continuous_long", 5000, true, true, false, false, false, false},
         {"cancel", 100, true, true, true, false, false, false},

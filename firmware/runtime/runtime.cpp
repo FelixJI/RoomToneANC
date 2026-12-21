@@ -149,9 +149,9 @@ Result Worker::process(const Ticket& t, const Input& in) {
     control_.ingest(t.first - origin_, in.mic);
     if (t.hz > 0 && t.mode != Mode::Controlling) {
         // 128-point pre-screen on the raw mic while output is zero.
-        IQ z{};
-        for (unsigned j = 0; j < block; ++j) z += double(in.mic[j]) * std::conj(carrier(t.hz, t.first + j));
-        const double amplitude = 2 * std::abs(z) / block;
+        roomtone::Projection fit;
+        for (unsigned j = 0; j < block; ++j) fit.add(in.mic[j], carrier(t.hz, t.first + j));
+        const double amplitude = std::abs(fit.value());
         out.present = amplitude >= screen_level;
         out.quiet = amplitude < (reference_ > 0 ? quiet_fraction * reference_ : screen_level);
     }
