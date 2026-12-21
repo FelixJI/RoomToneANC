@@ -22,7 +22,14 @@ jobs:
       - name: 构建 AtomS3R 静音固件
         run: |
           docker pull espressif/idf:v5.4.3
-          docker run --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec 'cp -r /src/firmware /tmp/fw; cd /tmp/fw; idf.py build'
+          docker run --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec '
+            cp -r /src/firmware /tmp/fw
+            cd /tmp/fw
+            idf.py build
+            if grep -q "^CONFIG_SPIRAM=y" sdkconfig; then exit 1; fi
+            for symbol in a166_run_muted i2s_channel_read i2s_channel_write i2c_master_transmit_receive; do
+              grep -E "^ +0x[0-9a-f]+ +$symbol$" build/roomtone.map
+            done'
       - name: 用隔离的临时仓库验证合法与非法输入
         run: python3 .github/test_check_repository.py -v
       - name: 检查文档、记录表与公开文件边界
