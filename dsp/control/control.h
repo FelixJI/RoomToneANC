@@ -33,6 +33,7 @@ public:
     static constexpr double limit = 0.25;
     static constexpr double slew = 0.01;
     static constexpr int max_delay = Tracker::rate / 10;
+    static bool matches(double calibrated_hz, double tracked_hz);
 
     // Call select before rendering any block after a configuration change.
     void select(Context current);
@@ -50,6 +51,7 @@ private:
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
+    double carrier_hz = 0;
     Context selected{};
     bool active = false;
     const char* reason = nullptr;

@@ -193,8 +193,10 @@ public:
                 calibrated_ = false;
                 hz_ = estimate_.hz;
                 enter(Mode::Calibrating, now, "probe");
-            } else if (request == ui::Request::Enable && calibrated_ &&
-                       estimate_.valid && estimate_.hz == hz_) {
+            } else if (calibrated_ && estimate_.valid && !roomtone::Control::matches(hz_, estimate_.hz)) {
+                reason_ = "frequency";
+            } else if (request == ui::Request::Enable && calibrated_ && estimate_.valid) {
+                hz_ = estimate_.hz;
                 start_control = true;
                 enter(Mode::Controlling, now, "control");
             } else reason_ = estimate_.reason;

@@ -1,6 +1,7 @@
 #include "control.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace roomtone {
 namespace {
@@ -41,6 +42,13 @@ void Control::select(Context current) {
     selected = current;
 }
 
+bool Control::matches(double calibrated_hz, double tracked_hz) {
+    // Allow rounding of both binary64 inputs at the inclusive 50 mHz edge.
+    constexpr double rounding = 105 * std::numeric_limits<double>::epsilon();
+    return calibrated_hz >= 95 && calibrated_hz <= 105 && tracked_hz >= 95 && tracked_hz <= 105 &&
+           std::abs(calibrated_hz - tracked_hz) <= 0.05 + rounding;
+}
+
 void Control::enable(Calibration model, bool timed_ramp) {
     if (active || reason || !lock.valid) return;
     if (!selected.path_id || !selected.calibration_id ||
@@ -49,12 +57,20 @@ void Control::enable(Calibration model, bool timed_ramp) {
         stop("stale_model");
         return;
     }
-    if (model.hz != lock.hz || model.delay_samples < 0 || model.delay_samples > max_delay ||
+    if (!matches(model.hz, lock.hz)) {
+        stop("frequency");
+        return;
+    }
+    if (model.delay_samples < 0 || model.delay_samples > max_delay ||
         !std::isfinite(std::abs(model.h)) || std::abs(model.h) < 0.2 || std::abs(model.h) > 4) {
         stop("invalid_path");
         return;
     }
     path = model;
+    carrier_hz = lock.hz;
+    // H includes the delay at the probe frequency. Rotate only the known
+    // delay component to the fixed carrier chosen on re-lock.
+    path.h *= std::polar(1.0, -tau * (carrier_hz - model.hz) * model.delay_samples / Tracker::rate);
     if (timed_ramp) ramp_end = next + 2 * Tracker::rate;
     active = true;
 }
@@ -80,7 +96,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             // H includes the carrier rotation. Delay only the applied envelope.
             const int back = (path.delay_samples + block - 1 - i) / block;
             const IQ applied = history[(head + capacity - back) % capacity];
-            const IQ carrier = std::polar(1.0, tau * path.hz * double(first + i) / Tracker::rate);
+            const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
             source -= std::real(path.h * applied * carrier);
             error_window.add(x, carrier);
             source_window.add(source, carrier);
@@ -94,8 +110,12 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     e = error_window.value();
     d = source_window.value();
     error_window = source_window = {};
-    if (!lock.valid || std::abs(lock.hz - path.hz) > 0.05) {
+    if (!lock.valid) {
         stop("lost_lock");
+        return true;
+    }
+    if (!matches(path.hz, lock.hz) || !matches(carrier_hz, lock.hz)) {
+        stop("frequency");
         return true;
     }
     if (!updates) reference = d;

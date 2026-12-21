@@ -181,6 +181,7 @@ struct Pair {
     Rig<ui::Adv, cardputer_adv::Board> b;
     std::mt19937 random{6200};
     double max_hz{}, max_output{};
+    double frequency = tone, noise = 0.0002;
 
     void step(Fault f = Fault::none, bool authorize = true) {
         a.clock(f, authorize);
@@ -201,8 +202,8 @@ struct Pair {
             require(diff <= 0.00001, "output");
             max_output = std::max(max_output, diff);
             const auto n = at * block + i;
-            double x = 0.12 * std::cos(simulation::tau * tone * n / audio::rate + 0.7)
-                       + (double(random()) / 4294967296.0 - 0.5) * 0.0002;
+            double x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7)
+                       + (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "self" && at >= event && at < event + 250) x = 0;
             if (scenario == "no_lock" && at >= calibration + probes) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
@@ -212,6 +213,37 @@ struct Pair {
         b.sample(external, f);
     }
 };
+
+void frequency_cases() {
+    using roomtone::Control;
+    require(Control::matches(99.6, 99.65) && Control::matches(99.65, 99.6) &&
+            !Control::matches(99.6, 99.651) && !Control::matches(94.999, 95) &&
+            !Control::matches(105.001, 105) && !Control::matches(100, std::numeric_limits<double>::infinity()) &&
+            !Control::matches(std::numeric_limits<double>::quiet_NaN(), 100), "frequency limits");
+    for (const char* test : {"boundary", "offset"}) {
+        scenario = test;
+        Pair p;
+        p.frequency = 99.6005;
+        p.noise = 0.12 * std::sqrt(0.6);
+        p.random.seed(6203);
+        for (at = 0; at <= event; ++at) {
+            if (at == calibration + probes && scenario == "offset") p.frequency += 0.06;
+            p.step();
+            auto& g = p.a.guard;
+            if (at == calibration) require(p.a.out.ticket.hz == 99.6, "calibration frequency");
+            if (at < enable) continue;
+            if (scenario == "boundary") {
+                if (at == enable) require(g.estimate().hz == 99.601, "relock frequency");
+                require(g.mode() == Mode::Controlling, g.reason());
+                require(p.a.out.ticket.hz == 99.601, "carrier drift");
+            } else {
+                require(g.mode() == Mode::Listening && g.estimate().valid &&
+                        std::strcmp(g.reason(), "frequency") == 0 && p.a.last < enable * block, "offset");
+            }
+        }
+        if (scenario == "boundary") require(std::abs(p.a.out.ticket.applied) > 0.1, "no control");
+    }
+}
 
 void faults() {
     std::ofstream log("faults.csv");
@@ -318,6 +350,7 @@ void stress() {
 
 int main() {
     try {
+        frequency_cases();
         faults();
         stress();
     } catch (const std::exception& e) {
