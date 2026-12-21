@@ -2,11 +2,11 @@
 
 针对约 100 Hz 间歇嗡声的枕边窄带主动降噪原型。使用一只误差麦克风和一台现有有源音箱，目标是在一个耳位获得可重复的改善，同时检查周边是否增噪。
 
-**当前交付为设计和验收协议。** 暂无可运行固件或现场降噪结论。先在电脑上验证跟踪、失锁与静音，再接入 AtomS3R、Atomic Audio-3.5 Base 和有线音箱。不要以固定频率持续试播。
+**当前交付为设计和验收协议。** 暂无可运行固件或现场降噪结论。先在电脑上验证跟踪、失锁与静音，再选用 Cardputer ADV 或 AtomS3R V1B + Atomic Audio-3.5 Base 接有线音箱。两种固件共用算法，各自校准和验收。不要以固定频率持续试播。
 
 | 从这里开始 | 用途 |
 | --- | --- |
-| [需求规格](docs/requirements.md) | 范围、用户操作、V1–V6 验收门槛 |
+| [需求规格](docs/requirements.md) | 范围、用户操作、V1–V10 验收门槛 |
 | [实施方案](docs/implementation.md) | 选型、接线、算法、保护和试验步骤 |
 | [测量记录表](docs/measurements.csv) | 按耳位和对照点填写每组关–开–关数据 |
 | [GitHub Issues](https://github.com/FelixJI/RoomToneANC/issues) | AI Flow 目标、任务、前置依赖和执行状态 |
