@@ -129,7 +129,7 @@ struct Rig {
         // Warm up the scanner before the first trusted audio block. Cold
         // startup without a successful scan is covered by tests/ui/local.cpp.
         if (!at) {
-            panel.resync(1, true);
+            panel.resync(true);
             for (unsigned i = 0; i < 68; ++i) {
                 panel.beat(true);
                 keys.take(i * block, screen);

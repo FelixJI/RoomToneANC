@@ -24,7 +24,7 @@ struct Rig {
     decltype(runtime::Ticket{}.session) session{};
     // Keyboard task: stamp every byte with the shared microsecond clock.
     void key(int raw, Stamp at = 0) { us += 20; x.keys.push(std::uint8_t(raw), at ? at : Stamp(us)); }
-    void resync() { us += 20; x.resync(Stamp(us), true); }
+    void resync() { us += 20; x.resync(true); }
     // Display task: copy, render, complete, then acknowledge.
     bool draw(bool complete = true) {
         Frame frame{};
@@ -80,6 +80,7 @@ struct Rig {
 int main() {
     Rig r;
     r.boot();
+    r.us += 0x80000000u;  // fresh keys more than 36 minutes after boot
     r.tone = true;
     for (int i = 0; i < 3; ++i) r.tick(false, true);
     assert(r.guard.mode() == Mode::Listening);
@@ -172,7 +173,7 @@ int main() {
     };
     poll(0);
     assert(!asig.panel_ok && ag.mode() == Mode::Locked);
-    ax.resync(1, false);  // held at boot
+    ax.resync(false);  // held at boot
     poll(128);
     assert(!asig.panel_ok);
     for (Sample n = 256; n <= 1024; n += 128) { ax.beat(false); poll(n); }

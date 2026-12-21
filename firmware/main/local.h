@@ -51,7 +51,7 @@ inline ui::local::Stamp stamp() { return ui::local::Stamp(esp_timer_get_time());
 inline void keys_loop(void*) {
     Keys driver;
     bool ok = driver.start() && driver.self_test();
-    if (ok) exchange.resync(stamp(), driver.level());
+    if (ok) exchange.resync(driver.level());
     else exchange.fail();
     // The FIFO has no per-key clock. A key can be as old as the previous
     // empty poll. Never label a pending Enter with a post-draw timestamp.
@@ -62,7 +62,7 @@ inline void keys_loop(void*) {
         if (!driver.drain(&exchange.keys, previous) || exchange.keys.lost()) {
             exchange.fail();
             ok = driver.self_test();
-            if (ok) exchange.resync(stamp(), driver.level());
+            if (ok) exchange.resync(driver.level());
             continue;
         }
         previous = started;

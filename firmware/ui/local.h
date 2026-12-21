@@ -23,7 +23,7 @@ private:
     std::atomic<unsigned> head_{0}, tail_{0};
     std::array<Event, size> ring_{};
     std::atomic<bool> lost_{false};
-    std::atomic<Stamp> mark_{0}, esc_{0};
+    std::atomic<Stamp> esc_{0};
 public:
     bool push(std::uint8_t raw, Stamp stamp) {
         if (raw == esc) { esc_.store(stamp ? stamp : 1, std::memory_order_release); return true; }
@@ -52,12 +52,11 @@ public:
         return true;
     }
     // Producer only, after its self-test passed and the hardware FIFO drained.
-    // The consumer drops everything stamped before the mark.
-    void resync(Stamp stamp) {
-        mark_.store(stamp, std::memory_order_relaxed);
+    // The consumer drains the ring during the release sequence. A permanent
+    // boot timestamp would reject fresh keys after half a clock wrap.
+    void resync() {
         lost_.store(false, std::memory_order_release);
     }
-    Stamp mark() const { return mark_.load(std::memory_order_consume); }
 };
 
 // Atom GPIO41 level, idle high. Every poll advances the sequence whatever the
@@ -133,8 +132,8 @@ struct Exchange {
         fault.store(true, std::memory_order_release);
     }
     void beat(bool high) { level.publish(high); }
-    void resync(Stamp stamp, bool high) {
-        keys.resync(stamp);
+    void resync(bool high) {
+        keys.resync();
         level.publish(high);
         fault.store(false, std::memory_order_release);
     }
@@ -186,7 +185,7 @@ public:
                     t.key = static_cast<std::uint8_t>(releasing_--);  // release codes 68..1
                     trusted_ = releasing_ == 0;
                     for (unsigned i = 0; i < Keys::size; ++i) if (!x_.keys.pop(event)) break;
-                } else if (x_.keys.pop(event) && !dropping_ && !before(event.stamp, x_.keys.mark()) &&
+                } else if (x_.keys.pop(event) && !dropping_ &&
                            !(event.raw == Keys::enter && shown_ && !before(shown_at_, event.stamp))) {
                     t.key = event.raw;
                 }
