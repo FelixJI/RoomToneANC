@@ -186,6 +186,7 @@ static bool self_test(bool resources) {
 
 #if ROOMTONE_INTEGRATED
 #include "../runtime/scheduler.h"
+#include "local.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -214,13 +215,13 @@ struct IdFPort {
         heap_caps_free(p);
     }
     bool boot(bool resources) {
-        const bool ok = self_test(resources);
+        const bool ok = self_test(resources && local::start());
         // The self-test consumed sample zero. Start the real clock from zero.
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
         return ok;
     }
-    void revoke() { backend_revoke(); web::port.shutdown(); }
+    void revoke() { backend_revoke(); web::port.shutdown(); local::stop(); }
     void clear() {
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
@@ -232,7 +233,12 @@ struct IdFPort {
     ui::Sample now() { return esp_timer_get_time(); }
     // Authorization generation stamped into every permit this task issues.
     std::uint64_t epoch() const { return backend_epoch(); }
-    static constexpr auto protect = roomtone_protect;
+    void protect(ui::Sample sample, runtime::Signals signals, const runtime::Result* result,
+                 runtime::Dispatch& out) {
+        local::signals(sample, signals);
+        roomtone_protect(sample, signals, result, out);
+        local::publish(out);
+    }
     // The serial owner passes the protection owner's permit and output value
     // copies straight into the same transport call that reads the frame.
     void compute(const runtime::Ticket& t, runtime::Result& result,
@@ -253,7 +259,8 @@ void IdFPort::run(void* arg) {
         if (scheduler.active()) {
             if (i) scheduler.process();
             else {
-                // No verified adapters yet. Never manufacture path or panel readiness.
+                // Panel readiness is never manufactured: ui::local sets it
+                // from the keyboard's own self-test and poll heartbeat.
                 runtime::Signals signals{{board, 1, audio::rate, 1, 1, 0}};
                 runtime::Dispatch out{};
                 scheduler.tick(signals, out);

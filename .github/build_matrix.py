@@ -35,7 +35,7 @@ def configure(commit, board):
     target = board.removesuffix(INTEGRATED)
     variant = ["-D", "ROOMTONE_VARIANT=launcher"] if target == LAUNCHER else []
     if target != board:
-        variant.extend(["-D", "ROOMTONE_INTEGRATED=ON"])
+        variant.extend(["-D", "ROOMTONE_INTEGRATED=ON", "-D", "ROOMTONE_LOCAL_IO=1"])
     hardware = target.removesuffix("_launcher")
     subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={hardware}", *variant, "-D",
                     f"PROJECT_VER={version(board, commit)}", "build"],
@@ -74,11 +74,13 @@ def memory(board, firmware, config, link, integrated):
     web_stack = 12288
     # Internal heap allowance for both handoffs, task/queue control blocks and alignment.
     scheduler_heap = 8192 if integrated else 0
+    # Local panel tasks (#46): keyboard 4096 + LCD 6144, only when ROOMTONE_LOCAL_IO=1.
+    panel_stacks = 4096 + 6144 if integrated else 0
     free = (capacity - web_stack - static - stacks - audio_stack - protection_stack
-            - diagnostic_stacks - dma - scheduler_heap)
+            - diagnostic_stacks - dma - scheduler_heap - panel_stacks)
     return dict(dram=capacity, web_stack=web_stack, static=static, system_stacks=stacks, audio_stack=audio_stack,
                 protection_stack=protection_stack, diagnostic_stacks=diagnostic_stacks,
-                dma=dma, scheduler_heap=scheduler_heap, remaining=free,
+                dma=dma, scheduler_heap=scheduler_heap, panel_stacks=panel_stacks, remaining=free,
                 reserve=MIN_FREE, margin=free - MIN_FREE)
 
 
