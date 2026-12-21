@@ -7,7 +7,8 @@ root = Path(__file__).resolve().parents[2]
 build = root / "build/integration"
 build.mkdir(parents=True, exist_ok=True)
 sources = [root / path for path in ("dsp/control/control.cpp", "dsp/tracker/tracker.cpp",
-                                    "firmware/runtime/runtime.cpp", "tests/integration/replay.cpp")]
+                                    "firmware/runtime/runtime.cpp", "firmware/diagnostics/diagnostics.cpp",
+                                    "tests/integration/replay.cpp")]
 includes = [root / "firmware/audio", root / "firmware/board"]
 if os.name == "nt":
     cmd = ["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/W4", "/I", includes[0],

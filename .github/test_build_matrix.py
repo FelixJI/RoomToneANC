@@ -65,6 +65,17 @@ def main(commit):
     stale = ("0" if commit[0] != "0" else "1") + commit[1:]
     reject("old commit", "wrong project", [sys.executable, script, stale])
 
+    # Exercise both directions of the board-specific diagnostic boundary.
+    for firmware in (adv, atom):
+        link = firmware / "build/roomtone.map"
+        original_map = link.read_bytes()
+        if firmware == adv:
+            link.write_bytes(original_map.replace(b"roomtone_summary", b"missing_summary"))
+        else:
+            link.write_bytes(original_map + b"\n 0x40000000 roomtone_summary\n")
+        reject("diagnostic entry " + str(firmware), "wrong diagnostic entry: roomtone_summary", check)
+        link.write_bytes(original_map)
+
     config = atom / "build/config/sdkconfig.json"
     old = config.read_bytes()
     changed = json.loads(old)

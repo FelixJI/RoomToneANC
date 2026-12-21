@@ -40,5 +40,5 @@ jobs:
         run: python3 tests/tracker/run.py
       - name: 验证虚拟通道辨识、闭环衰减与失配退出
         run: python3 tests/control/run.py
-      - name: 验证故障静音、30 分钟合成回放与双板逐样本一致性
+      - name: 验证故障静音、ADV 诊断隔离、30 分钟回放与双板逐样本一致性
         run: python3 tests/integration/run.py

@@ -36,7 +36,7 @@ def match(pattern, text):
     return values[0]
 
 
-def memory(firmware, config, link):
+def memory(board, firmware, config, link):
     start, capacity = map(lambda s: int(s, 16), match(
         r"^dram0_0_seg +(0x[0-9a-f]+) +(0x[0-9a-f]+) +rw *$", link))
     heap = int(match(r"^ +(0x[0-9a-f]+) +_heap_low_start = ABSOLUTE \(\.\)$", link), 16)
@@ -57,9 +57,12 @@ def memory(firmware, config, link):
     # Keep the independent protection stack available even if DSP stalls.
     audio_stack = 24 * 1024
     protection_stack = 8 * 1024
-    free = capacity - static - stacks - audio_stack - protection_stack - dma
+    # ADV display and SD consumers must be able to stall independently.
+    diagnostic_stacks = 2 * 4096 if board == "cardputer_adv" else 0
+    free = capacity - static - stacks - audio_stack - protection_stack - diagnostic_stacks - dma
     return dict(dram=capacity, static=static, system_stacks=stacks, audio_stack=audio_stack,
-                protection_stack=protection_stack, dma=dma, remaining=free,
+                protection_stack=protection_stack, diagnostic_stacks=diagnostic_stacks,
+                dma=dma, remaining=free,
                 reserve=MIN_FREE, margin=free - MIN_FREE)
 
 
@@ -81,6 +84,9 @@ def describe(board, commit):
     require(not config.get("SPIRAM") and "CONFIG_SPIRAM=y" not in
             (firmware / "sdkconfig").read_text().splitlines(), "PSRAM enabled")
     link = (build / "roomtone.map").read_text()
+    for symbol in ("roomtone_diagnostics", "roomtone_screen", "roomtone_summary"):
+        linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
+        require(linked == (board == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
     for symbol in (entry, "roomtone_audio", "roomtone_protect", "roomtone_process",
                    "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
         require(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M), f"missing {symbol}")
@@ -93,7 +99,7 @@ def describe(board, commit):
                 compiler=compiler, idf=project["git_revision"],
                 target=config["IDF_TARGET"], psram=False, console_none=config["ESP_CONSOLE_NONE"],
                 defaults=[str(p.relative_to(firmware)) for p in defaults],
-                memory=memory(firmware, config, link))
+                memory=memory(board, firmware, config, link))
 
 
 def check_image(board, commit, name):

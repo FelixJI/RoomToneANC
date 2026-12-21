@@ -103,6 +103,19 @@ void Tracker::analyze(Estimate& out) {
         }
     }
     const auto peak = std::max_element(spectrum.begin(), spectrum.end());
+    // Group existing bins by nearest 2 Hz center. Quantize relative power
+    // in ~6 dB steps without another transform or exposing complex samples.
+    if (*peak > 0) {
+        for (int j = 0; j <= 160; j += 16) {
+            auto first = spectrum.begin() + std::max(0, j - 8);
+            auto last = spectrum.begin() + std::min(161, j + 8);
+            const double top = *std::max_element(first, last);
+            auto& level = out.bands[j / 16];
+            level = 9;
+            for (double threshold = *peak; level && top < threshold; threshold *= 0.25)
+                --level;
+        }
+    }
     const int k = static_cast<int>(peak - spectrum.begin());
     out.prominence_db = 10 * std::log10((*peak + 1e-24) / (background / guards + 1e-24));
 
