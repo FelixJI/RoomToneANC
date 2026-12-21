@@ -16,6 +16,21 @@ using Block = std::array<float, 128>;
 constexpr unsigned period_us = static_cast<unsigned>(Block{}.size()) * 1000000 / rate;
 
 enum class Reason { none, reset, initialization, gap, timeout, disconnected, invalid, cleanup };
+
+// All writers and revokers must run on the same executor. Prepare buffers
+// outside this interval. submit() is a single zero-wait transfer.
+template<class Executor, class Submit>
+Reason submit_current(Executor& executor, const Permit* permit,
+                      const std::atomic<unsigned>& epoch, Submit submit) {
+    if (!executor.enter()) return Reason::invalid;
+    Reason result = Reason::none;
+    if (permit && executor.now() >= permit->deadline) result = Reason::timeout;
+    else if (executor.overflowed() || (permit && epoch.load() != permit->epoch)) result = Reason::gap;
+    else result = submit();
+    executor.leave();
+    if (permit && epoch.load() != permit->epoch) return Reason::gap;
+    return result;
+}
 // Why the last non-zero offer did not reach TX. Digital evidence only.
 enum class Refusal { none, inactive, session, time, value, revoked, late, written };
 struct Status {

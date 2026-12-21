@@ -4,6 +4,7 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_timer.h"
+#include "esp_ipc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <atomic>
@@ -152,18 +153,26 @@ public:
         return {generation_, sequence_++, &input_, Reason::none};
     }
 
+    // Both scheduler tasks are pinned to core zero. Keep interrupts enabled;
+    // defer local task switches only across the final check and zero-timeout
+    // copy. No waiting for a DMA descriptor, RX, DSP, or another core.
+    bool enter() {
+        if (xPortGetCoreID() != 0) return false;
+        vTaskSuspendAll();
+        return true;
+    }
+    void leave() { xTaskResumeAll(); }
+    bool overflowed() const { return overflow_.load(); }
     Reason write_checked(const audio::Block& block, const audio::Permit* permit,
                          const std::atomic<unsigned>& epoch) {
         audio::stereo(block, play_);
-        if (permit && (now() + transfer_ms * 1000 >= permit->deadline ||
-                       overflow_.load() || epoch.load() != permit->epoch)) {
-            play_.fill(0);
-            return Reason::timeout;
-        }
-        size_t bytes{};
-        const auto result = i2s_channel_write(tx_.handle, play_.data(), sizeof(play_), &bytes, transfer_ms);
+        const auto result = audio::submit_current(*this, permit, epoch, [&] {
+            size_t bytes{};
+            const auto err = i2s_channel_write(tx_.handle, play_.data(), sizeof(play_), &bytes, 0);
+            return transfer(err, bytes);
+        });
         play_.fill(0);
-        return transfer(result, bytes);
+        return result;
     }
 
     // Guard clock for the pre-commit deadline check.
@@ -212,11 +221,18 @@ bool step(audio::Action action, audio::Snapshot& result) {
     return audio::run_muted(port.duplex, action, result);
 }
 
-// Protection owner, any task. Atomically withdraws every outstanding permit;
-// the serial owner locks the port if a read was in flight.
+// The protection task is always local. A lifecycle owner on the other core
+// must serialize its withdrawal with the same task-level commit boundary.
 template<class Board>
 void revoke_output() {
-    Port<Board>::instance().duplex.revoke();
+    auto withdraw = [](void*) { Port<Board>::instance().duplex.revoke(); };
+#if !CONFIG_FREERTOS_UNICORE
+    if (xPortGetCoreID() != 0) {
+        ESP_ERROR_CHECK(esp_ipc_call_blocking(0, withdraw, nullptr));
+        return;
+    }
+#endif
+    withdraw(nullptr);
 }
 
 // Protection owner reads the generation when it issues a permit.

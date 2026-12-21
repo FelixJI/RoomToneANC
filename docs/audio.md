@@ -27,7 +27,7 @@ docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5
 [Atom 入口](../firmware/board/a166.h) `atoms3r::a166_run_muted` 与 [ADV 入口](../firmware/board/cardputer_adv/board.h) `cardputer_adv::cardputer_adv_run_muted` 均接收 [audio::Action 和 audio::Snapshot&](../firmware/audio/port.h)，每次执行一个动作，返回本次操作是否成功，交付状态副本与借用至下次调用的只读帧。
 
 1. 明确授权后才可调用 `Action::start`。后端初始化时分配每方向 3 个 1024 字节 DMA 块，实时阶段使用固定缓冲。初始化失败同样撤出。
-2. `Action::tick` 同步读取一块，检查代号、序号和输入，再写一块数字零，最后释放借用。每方向单声道 16 kHz，每块 128 点、8 ms。首块序号和首采样计数均为零，仅完整成功才递增。`open` 在启动时钟后预热一个周期，之后读写超时各 2 ms（FreeRTOS 1 kHz），均短于一个保护周期；短传输、超时或队列溢出锁止。真实序号由本代同步读计数产生，溢出中断只置标志，不移交帧。
+2. `Action::tick` 同步读取一块，检查代号、序号和输入，再写一块数字零，最后释放借用。每方向单声道 16 kHz，每块 128 点、8 ms。首块序号和首采样计数均为零，仅完整成功才递增。`open` 在启动时钟后预热一个周期，之后读取超时 2 ms，提交零等待（FreeRTOS 1 kHz），均短于一个保护周期；短传输、超时或队列溢出锁止。真实序号由本代同步读计数产生，溢出中断只置标志，不移交帧。
 3. `Action::reset` 停止 TX 后停止 RX，归还已借块、清空公共帧和暂存，销毁 DMA 通道及队列。故障自动走相同撤出路径，保留完成计数，拒绝 tick 和 start，人工复位才清除锁止与计数。禁用或清理失败报告 cleanup，复位重试成功前不能重开。重复复位不会重复释放。
 
 `digital_clear` 仅确认没有在途 DMA 和可复播的帧。运行中即使提交零块也为假。[IDF 驱动](https://github.com/espressif/esp-idf/blob/v5.4.3/components/esp_driver_i2s/i2s_common.c)重新分配零初始化的 DMA 环，TX 启用发送后清零。旧环销毁不承诺释放后的 RAM 已安全擦除。物理静音和声学尾音须独立验证。
@@ -50,3 +50,4 @@ docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5
 硬件仍禁用：`IdFPort::compute` 只在 Scheduler 产生请求时调用 `roomtone_audio_output`，而 `Signals.ready` 没有已核实的适配器，Guard 停留在 Muted，不会发出请求也不会调用 `Action::start`。#46 需提供已核实的路径/面板就绪信号与显式启动授权，接线点为 `roomtone_audio_output`、`*_run_output` 与 `*_revoke_output`，均已在固件入口中定义。
 
 主机反例见 [假总线测试](../tests/audio/test.cpp) 的 `authorized` 与 `no_clock`：旧块、他会话、相对当绝对、读中撤权、迟到、NaN、提交失败、短写、跨代重开与默认 session 0 均写零或锁止，并检查最终写入值、轨迹与计数。
+保护和串行任务固定在核 0。转换完成后，仅在最终复核与单次零等待写入期间暂停本核任务切换，中断保持可用。跨核生命周期撤权由 IPC 同步交给核 0。撤权先完成则拒绝写入，提交先完成则恢复调度后复核代次，变化即禁用并清理。未取得 DMA 描述符时不等待、不重试。提交耗时、调度抖动与线上清空时间仍须台架核对。

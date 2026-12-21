@@ -396,7 +396,38 @@ void authorized() {
     zero(s.frame->output);
 }
 
+void commit_race() {
+    struct Executor {
+        std::atomic<unsigned> epoch{0};
+        bool deferred{}, pending{}, full{};
+        unsigned writes{};
+        bool enter() { deferred = true; return true; }
+        void revoke() { if (deferred) pending = true; else ++epoch; }
+        void leave() { deferred = false; if (pending) { pending = false; ++epoch; } }
+        bool overflowed() const { return full; }
+        unsigned now() const { return 4; }
+    } e;
+    Permit p{1, 0, 8, true, 0};
+    auto send = [&] {
+        e.revoke(); // protection becomes runnable immediately before the copy
+        assert(e.epoch == p.epoch && e.deferred);
+        ++e.writes;
+        return Reason::none;
+    };
+    assert(submit_current(e, &p, e.epoch, send) == Reason::gap);
+    assert(!e.deferred && e.writes == 1 && e.epoch == 1);
+    // A withdrawal which won the race cannot result in a copy.
+    assert(submit_current(e, &p, e.epoch, send) == Reason::gap && e.writes == 1);
+    p.epoch = e.epoch;
+    e.full = true;
+    assert(submit_current(e, &p, e.epoch, send) == Reason::gap && e.writes == 1);
+    e.full = false;
+    p.deadline = 4;
+    assert(submit_current(e, &p, e.epoch, send) == Reason::timeout && e.writes == 1);
+}
+
 int main() {
+    commit_race();
     no_clock();
     codec<atoms3r::Board>();
     regression<atoms3r::Board>();
