@@ -7,8 +7,8 @@
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
 enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
-enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear };
-enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit };
+enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit };
 
 struct Event {
     Request request;
@@ -25,6 +25,9 @@ struct Status {
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
+#if ROOMTONE_LAUNCHER
+    const char* notice{};
+#endif
 };
 
 struct Frame {
@@ -44,6 +47,12 @@ struct Text {
 inline Text render(const Frame& frame) {
     Text text;
     if (!frame.lit) return text;
+#if ROOMTONE_LAUNCHER
+    if (frame.status.notice) {
+        std::snprintf(text.lines, sizeof text.lines, "%s", frame.status.notice);
+        return text;
+    }
+#endif
     const char* mode = "Unknown";
     switch (frame.status.mode) {
     case Mode::Muted: mode = "Muted"; break;
@@ -65,6 +74,11 @@ inline Text render(const Frame& frame) {
     case Choice::Dark: action = "Screen off"; break;
     case Choice::History: action = "History"; break;
     case Choice::Clear: action = "Clear stats"; break;
+#if ROOMTONE_LAUNCHER
+    case Choice::Exit: action = "Exit? Enter"; break;
+#else
+    case Choice::Exit: break;
+#endif
     }
     const auto& s = frame.status;
     const auto& a = s.summary;
@@ -104,6 +118,7 @@ inline Text render(const Frame& frame, Sample now) {
 
 struct Capabilities {
     bool keyboard, serial_details, battery, sd;
+    bool launcher_exit = false;
 };
 
 inline bool active(Mode mode) {
@@ -128,6 +143,7 @@ public:
         return true;
     }
 
+    void invalidate() { select(Choice::Status, lit_); }
     void displayed(Sample revision) {
         if (revision == revision_) visible_ = lit_;
     }
@@ -174,6 +190,9 @@ protected:
                 result = Request::Continuous;
             if (mode_ == Mode::Listening && choice_ == Choice::Clear)
                 result = Request::Clear;
+#if ROOMTONE_LAUNCHER
+            if (mode_ == Mode::Locked && choice_ == Choice::Exit) result = Request::Exit;
+#endif
             if (mode_ == Mode::Locked && choice_ == Choice::Reset)
                 result = Request::Reset;
         }
@@ -188,7 +207,11 @@ private:
 
 class Adv : public Panel {
 public:
+#if ROOMTONE_LAUNCHER
+    static constexpr Capabilities capabilities{true, true, true, true, true};
+#else
     static constexpr Capabilities capabilities{true, true, true, true};
+#endif
     static constexpr int interrupt_gpio = 11;
 
     unsigned age() const { return age_; }
@@ -232,6 +255,9 @@ public:
             }
             break;
         case 41: if (mode == Mode::Listening) select(Choice::Clear); break;
+#if ROOMTONE_LAUNCHER
+        case 45: if (mode == Mode::Locked) select(Choice::Exit); break;
+#endif
         case 67: return confirm(now);  // Enter
         }
         return none;

@@ -89,6 +89,8 @@ bootloader 与分区表位置以 `flasher_args.json` 为准。应用槽末端 0x
 
 ### Launcher 约束
 
+操作与隔离见 [ADV Launcher](launcher.md)。
+
 [Launcher 3.1.0](https://github.com/bmorcelli/Launcher/releases/tag/3.1.0) 按[上游应用导入说明](https://github.com/bmorcelli/Launcher/wiki/Obtaining-binaries-to-launch)核对，设备 的可用槽、应用头格式和实际空间余量均为 **UNVERIFIED**。最小空间按应用长度向上取整到 64 KiB，实际安装前须另验槽位。清单记录取整前后长度，不改分区、不自刷。
 
 ### 清单字段

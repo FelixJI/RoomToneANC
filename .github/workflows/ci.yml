@@ -19,6 +19,11 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/audio/test.cpp -o /tmp/audio-test
           /tmp/audio-test
+      - name: 验证 ADV Launcher 释放、退出失败与多应用隔离
+        run: |
+          c++ -DROOMTONE_LAUNCHER=1 -std=c++17 -Wall -Wextra -Werror tests/launcher/test.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-launcher && /tmp/test-launcher
+          c++ -DROOMTONE_LAUNCHER=1 -std=c++17 -Wall -Wextra -Werror -pedantic -pthread -Ifirmware/ui tests/ui/test.cpp -o /tmp/launcher-ui
+          /tmp/launcher-ui
       - name: V7 / V16 双板三形态隔离构建、内存预算和失败路径
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

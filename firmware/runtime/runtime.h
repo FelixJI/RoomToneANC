@@ -47,6 +47,10 @@ struct Signals {
     Sample displayed = 0;
     audio::Reason failure = audio::Reason::none;
     Command command = Command::None;
+#if ROOMTONE_LAUNCHER
+    bool keys_released{}; // full matrix idle and FIFO drained
+    bool path_verified{};
+#endif
 };
 
 struct Ticket {
@@ -118,6 +122,9 @@ struct Dispatch {
     audio::Block output{}; // Offline sink only. Never passed to the hardware TX.
     ui::Frame frame{};
     bool draw{};
+#if ROOMTONE_LAUNCHER
+    bool exit_requested{};
+#endif
 };
 
 // Read-only copy for diagnostics and later paired clients.
@@ -233,7 +240,16 @@ public:
             if (mode_ == Mode::Muted) trends_.clear(now, drops_);
         }
         const auto previous = mode_;
+#if ROOMTONE_LAUNCHER
+        if (s.reboot) {
+            panel_ = {};
+            grants_ = events_ = 0;
+        }
+#endif
         auto request = read(now, s).request;
+#if ROOMTONE_LAUNCHER
+        if (s.stop || !s.panel_ok || s.command == Command::Stop) panel_.invalidate();
+#endif
         const bool late = now != next_;
         next_ = now + block;
         IQ u{};
@@ -247,6 +263,9 @@ public:
         }
         else if (late) enter(Mode::Locked, now, "clock");
         else if (mode_ == Mode::Locked) {
+#if ROOMTONE_LAUNCHER
+            out.exit_requested = request == ui::Request::Exit;
+#endif
             if (request == ui::Request::Reset) enter(Mode::Muted, now, "reset");
         } else if (!recognized(s.config)) enter(Mode::Locked, now, "config");
         else if (mode_ == Mode::Muted) {

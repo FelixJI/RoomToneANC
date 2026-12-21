@@ -26,23 +26,54 @@ constexpr auto board = runtime::Board::Atom;
 #error "Select a board"
 #endif
 
+#if ROOMTONE_LAUNCHER
+#include "launcher.h"
+static launcher::Lifecycle lifecycle;
+#endif
 static runtime::Guard<Panel> guard;
 static runtime::Worker worker;
 
 // Separate single-owner entry points. Pass value copies across task boundaries.
 extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
+#if ROOMTONE_LAUNCHER
+    launcher::Lifecycle::Lease lease(lifecycle);
+    if (!lifecycle.view().accept_commands) {
+        input = {};
+        input.error = audio::Reason::reset;
+        return false;
+    }
+#endif
     return runtime::capture(backend, action, ticket, input);
 }
 
 extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::Input& input,
                                 runtime::Result& result) {
+#if ROOMTONE_LAUNCHER
+    launcher::Lifecycle::Lease lease(lifecycle);
+    if (!lifecycle.view().accept_commands) {
+        result = {};
+        result.fault = "stopped";
+        return;
+    }
+#endif
     result = worker.process(ticket, input);
 }
 
 extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals,
                                 const runtime::Result* completed, runtime::Dispatch& out) {
+#if ROOMTONE_LAUNCHER
+    lifecycle.tick(guard, now, signals, completed, out);
+#else
     guard.tick(now, signals, completed, out);
+#endif
 }
+
+#if ROOMTONE_LAUNCHER
+extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
+    if (hooks) lifecycle.finish(worker, backend, *hooks);
+    return lifecycle.view();
+}
+#endif
 
 extern "C" void app_main() {
     // Memory-only startup. No task, key, audio or display I/O is started.

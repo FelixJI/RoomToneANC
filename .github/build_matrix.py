@@ -122,6 +122,8 @@ def describe(board, commit):
     require(not config.get("SPIRAM") and "CONFIG_SPIRAM=y" not in
             (firmware / "sdkconfig").read_text().splitlines(), "PSRAM enabled")
     link = (build / "roomtone.map").read_text()
+    linked = bool(re.search(r"^ +0x[0-9a-f]+ +roomtone_launcher_finish$", link, re.M))
+    require(linked == (board == LAUNCHER), "wrong Launcher exit linkage")
     for symbol in ("roomtone_diagnostics", "roomtone_screen", "roomtone_summary"):
         linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
         require(linked == (hardware == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
