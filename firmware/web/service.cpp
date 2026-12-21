@@ -29,6 +29,7 @@ bool Service::online(Str origin, bool identity_verified, unsigned free_internal)
     revoke();
     std::memcpy(origin_, origin.data(), origin.size());
     origin_[origin.size()] = 0;
+    generation_ = port_.generation.load();
     port_.enabled = true;
     return true;
 }
@@ -89,7 +90,7 @@ bool Service::encode(Response& out, Clock now) {
 void Service::handle(const Request& r, Clock now, Response& out) {
     out = {};
     out.code = 403;
-    if (!port_.enabled || !r.encrypted || r.body.size()>32 || r.auth.size()>48 || r.sequence.size()>10) return;
+    if (!port_.enabled || generation_ != port_.generation.load() || !r.encrypted || r.body.size()>32 || r.auth.size()>48 || r.sequence.size()>10) return;
     const bool post = r.method == "POST";
     if ((post || !r.origin.empty()) && r.origin != origin_) return;
     if (post && r.path == "/pair") {

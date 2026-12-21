@@ -3,7 +3,7 @@ const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
-let token = '', seq = 0, report, busy = false, timer;
+let token = '', seq = 0, report, busy = false, timer, epoch = 0, writing = 0;
 
 function graph(id, history, axis, low, high) {
   const svg = el(id);
@@ -22,9 +22,9 @@ function graph(id, history, axis, low, high) {
     prev = [x,y];
   });
 }
-function paint(s) {
+function paint(s, sync) {
   report = s;
-  if (!busy && Number.isInteger(s.next)) seq = s.next - 1;
+  if (sync && Number.isInteger(s.next)) seq = s.next - 1;
   for (const key of ['board','variant','version','events','drops','reason']) show(key, s[key]);
   show('mode', (['control','wait','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'') + modes[s.mode]);
   show('output',s.output?'是':'否');
@@ -54,14 +54,14 @@ async function request(path, body, headers={}) {
     credentials:'omit',redirect:'error',mode:'same-origin',signal:AbortSignal.timeout(2500)});
 }
 async function poll() {
-  const session = token;
+  const session = token, revision = epoch, idle = !writing;
   try {
     const response = await request('/state');
     if (session !== token) return;
     if (response.status===403) return reset();
     if (!response.ok) throw Error();
     const data = await response.json();
-    if (session === token) paint(data);
+    if (session === token && revision === epoch) paint(data,idle && !writing);
   } catch {
     el('stale').hidden = false;
     show('notice','状态已过期，请查看本机');
@@ -90,15 +90,16 @@ el('pair').onsubmit = async event => {
 for (const button of document.querySelectorAll('[data-cmd]')) {
   button.onclick = async () => {
     const cmd = button.dataset.cmd;
-    if (!token || (busy && cmd !== 'stop') || (!el('stale').hidden && cmd !== 'stop')) return;
-    busy=true;
+    if (!token || (writing && cmd !== 'stop') || (!el('stale').hidden && cmd !== 'stop')) return;
+    ++epoch;
+    ++writing;
     try {
       const res = await request('/command',cmd,{'X-Sequence':String(++seq)});
       if (!res.ok) throw Error();
       show('notice',button.classList.contains('needs')?'请在 15 秒内在本机确认':'请求已送达，请查看本机状态');
     } catch {
       show('notice','执行结果未知，请在设备上核对。需要停机时请用实体按键');
-    } finally { busy=false; }
+    } finally { --writing; ++epoch; }
   };
 }
 el('export').onclick=()=>{

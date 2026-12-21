@@ -1,5 +1,7 @@
 #include "../../firmware/main/launcher.h"
 #include <cassert>
+#include "../../firmware/web/service.h"
+#include <string>
 #include <cstdio>
 using namespace launcher;
 using namespace runtime;
@@ -77,6 +79,10 @@ void replay() {
         done.first = now;
         now += block;
     };
+    web::Port port;
+    web::Service session(port, {"ADV","test",true},
+                         {[](web::Str,web::Str){return true;}, [](){},
+                          [](void* p,unsigned n){std::memset(p,1,n);return true;}});
     remote = true;
     step = 0;
     key(195);
@@ -98,6 +104,12 @@ void replay() {
     key(0);
     key(0);
     assert(guard.mode() == Mode::Listening && !guard.snapshot().grants);
+    assert(session.configure("fixture","simulated") && session.online("https://room.local",true,200000));
+    web::Response reply{};
+    const std::string pin(session.pair(now));
+    session.handle({"POST","/pair","https://room.local","","",pin,true},now,reply);
+    assert(reply.code==200);
+    const std::string old(reply.body);
     key(129);
     assert(guard.mode() == Mode::Locked && !d.exit_requested);
     key(173); // while Esc is held, cannot select exit
@@ -130,6 +142,10 @@ void replay() {
     assert(d.frame.choice == ui::Choice::Exit);
     key(195);
     assert(d.exit_requested && app.view().revoke && !app.view().accept_commands);
+    if (app.view().revoke) port.shutdown();
+    session.handle({"GET","/state","",old,"","",true},now,reply);
+    assert(reply.code==403);
+    session.close();
     key(67);
     assert(!d.exit_requested && d.ticket.mode == Mode::Locked);
     if (fail == 7) {

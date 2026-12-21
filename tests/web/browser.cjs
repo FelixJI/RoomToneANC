@@ -31,7 +31,8 @@ async function replay(browser,width) {
   const token=crypto.randomBytes(24).toString('hex');
   const pin=String(crypto.randomInt(10000000,100000000));
   const calls=[];
-  let offline=false;
+  let offline=false, delay=false, sendLate, signalHeld;
+  const held = new Promise(resolve=>{signalHeld=resolve;});
   const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
     mode:'listen',cal:true,output:false,valid:true,hz:99.6,db:-26,confidence:.97,
     events:3,duration:28,drops:0,faults:0,limit:0,reason:'ok',
@@ -50,7 +51,15 @@ async function replay(browser,width) {
     if (url.pathname==='/favicon.ico') return route.fulfill({status:204});
     assert.equal(req.headers()['x-session'],token);
     if (offline) return route.abort();
-    if (url.pathname==='/state') return route.fulfill({json:s});
+    if (url.pathname==='/state') {
+      const json={...s,next:calls.length+1};
+      if (delay) {
+        delay=false;
+        signalHeld();
+        return new Promise(resolve=>{sendLate=()=>resolve(route.fulfill({json}));});
+      }
+      return route.fulfill({json});
+    }
     assert.equal(url.pathname,'/command');
     calls.push(req.postData());
     assert.equal(Number(req.headers()['x-sequence']),calls.length);
@@ -65,18 +74,29 @@ async function replay(browser,width) {
   await page.waitForSelector('#freq path',{state:'attached'});
   assert.equal(await page.locator('#level path').count(),15);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  delay=true;
+  await Promise.race([held, page.waitForTimeout(2200)]);
+  assert(sendLate);
   await page.click('[data-cmd=single]');
-  await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('确认'));
+  await page.locator('#notice').filter({hasText:'确认'}).waitFor();
+  sendLate();
+  await page.waitForTimeout(180);
+  await page.click('[data-cmd=stop]');
+  await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
+  assert.deepEqual(calls,['single','stop']);
+  s.mode='listen';
+  await page.click('[data-cmd=single]');
+  await page.locator('#notice').filter({hasText:'确认'}).waitFor();
   assert.equal(await page.textContent('#output'),'否');
   s.mode='wait'; s.single=true; s.pending=false; // simulated physical confirmation
-  await page.waitForFunction(()=>document.querySelector('#mode').textContent.includes('单次'));
+  await page.locator('#mode').filter({hasText:'单次'}).waitFor();
   offline=true;
   await page.waitForSelector('#stale');
   offline=false;
   await page.waitForSelector('#stale',{state:'hidden'});
   await page.click('[data-cmd=stop]');
-  await page.waitForFunction(()=>document.querySelector('#mode').textContent.includes('锁止'));
-  assert.deepEqual(calls,['single','stop']);
+  await page.locator('#mode').filter({hasText:'锁止'}).waitFor();
+  assert.deepEqual(calls,['single','stop','single','stop']);
   const download=page.waitForEvent('download');
   await page.click('#export');
   const summary=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));

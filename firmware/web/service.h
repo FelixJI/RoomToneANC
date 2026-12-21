@@ -23,8 +23,9 @@ class Port {
     std::atomic<unsigned> command_{}, offer_{}, expires_{};
 public:
     std::atomic<bool> enabled{};
+    std::atomic<unsigned> generation{};
     void withdraw() { offer_ = 0; }
-    void shutdown() { enabled = false; withdraw(); }
+    void shutdown() { if (enabled.exchange(false)) ++generation; withdraw(); }
     bool request(bool single, Clock deadline) {
         if (offer_ || command_ || !enabled || serial_ >= 0x7ffffffe) return false;
         expires_ = unsigned(deadline);
@@ -97,6 +98,7 @@ class Service {
     Clock pair_end_{}, session_end_{}, next_read_{};
     unsigned tries_{}, seq_{};
     bool joined_{};
+    unsigned generation_{};
     bool same(Str value, Str secret) const;
     bool encode(Response& out, Clock now);
 public:
