@@ -1,26 +1,38 @@
 # 静音启动与无板验证
 
-首选板型为 [AtomS3R C126-V1B](board.md)，ESP-IDF v5.4.3，目标 esp32s3。旧 C126 未单独验证。固件入口保持初始化失败的静音状态，未启动 I²S、编解码器、功放、显示或串口回调。应用未向设备写音频，无法据此推断物理线路静音。
+首选 [AtomS3R C126-V1B + A166](board.md)，ESP-IDF v5.4.3，目标 esp32s3，关闭 PSRAM。固件保留真实驱动符号，`app_main` 默认不启动总线、采集或播放。没有开声或自动回放路径。
 
 ## 从干净检出复现
 
-在仓库根目录使用 Linux、C++17 与 Docker。先准备官方镜像，构建在容器临时目录完成，不连接设备。
+在仓库根目录使用 Linux、C++17 与已有的官方镜像。容器断网，只读挂载源码，在临时目录构建。
 
 ```sh
 c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio tests/audio/test.cpp -o /tmp/audio-test
 /tmp/audio-test
-docker pull espressif/idf:v5.4.3
-docker run --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec 'cp -r /src/firmware /tmp/fw; cd /tmp/fw; idf.py build'
+docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec '
+  cp -r /src/firmware /tmp/fw
+  cd /tmp/fw
+  idf.py build
+  if grep -q "^CONFIG_SPIRAM=y" sdkconfig; then exit 1; fi
+  for symbol in a166_run_muted i2s_channel_read i2s_channel_write i2c_master_transmit_receive; do
+    grep -E "^ +0x[0-9a-f]+ +$symbol$" build/roomtone.map
+  done'
 ```
 
-已有同版本 ESP-IDF 环境也可在干净的 firmware 目录运行 `idf.py build`。CI 在 required 中执行上述测试与交叉编译，日志中的目标和项目构建结果用于确认无板构建。
+## 单任务接口
 
-## 模拟契约
+[Duplex](../firmware/audio/duplex.h) 仅依赖 C++17。主机假总线和 [A166](../firmware/main/a166.cpp) 都实现 open、read、write、release、disable、clear。ADV 可另配总线和编解码器。每次 open 创建新代，单个任务独占端口。显示与串口只消费另行复制的状态，不能跨线程操作端口。
 
-[SilentDuplex](../firmware/audio/duplex.h) 由单个时钟任务独占。每个 8 ms 节拍同时接收和交付各 128 点单声道归一化浮点数据。首块序号、首采样计数从零开始。输出固定为零。帧仅借用至下次调用，状态按值复制。显示和串口只能消费另行传递的快照，接口不依赖它们返回，也不保证跨线程访问安全。
+[板级入口](../firmware/board/a166.h) `atoms3r::a166_run_muted(action, snapshot)` 每次执行一个动作，返回本次操作是否成功，交付状态副本与借用至下次调用的只读帧。
 
-- 上电、复位或重新初始化先清空唯一帧和计数。初始化成功仍只模拟静音采放。
-- 时钟调用者向 tick 传入实耗微秒或空指针。超过 8000 µs、缺输入、跳号或重复、削顶或非有限值都清空输入输出，保留已完成计数，锁存第一个故障，直到显式复位或重新初始化。没有待播队列或动态缓冲。
-- [主机断言](../tests/audio/test.cpp)检查故障后拒绝下一帧，重新启动从零开始。模拟一分钟不读取状态，逐块验证输入、输出、序号与采样计数。
+1. 明确授权后才可调用 `Action::start`。后端初始化时分配每方向 3 个 1024 字节 DMA 块，实时阶段使用固定缓冲。初始化失败同样撤出。
+2. `Action::tick` 同步读取一块，检查代号、序号和输入，再写一块数字零，最后释放借用。每方向单声道 16 kHz，每块 128 点、8 ms。首块序号和首采样计数均为零，仅完整成功才递增。读写超时各 16 ms，短传输或队列溢出锁止。真实序号由本代同步读计数产生，溢出中断只置标志，不移交帧。
+3. `Action::reset` 停止 TX 后停止 RX，归还已借块、清空公共帧和暂存，销毁 DMA 通道及队列。故障自动走相同撤出路径，保留完成计数，拒绝 tick 和 start，人工复位才清除锁止与计数。禁用或清理失败报告 cleanup，复位重试成功前不能重开。重复复位不会重复释放。
 
-这里的超时依赖调用者报告。任务本身挂起时的独立保护、真实 DMA、编解码器静音和声学尾音尚未验证。
+`digital_clear` 仅确认没有在途 DMA 和可复播的帧。运行中即使提交零块也为假。[IDF 驱动](https://github.com/espressif/esp-idf/blob/v5.4.3/components/esp_driver_i2s/i2s_common.c)重新分配零初始化的 DMA 环，TX 启用发送后清零。旧环销毁不承诺释放后的 RAM 已安全擦除。物理静音和声学尾音须独立验证。
+
+## 主机回归与边界
+
+[假总线测试](../tests/audio/test.cpp)连续 7500 块不读取状态，逐块比对输入、零输出、序号与采样计数。轨迹中 O/R/W/F/D/C 分别代表初始化、读、写、释放、禁用、清空。正常块 RWF，初始化失败 ODC，旧代首块 RDFC，断流 RDC，写失败 RWDFC。清理失败时还检查再次复位和禁止重启。
+
+主机注入的处理耗时超过 8000 µs 会锁止。真实后端只检测传输错误、超时和溢出，尚无板上处理耗时、任务挂起独立保护、DMA 时序、物理静音或现场证据。
