@@ -1,4 +1,5 @@
 #include "../../firmware/runtime/runtime.h"
+#include "../../firmware/diagnostics/diagnostics.h"
 #include "../../host/plant/path.h"
 #include "atoms3r.h"
 #include "cardputer_adv/board.h"
@@ -412,15 +413,187 @@ void faults() {
     }
 }
 
+void permissions() {
+    using namespace diagnostics;
+    scenario = "permissions";
+    at = 0;
+    Events e;
+    e.mounted = true;
+    e.show = true;
+    Offers jobs;
+    ui::Text text;
+    auto run = [&] {
+        roomtone_diagnostics(at++ * block, {}, e, jobs);
+        e.record = Record::None;
+        e.reboot = false;
+        e.sd = e.display = {};
+    };
+    run();
+    require(!jobs.recording && !jobs.sd.id, "default recording");
+    require(roomtone_screen(jobs.display, text) &&
+            std::string(text.lines) == "90-110 Hz\nunknown\nBattery unknown", "missing values");
+    const auto old_screen = jobs.display;
+    e.show = false;
+    run();
+    require(!roomtone_screen(old_screen, text), "screen off");
+    e.display = {old_screen.id, false};
+    for (int battery : {0, 100, 101}) {
+        e.show = true;
+        e.battery = battery;
+        run();
+        const auto value = battery > 100 ? "unknown" : std::to_string(battery) + "%";
+        require(roomtone_screen(jobs.display, text) &&
+                std::string(text.lines) == "90-110 Hz\nunknown\nBattery " + value, "battery");
+        e.display = {jobs.display.id, true};
+        e.show = false;
+        run();
+    }
+    for (int revoke : {0, 1, 2}) {
+        e.record = Record::Start;
+        run();
+        auto stale = jobs.sd;
+        require(stale.id && jobs.recording, "manual start");
+        e.reboot = revoke == 1;
+        e.removed = revoke == 2;
+        e.record = revoke ? Record::Start : Record::Stop;
+        run();
+        e.removed = false;
+        require(!jobs.recording && !jobs.sd.id && !roomtone_summary(stale, text), "revoke");
+        at += 125;
+        run();
+        require(!jobs.recording && !jobs.sd.id, "automatic resume");
+        e.record = Record::Start;
+        run();
+        require(jobs.recording && !jobs.sd.id, "overlapping writes");
+        e.sd = {stale.id, false};
+        run();
+        at += 125;
+        run();
+        auto fresh = jobs.sd;
+        e.sd = {stale.id, false};
+        run();
+        require(jobs.recording && !roomtone_summary(stale, text) && roomtone_summary(fresh, text) &&
+                std::string(text.lines) == "1,0,0\n", "late completion or relative time");
+        e.sd = {fresh.id, true};
+        e.record = Record::Stop;
+        run();
+    }
+}
+
+void diagnostic_faults() {
+    using namespace diagnostics;
+    constexpr unsigned start = event - 375;
+    std::ofstream log("diagnostics.csv");
+    log.exceptions(std::ios::failbit | std::ios::badbit);
+    log << "case,block,mode,recording,sd_drops,display_drops,written,last_nonzero\n";
+    for (const char* name : {"absent", "full", "slow", "removed", "screen"}) {
+        scenario = name;
+        Pair p;
+        Events e;
+        Offers jobs;
+        ui::Text text;
+        Summary first{};
+        Screen stalled{};
+        unsigned sd_base{}, display_base{};
+        for (at = 0; at <= event + 20; ++at) {
+            if (at >= start && scenario == "screen") p.b.signals.displayed = 0;
+            p.step(at == event ? Fault::stop : Fault::none);
+            e.reboot = !at;
+            e.show = at >= start;
+            e.mounted = scenario != "absent" && !(scenario == "removed" && at == start + 25);
+            e.record = at == start ? Record::Start : Record::None;
+            auto& g = p.b.guard;
+            roomtone_diagnostics(at * block, snapshot(g.mode(), g.estimate()), e, jobs);
+            e.display = e.sd = {};
+            if (at < start) {
+                sd_base = jobs.sd_drops;
+                display_base = jobs.display_drops;
+                require(!jobs.recording && !jobs.sd.id && !jobs.display.id, "unsolicited jobs");
+                continue;
+            }
+            if (at == start) {
+                first = jobs.sd;
+                stalled = jobs.display;
+                require(bool(first.id) == (scenario != "absent") && jobs.display.id, "initial jobs");
+            }
+            if (jobs.display.id && scenario != "screen") {
+                require(roomtone_screen(jobs.display, text), "display");
+                e.display = {jobs.display.id, true};
+            }
+            if (jobs.sd.id) {
+                if (scenario == "screen") {
+                    require(roomtone_summary(jobs.sd, text), "write");
+                    if (at == event) require(std::string(text.lines) == "3,0,4\n", "locked row");
+                    e.sd = {jobs.sd.id, true};
+                } else {
+                    require(at == start, "retry or backlog");
+                    if (scenario == "full") e.sd = {jobs.sd.id, false};
+                }
+            }
+            if (at == start + 26 && scenario == "removed") {
+                require(!roomtone_summary(first, text), "remounted stale write");
+                e.sd = {first.id, true};
+            }
+            if (at == start + 125) {
+                if (scenario == "slow") require(!roomtone_summary(first, text), "expired summary");
+                if (scenario == "screen") require(!roomtone_screen(stalled, text), "expired screen");
+            }
+            if (at < event) {
+                require(g.mode() == Mode::Controlling && p.b.last == (at + 1) * block - 1 &&
+                        p.b.bus.written == at, "diagnostics interrupted audio");
+            } else {
+                require(g.mode() == Mode::Locked && g.transition() == event * block &&
+                        p.b.last == event * block - 1 && p.b.bus.written == event - 1 &&
+                        std::strcmp(g.reason(), "stop") == 0, "diagnostics delayed stop");
+                require(jobs.recording == (scenario == "slow" || scenario == "screen"), "authorization");
+                require(jobs.sd_drops - sd_base == (scenario == "slow" ? 4u : scenario == "screen" ? 0u : 1u)
+                        && jobs.display_drops - display_base == (scenario == "screen" ? 4u : 0u), "drop count");
+            }
+            log << name << ',' << at << ',' << int(g.mode()) << ',' << jobs.recording << ','
+                << jobs.sd_drops - sd_base << ',' << jobs.display_drops - display_base << ','
+                << p.b.bus.written << ',' << p.b.last << '\n';
+        }
+        e.reboot = true;
+        e.sd = {first.id, false};
+        e.display = {stalled.id, false};
+        roomtone_diagnostics(at * block, {}, e, jobs);
+    }
+}
+
 void stress() {
+    using namespace diagnostics;
     scenario = "stress";
     Pair p;
     std::ofstream log("timeline.csv");
+    Events e;
+    Offers jobs;
+    unsigned rows{}, frames{};
     log.exceptions(std::ios::failbit | std::ios::badbit);
     log << "first,mode,calibrated,locked,transition,reason,hz,amplitude,max_hz_diff,max_sample_diff\n";
     for (at = 0; at <= duration; ++at) {
         p.step();
         auto& g = p.a.guard;
+        e.reboot = !at;
+        e.show = e.mounted = true;
+        e.battery = 73;
+        e.record = at == 1 ? Record::Start : Record::None;
+        roomtone_diagnostics(at * block, snapshot(p.b.guard.mode(), p.b.guard.estimate()), e, jobs);
+        e.display = e.sd = {};
+        ui::Text text;
+        if (jobs.display.id) {
+            require(roomtone_screen(jobs.display, text), "render");
+            if (at > event) require(jobs.display.bands[5] == 9 &&
+                std::string(text.lines).find("Battery 73%") != std::string::npos, "spectrum");
+            e.display = {jobs.display.id, true};
+            ++frames;
+        }
+        if (jobs.sd.id) {
+            const auto expected = std::to_string(rows) + "," + (g.estimate().valid ? "1000" : "0") +
+                "," + std::to_string(int(g.mode())) + "\n";
+            require(roomtone_summary(jobs.sd, text) && text.lines == expected, "summary fields");
+            e.sd = {jobs.sd.id, true};
+            ++rows;
+        }
         if (at >= enable) require(g.mode() == Mode::Controlling, g.reason());
         if (at > event) require(std::abs(p.a.out.ticket.applied) > 0.1, "empty replay");
         log << at * block << ',' << int(g.mode()) << ',' << g.calibrated() << ',' << g.estimate().valid
@@ -428,6 +601,7 @@ void stress() {
             << std::abs(p.a.out.ticket.applied) << ',' << p.max_hz << ',' << p.max_output << '\n';
     }
     require(p.a.bus.written == duration && p.b.bus.written == duration, "drop");
+    require(rows == 1800 && frames == 1800, "diagnostic cadence");
     require(p.a.probe_blocks == probes && p.a.active_blocks == duration - enable + 1, "duration");
     require(!p.a.prior.fault && !p.b.prior.fault, "last result");
     std::cout << "V8 blocks/board=" << duration << " samples=" << duration * block
@@ -442,6 +616,8 @@ int main() {
         probe_withdrawal();
         frequency_cases();
         faults();
+        permissions();
+        diagnostic_faults();
         stress();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

@@ -14,6 +14,7 @@
 | [双板构建](docs/build.md) | 复现固件构建，核对目标、内部 RAM 预算和异常拦截 |
 | [按键与显示](docs/ui.md) | 查看两板的校准选择、启用确认和急停操作 |
 | [运行与保护](docs/runtime.md) | 核对数字静音、故障锁止和双板回放证据 |
+| [ADV 可选诊断](docs/diagnostics.md) | 查看频谱、电量、匿名摘要字段和写卡故障回放 |
 | [GitHub Issues](https://github.com/FelixJI/RoomToneANC/issues) | AI Flow 目标、任务、前置依赖和执行状态 |
 | [协作规则](AGENTS.md) | 变更、验证、隐私与合并要求 |
 

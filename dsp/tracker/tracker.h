@@ -4,6 +4,7 @@
 #include <cstdint>
 
 namespace roomtone {
+using Spectrum = std::array<std::uint8_t, 11>; // 90..110 Hz, all zero if unavailable
 struct Estimate {
     std::uint64_t end_sample;  // exclusive
     double hz = 0;
@@ -12,6 +13,7 @@ struct Estimate {
     double confidence = 0;
     bool valid = false;
     const char* reason = "warmup";
+    Spectrum bands{};
 };
 
 class Tracker {
