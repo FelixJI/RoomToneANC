@@ -10,11 +10,19 @@ jobs:
   required:
     name: required
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: 验证双工时基、启动静音和故障撤出
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio tests/audio/test.cpp -o /tmp/audio-test
+          /tmp/audio-test
+      - name: 构建 AtomS3R 静音固件
+        run: |
+          docker pull espressif/idf:v5.4.3
+          docker run --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec 'cp -r /src/firmware /tmp/fw; cd /tmp/fw; idf.py build'
       - name: 用隔离的临时仓库验证合法与非法输入
         run: python3 .github/test_check_repository.py -v
       - name: 检查文档、记录表与公开文件边界
