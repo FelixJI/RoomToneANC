@@ -85,6 +85,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     next += block;
     history[head] = u;
     Tracker::Block reconstructed{};
+    block_power = 0;
     for (int i = 0; i < block; ++i) {
         const double x = mic[i];
         if (!std::isfinite(x) || std::abs(x) >= 1) {
@@ -101,6 +102,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             error_window.add(x, carrier);
             source_window.add(source, carrier);
         }
+        block_power += source * source / block;
         reconstructed[i] = static_cast<float>(source);
     }
     head = (head + 1) % capacity;

@@ -63,6 +63,8 @@ struct Rig {
     Dispatch out{};
     Sample last{}, active_blocks{}, probe_blocks{};
     bool available{};
+    bool continuous{};
+    Command command{};
 
     // Two distinct physical gestures, completed on the same block.
     void gesture(unsigned start, unsigned end, int key, bool twice) {
@@ -85,9 +87,14 @@ struct Rig {
         signals.reboot = f == Fault::reboot;
         signals.stop = false;
         signals.failure = audio::Reason::none;
+        signals.command = command;
+        command = Command::None;
         if (authorize) {
             if (scenario != "uncalibrated") gesture(650, calibration, 11, false);
-            if (scenario != "unconfirmed") gesture(1900, enable, 15, true);
+            if (scenario != "unconfirmed") {
+                gesture(1900, enable, continuous ? 31 : 15, true);
+                if (atom && continuous && at >= 1950 && at < 1955) signals.high = false;
+            }
             if (scenario == "reset") gesture(3100, 3350, 21, false);
             if (scenario == "bad_probe" && (guard.mode() == Mode::Locked || at == 1401))
                 gesture(1205, 1400, 21, false);
@@ -119,7 +126,7 @@ struct Rig {
         if (guard.mode() == Mode::Controlling) {
             ++active_blocks;
             require(guard.estimate().valid && guard.calibrated(), "unlocked");
-            const double ramp = std::min(1.0, double(at - enable) * block / (2 * audio::rate));
+            const double ramp = std::min(1.0, double(at * block - guard.transition()) / (2 * audio::rate));
             require(std::abs(out.ticket.applied) <= ramp * 0.25 + 1e-10, "ramp");
         }
         for (unsigned i = 0; i < block; ++i) {
@@ -190,10 +197,16 @@ struct Pair {
     double frequency = tone, noise = 0.0002;
     double interferer{}, interference{};
     unsigned withdraw{}, silence_blocks = 250;
+    unsigned withdraw2{}, silence2{}, flip{};
+    unsigned blip{}, blip_len{};
 
     void step(Fault f = Fault::none, bool authorize = true) {
         a.clock(f, authorize);
         b.clock(f, authorize);
+        if (flip && at == flip) {
+            a.plant.transfer = -a.plant.transfer;
+            b.plant.transfer = -b.plant.transfer;
+        }
         require(a.guard.mode() == b.guard.mode() && a.guard.transition() == b.guard.transition() &&
                 a.guard.calibrated() == b.guard.calibrated() &&
                 a.out.ticket.enable == b.out.ticket.enable &&
@@ -216,6 +229,10 @@ struct Pair {
             if (interference && at >= calibration && at < calibration + probes)
                 x += interference * std::cos(simulation::tau * interferer * n / audio::rate);
             if (withdraw && at >= withdraw && at < withdraw + silence_blocks) x = 0;
+            if (withdraw2 && at >= withdraw2 && at < withdraw2 + silence2) x = 0;
+            if (blip && at >= blip && at < blip + blip_len)
+                x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7) +
+                    (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "no_lock" && at >= verified) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
             external[i] = static_cast<float>(x);
@@ -337,19 +354,24 @@ void faults() {
     std::ofstream log("faults.csv");
     log.exceptions(std::ios::failbit | std::ios::badbit);
     log << "mode,fault,trigger,last_nonzero,zero,reason\n";
-    for (unsigned injection : {0u, 500u, 1000u, event, 20u}) {
+    for (unsigned injection : {0u, 500u, 1000u, event, 20u, 2200u, 3004u, 3030u}) {
         for (Fault f : {Fault::stop, Fault::overload, Fault::nan, Fault::gap, Fault::blocked,
                         Fault::reboot, Fault::gain, Fault::path, Fault::board, Fault::panel, Fault::stale}) {
             if (f > Fault::reboot && injection != event) continue;
             scenario = names[int(f)];
             Pair p;
+            if (injection == 2200) p.withdraw = 2000;
+            if (injection > event) p.withdraw = event;
             for (at = 0; at < injection; ++at)
                 p.step(injection == 20 && at == 10 ? Fault::stop : Fault::none);
             const auto mode = p.a.guard.mode();
+            if (injection == 2200) require(mode == Mode::Waiting, "not waiting");
+            if (injection == 3004) require(mode == Mode::Withdraw, "not withdrawing");
+            if (injection == 3030) require(mode == Mode::Recur, "not in window");
             const auto old = p.a.prior;
             if (ui::active(mode)) require(p.a.last >= (at - 1) * block, "no pending signal");
             p.step(f);
-            if (ui::active(p.a.guard.mode()) || p.a.guard.mode() == Mode::Listening) {
+            if (ui::active(p.a.guard.mode()) || ui::armed(p.a.guard.mode()) || p.a.guard.mode() == Mode::Listening) {
                 ++at;
                 p.step();
             }
@@ -389,27 +411,139 @@ void faults() {
     for (const char* test : {"self", "loud", "deferred", "uncalibrated", "unconfirmed", "no_lock"}) {
         scenario = test;
         Pair p;
+        Sample quiet_start{}, last_self{};
         for (at = 0; at < 4100; ++at) {
             p.step(scenario == "deferred" && at == event ? Fault::stop : Fault::none);
+            if (scenario == "self" && p.a.guard.mode() == Mode::Withdraw && !quiet_start) {
+                quiet_start = at * block;
+                last_self = p.a.last;
+                require(p.a.guard.snapshot().missing == event * block, "self origin");
+            }
         }
         auto& g = p.a.guard;
         if (scenario == "deferred") {
             require(g.mode() == Mode::Locked && std::strcmp(g.reason(), "stop") == 0 &&
                     p.a.last == event * block - 1, "deferred worker overrode stop");
-        } else if (scenario == "self" || scenario == "loud") {
-            const auto trigger = (scenario == "self" ? event : enable) * block;
+        } else if (scenario == "self") {
+            // Only self sound remains: output must stop at once, the stop is
+            // confirmed by a quiet raw mic, and the 2 s return is a fresh re-check.
+            const auto trigger = event * block;
+            const auto snap = g.snapshot();
+            require(g.mode() == Mode::Controlling && snap.single && snap.events == 1 && snap.grants == 1 &&
+                    quiet_start && quiet_start <= trigger + 2 * audio::rate && last_self >= trigger && last_self < quiet_start, "no re-entry");
+            require(g.transition() >= (event + 250 + steady_blocks) * block &&
+                    g.transition() < (event + 250 + steady_blocks + 100) * block, "recheck length");
+            log << "3," << scenario << ',' << trigger << ',' << last_self << ','
+                << quiet_start << ",source_lost" << '\n';
+        } else if (scenario == "loud") {
+            const auto trigger = enable * block;
             require(g.mode() == Mode::Locked && g.transition() > trigger &&
                     g.transition() <= trigger + 2 * audio::rate, "retreat");
-            if (scenario == "loud") require(std::strcmp(g.reason(), "amplification") == 0 &&
-                                          g.transition() == trigger + 3200, g.reason());
-            else require(p.a.last >= trigger, "no self sound");
+            require(std::strcmp(g.reason(), "amplification") == 0 &&
+                    g.transition() == trigger + 3200, g.reason());
             log << "3," << scenario << ',' << trigger << ',' << p.a.last << ','
                 << g.transition() << ',' << g.reason() << std::endl;
         } else {
-            require(g.mode() == Mode::Listening && g.estimate().valid == (scenario != "no_lock"), "listen");
+            require(g.mode() == (scenario == "no_lock" ? Mode::Waiting : Mode::Listening) && g.estimate().valid == (scenario != "no_lock"), "listen");
             require(g.calibrated() == (scenario == "unconfirmed" || scenario == "no_lock"), "unexpected model");
             require(!p.a.active_blocks, "replay");
         }
+    }
+}
+
+// v0.3 sessions: silent arming, normal stop, 30 s recurrence (V12), continuous
+// re-entry (V13), concurrent cancel, mismatch and stop while waiting.
+void sessions() {
+    std::ofstream log("sessions.csv");
+    log.exceptions(std::ios::failbit | std::ios::badbit);
+    log << "case,gap_blocks,events,grants,trigger,last_nonzero,first_output_after,final_mode,transition,reason\n";
+    struct Case { const char* name; unsigned gap; bool continuous, arm, cancel, mismatch, estop, blip; };
+    const Case cases[] = {
+        {"single_299", 3738, false, true, false, false, false, false},
+        {"single_300", 3750, false, true, false, false, false, false},
+        {"single_301", 3763, false, true, false, false, false, false},
+        {"single_blip", 4000, false, true, false, false, false, true},
+        {"continuous_301", 3763, true, true, false, false, false, false},
+        {"continuous_long", 5000, true, true, false, false, false, false},
+        {"cancel", 100, true, true, true, false, false, false},
+        {"mismatch", 3738, false, true, false, true, false, false},
+        {"estop_wait", 3738, false, true, false, false, true, false},
+        {"unarmed", 3738, false, false, false, false, false, false},
+    };
+    constexpr unsigned quiet_at = 2000, back = enable + 7501, stop = back + 1200, cancel_at = stop + 200;
+    for (const auto& c : cases) {
+        scenario = c.name;
+        Pair p;
+        p.withdraw = quiet_at;
+        p.silence_blocks = back - quiet_at;
+        p.withdraw2 = stop;
+        p.silence2 = c.mismatch ? 0 : c.gap;
+        p.flip = c.mismatch ? stop : 0;
+        if (c.blip) p.blip = stop + 3749, p.blip_len = 3;
+        const unsigned end = stop + c.gap + steady_blocks + 200;
+        Sample last_before = 0, first_after = 0;
+        bool stopped = false;
+        const char* reason = "none";
+        for (at = 0; at < end; ++at) {
+            p.a.continuous = p.b.continuous = c.continuous;
+            if (at == cancel_at && c.cancel) p.a.command = p.b.command = Command::Cancel;
+            p.step(at == back + 100 && c.estop ? Fault::stop : Fault::none, c.arm);
+            auto& g = p.a.guard;
+            auto& h = p.b.guard;
+            require(g.snapshot().events == h.snapshot().events && g.snapshot().grants == h.snapshot().grants &&
+                    g.snapshot().missing == h.snapshot().missing && g.snapshot().candidate == h.snapshot().candidate &&
+                    g.snapshot().steady == h.snapshot().steady, "board snapshot");
+            if (at == enable && c.arm) {
+                require(g.mode() == Mode::Waiting && std::strcmp(g.reason(), "wait") == 0, "armed while quiet");
+                require(!p.a.active_blocks && !p.b.active_blocks, "output before capture");
+            }
+            if (at == back + 1 && c.arm) require(g.mode() == Mode::Waiting && g.snapshot().candidate == back * block, "candidate");
+            if (at == back + steady_blocks + 150 && c.arm && !c.estop) {
+                require(g.mode() == Mode::Controlling && g.transition() >= (back + steady_blocks) * block &&
+                    g.transition() < (back + steady_blocks + 150) * block, "first re-check");
+                require(p.a.last >= (back + steady_blocks) * block, "no ramp after re-check");
+            }
+            if (c.estop && at == back + 101) require(g.mode() == Mode::Locked && std::strcmp(g.reason(), "stop") == 0, "estop");
+            if (at >= enable && at < back && c.arm)
+                require(g.mode() == Mode::Waiting && !p.a.active_blocks && !p.b.active_blocks, "60s silent wait");
+            if (g.transition() == at * block) reason = g.reason();
+            if (g.mode() == Mode::Withdraw && !stopped) {
+                stopped = true;
+                last_before = p.a.last;
+                require(p.b.last == last_before && last_before < (stop + 250) * block && last_before >= stop * block,
+                        "normal stop did not zero at once");
+                require(g.snapshot().missing == stop * block, "first missing");
+            }
+            if (at == stop + 3751 && c.gap >= 3750 && !c.blip && !c.continuous && c.arm)
+                require(g.mode() == Mode::Listening && std::strcmp(g.reason(), "expired") == 0, "deadline");
+            if (stopped && !first_after && p.a.last > last_before) {
+                for (unsigned j = 0; j < block; ++j)
+                    if (p.a.out.output[j]) { first_after = at * block + j; break; }
+            }
+            if (stopped && at < stop + c.gap && p.a.last != last_before) require(false, "output during silence");
+            if (at == cancel_at && c.cancel) require(std::strcmp(g.reason(), "cancel") == 0, "cancel lost");
+            if (c.cancel && at > cancel_at && (p.a.last != last_before || g.mode() != Mode::Listening)) require(false, "cancel");
+        }
+        auto& g = p.a.guard;
+        const auto s = g.snapshot();
+        if (c.mismatch) {
+            require(g.mode() == Mode::Locked && g.transition() > stop * block && !g.calibrated() &&
+                    p.a.last < g.transition() && s.events == 1, g.reason());
+            last_before = p.a.last;
+        }
+        else if (c.estop) require(g.mode() == Mode::Locked && !p.a.active_blocks && s.events == 0 && s.grants == 1, "estop");
+        else if (!c.arm) require(g.mode() == Mode::Listening && p.a.last == 0 && s.events == 0 && s.grants == 0, "unarmed");
+        else if (c.cancel) require(g.mode() == Mode::Listening &&
+                                 s.events == 1 && s.grants == 1 && !first_after, "cancel");
+        else if (c.continuous || c.gap == 3738)
+            require(g.mode() == Mode::Controlling && s.events == (c.continuous ? 2u : 1u) && s.grants == 1 &&
+                    first_after >= (stop + c.gap + steady_blocks) * block,
+                    c.continuous ? "continuous re-entry" : "crossing re-check");
+        else require(g.mode() == Mode::Listening && s.events == 1 &&
+                         s.grants == 1 && !first_after, "expire");
+        log << c.name << ',' << c.gap << ',' << s.events << ',' << s.grants << ','
+            << (c.estop ? back + 100 : c.cancel ? cancel_at : stop) * block << ','
+            << last_before << ',' << first_after << ',' << int(g.mode()) << ',' << g.transition() << ',' << reason << '\n';
     }
 }
 
@@ -616,6 +750,7 @@ int main() {
         probe_withdrawal();
         frequency_cases();
         faults();
+        sessions();
         permissions();
         diagnostic_faults();
         stress();
