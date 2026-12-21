@@ -11,6 +11,11 @@ idf_component_register(SRCS "main.cpp" "${backend}.cpp" "../runtime/runtime.cpp"
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 # Retain only the selected entry, without scheduling microphone I/O at boot.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_${backend}=1)
+if(ROOMTONE_VARIANT STREQUAL "launcher")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_LAUNCHER=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_STANDALONE=1)
+endif()
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=${backend}_run_muted"
     "-Wl,--undefined=roomtone_protect" "-Wl,--undefined=roomtone_process" "-Wl,--undefined=roomtone_audio")
 if(ROOMTONE_BOARD STREQUAL "cardputer_adv")

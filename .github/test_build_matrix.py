@@ -21,6 +21,10 @@ def main(commit):
     check = [sys.executable, script, commit]
     adv = Path("cardputer_adv/firmware")
     atom = Path("atoms3r_v1b_a166/firmware")
+    for label, board, variant in [("atom-launcher", "atoms3r_v1b_a166", "launcher"),
+                                  ("unknown-variant", "cardputer_adv", "other")]:
+        reject(label, "invalid ROOMTONE_VARIANT", ["cmake", "-S", adv, "-B", label,
+               "-DROOMTONE_BOARD=" + board, "-DROOMTONE_VARIANT=" + variant])
     for case, flags in [("missing", []), ("unknown", ["-DROOMTONE_BOARD=unknown"])]:
         reject(case, "ROOMTONE_BOARD must be", ["cmake", "-S", adv, "-B", case, *flags])
 
@@ -44,6 +48,29 @@ def main(commit):
     first.write_bytes(second.read_bytes())
     reject("renamed Atom", "image mismatch: App version", check)
     first.write_bytes(original)
+    launcher = dist / matrix.BOARDS[matrix.LAUNCHER][0]
+    app = launcher.read_bytes()
+    launcher.unlink()
+    reject("missing Launcher", "wrong file list", check)
+    launcher.write_bytes(app)
+    for path, bad, good in ((launcher, original, app), (first, app, original)):
+        path.write_bytes(bad)
+        reject("renamed ADV " + path.name, "image mismatch: App version", check)
+        path.write_bytes(good)
+
+    binary = adv / "build/roomtone.bin"
+    with binary.open("ab") as out:
+        out.truncate(matrix.SLOT + 1)
+    reject("oversized", "oversized application", check)
+    binary.write_bytes(original)
+    for name, error in [("bootloader/bootloader.bin", "missing or invalid USB resource"),
+                        ("partition_table/partition-table.bin", "wrong partition table")]:
+        path = adv / "build" / name
+        saved = path.read_bytes()
+        path.write_bytes(b"" if "bootloader" in name else
+                         (Path(matrix.LAUNCHER) / "firmware/build" / name).read_bytes())
+        reject(name, error, check)
+        path.write_bytes(saved)
 
     manifest = dist / "manifest.json"
     records = json.loads(manifest.read_text())
@@ -84,6 +111,7 @@ def main(commit):
     key = "atoms3r_v1b_a166"
     saved = records[key]
     records[key] = matrix.describe(key, commit)
+    records[key]["image_digest"] = saved["image_digest"]
     manifest.write_text(json.dumps(records))
     reject("over budget", "internal RAM budget exceeded", check)
     config.write_bytes(old)
