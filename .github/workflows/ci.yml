@@ -19,35 +19,17 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/audio/test.cpp -o /tmp/audio-test
           /tmp/audio-test
-      - name: 构建 ADV 和 Atom 静音固件并检查链接映射
+      - name: V7 双板隔离构建、内存预算和失败路径
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware dsp
           docker pull espressif/idf:v5.4.3
-          docker run --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec '
-            for bad in missing unknown; do
-              args=()
-              if [ "$bad" = unknown ]; then args=(-DROOMTONE_BOARD=unknown); fi
-              if cmake -S /src/firmware -B "/tmp/$bad" "${args[@]}" >/tmp/check 2>&1; then exit 1; fi
-              grep -F "ROOMTONE_BOARD must be" /tmp/check
-            done
-            for board in cardputer_adv atoms3r_v1b_a166; do
-              cp -r /src/firmware "/tmp/$board"
-              cd "/tmp/$board"
-              idf.py -D ROOMTONE_BOARD="$board" build
-              if grep -q "^CONFIG_SPIRAM=y" sdkconfig; then exit 1; fi
-              if [ "$board" = cardputer_adv ]; then
-                selected=cardputer_adv_run_muted
-                excluded=a166_run_muted
-                grep -x CONFIG_ESP_CONSOLE_NONE=y sdkconfig
-              else
-                selected=a166_run_muted
-                excluded=cardputer_adv_run_muted
-              fi
-              for symbol in "$selected" i2s_channel_read i2s_channel_write i2c_master_transmit_receive; do
-                grep -E "^ +0x[0-9a-f]+ +$symbol$" build/roomtone.map
-              done
-              if grep -Fq "$excluded" build/roomtone.map; then exit 1; fi
-              echo "$board: PSRAM disabled, only $selected linked"
-            done'
+          docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
+            -v "$RUNNER_TEMP/source.tar:/source.tar:ro" -e GITHUB_SHA \
+            espressif/idf:v5.4.3 bash -ec '
+              cd "$(mktemp -d)"
+              python3 /checks/build_matrix.py "$GITHUB_SHA" /source.tar
+              python3 /checks/test_build_matrix.py "$GITHUB_SHA"'
       - name: 用隔离的临时仓库验证合法与非法输入
         run: python3 .github/test_check_repository.py -v
       - name: 检查文档、记录表与公开文件边界
