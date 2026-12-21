@@ -112,13 +112,6 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
     web::port.publish(now, guard, out);
 }
 
-#if ROOMTONE_LAUNCHER
-extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
-    if (hooks) lifecycle.finish(worker, backend, *hooks);
-    return lifecycle.view();
-}
-#endif
-
 static bool self_test(bool resources) {
     // Memory-only startup. No task, key, audio or display I/O is started.
     runtime::Signals boot{{board, 1, audio::rate, 1, 1, 0}};
@@ -185,8 +178,10 @@ struct IdFPort {
     void clear() {
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
+#if ROOMTONE_STANDALONE
         worker.~Worker();
         new (&worker) runtime::Worker{};
+#endif
     }
     ui::Sample now() { return esp_timer_get_time(); }
     static constexpr auto protect = roomtone_protect;
@@ -223,6 +218,20 @@ extern "C" __attribute__((noinline)) void roomtone_start_integrated() {
 #else
     scheduler.start();
 #endif
+}
+#endif
+
+#if ROOMTONE_LAUNCHER
+// Called by the lifecycle owner, never from either scheduler task.
+extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
+    if (hooks && lifecycle.view().phase == launcher::Phase::Stopping) {
+#if ROOMTONE_INTEGRATED
+        scheduler.stop();
+#endif
+        // Lifecycle clears Worker only after external leases have drained.
+        lifecycle.finish(worker, backend, *hooks);
+    }
+    return lifecycle.view();
 }
 #endif
 

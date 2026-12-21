@@ -110,6 +110,7 @@ public:
         if (pending && !requests->send({expected, due})) {
             overflow = true;
             out = {};
+            out.ticket.mode = Mode::Locked;
         }
         return true;
     }
