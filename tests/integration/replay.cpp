@@ -3,6 +3,7 @@
 #include "../../host/plant/path.h"
 #include "atoms3r.h"
 #include "cardputer_adv/board.h"
+#include "trends.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -51,6 +52,7 @@ template<class Panel, class Hardware>
 struct Rig {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
     Guard<Panel> guard;
+    Guard<Panel, false> baseline;
     Worker worker;
     Bus bus;
     audio::Duplex<Bus> duplex{bus};
@@ -117,7 +119,13 @@ struct Rig {
         if (scenario == "reset" && at == event) late = prior;
         const auto* done = available && f != Fault::blocked ? &prior : nullptr;
         if (scenario == "reset" && at == 3350) done = &late;
+        Dispatch plain{};
+        baseline.tick(at * block, signals, done, plain);
         guard.tick(at * block, signals, done, out);
+        require(baseline.mode() == guard.mode() && baseline.transition() == guard.transition() &&
+                baseline.calibrated() == guard.calibrated() && plain.ticket.session == out.ticket.session &&
+                plain.ticket.enable == out.ticket.enable && plain.draw == out.draw && plain.output == out.output &&
+                baseline.snapshot().grants == guard.snapshot().grants, "summary affected protection");
         signals.displayed = out.draw ? out.frame.revision : 0;
         available = false;
         if (guard.mode() == Mode::Calibrating) ++probe_blocks;
@@ -556,6 +564,11 @@ void sessions() {
         }
         auto& g = p.a.guard;
         const auto s = g.snapshot();
+        if (!c.arm) {
+            const auto report = g.summary();
+            require(report.events >= 2 && report.total > 0 && report.evicted && report.count == 16 &&
+                    !p.a.active_blocks && !p.b.active_blocks && report.total == p.b.guard.summary().total, "listen history");
+        }
         if (c.mismatch) {
             require(g.mode() == Mode::Locked && g.transition() > stop * block && !g.calibrated() &&
                     p.a.last < g.transition() && s.events == 1, g.reason());
@@ -780,6 +793,8 @@ int main() {
         probe_withdrawal();
         frequency_cases();
         faults();
+        test_trends();
+        std::cout << "V15 trends=" << sizeof(ui::Trends) << " frame=" << sizeof(ui::Frame) << std::endl;
         sessions();
         permissions();
         diagnostic_faults();
