@@ -29,7 +29,7 @@
 
 ## 本机交换层与板级适配（#46）
 
-`firmware/ui/local.h` 只传值，不含 FreeRTOS 或 IDF，主机可测。`Keys` 是单生产者单消费者的 64 字节环，每字节带共享微秒时戳；`Level` 是 Atom 电平加轮询序号；`Screen` 是序锁帧邮箱，显示端取最新帧，整帧绘到玻璃后才回执。`Input` 由保护任务每 tick 调用一次：开机和每次故障都从不可信开始，重新自检后丢掉自检时戳之前的全部字节，再逐 tick 注入 68 个键的合成释放（约 0.54 s，期间继续排空），期间 `panel_ok=false`，Guard 进入 `Locked(panel)`。ADV 键盘心跳超过 1280 样本（80 ms）、环溢出或总线错误同样锁止，远早于 800 ms 长按确认；哨兵后重新可信后，晚于当前选择完成绘制的 Enter 才放行，旧 FIFO 里的 Enter 不确认任何新选择，Esc 与释放事件不经此过滤。
+`firmware/ui/local.h` 只传值，不含 FreeRTOS 或 IDF，主机可测。`Keys` 是单生产者单消费者的 64 项事件环，每字节带共享微秒时戳；`Level` 是 Atom 电平加轮询序号；`Screen` 是使用原子标志的非阻塞帧邮箱，显示端取最新帧，整帧传输和背光操作均成功后才回执。`Input` 由保护任务每 tick 调用一次：开机和每次故障都从不可信开始，自检时清空硬件 FIFO，恢复时逐 tick 注入 68 个键的合成释放（约 0.54 s，期间继续排空软件队列），前 67 个 tick 内 `panel_ok=false`，Guard 进入 `Locked(panel)`。两板轮询心跳间隔超过 640 样本（40 ms）、环溢出或总线错误同样锁止，远早于 800 ms 长按确认；ADV 恢复可信后，晚于当前选择完成绘制的 Enter 才放行，旧 FIFO 里的 Enter 不确认任何新选择，Esc 与释放事件不经此过滤。
 
 板级引脚带 `verified` 标记：ADV 键盘（TCA8418 0x34，SDA8/SCL9 共用 I²C0，GPIO11 中断）由 [docs/launcher.md](launcher.md) 与本文互证；已查 [ADV](https://docs.m5stack.com/en/core/Cardputer-Adv) 与 [AtomS3R](https://docs.m5stack.com/en/core/AtomS3R) 引脚表和 [TCA8418 FIFO 规则](https://www.ti.com/lit/ds/symlink/tca8418.pdf)。ADV 为 240×135 ST7789V2，V1B 按厂商修订使用 ST7735，初始化偏移与背光未经台架核实，因此 `verified=false`。`firmware/board/bus.h` 用引用计数共享同一 I2C0，首个持有者创建、最后一个释放删除，`transport.h` 与键盘都经它取总线，不重复创建。`ROOMTONE_LOCAL_IO` 构建选项默认 0：适配器始终参与编译但不创建任务，`Signals` 保持原默认值；置 1 时键盘自检通过且心跳有效前 `panel_ok=false`，屏未验证则无回执、任何选择都不能确认，只有急停可用。实际绘制、SPI/I²C 时序、背光（Atom 的 LP5562 地址未确认）与方向均待台架。
 
@@ -45,6 +45,6 @@
 
 仓库根运行 `bash tests/ui/run.sh`，需要 C++17 与 pthread。[回放](../tests/ui/test.cpp)覆盖两板各状态、延迟回执、重复按键、唤屏、按住跨状态、松开抖动、轮询中断和刷新间隔。三个线程分别阻塞菜单、显示和串口，不创建可选外设。控制和校准两种模式均在熄屏时向两板注入第 48000 样本的按下事件，断言同次返回 Stop 和该样本。
 
-主机只测从原始事件或电平到保护请求。屏幕绘制、总线读写、实物按键和现场音频未测。末个非零样本与数字归零时限由 #6 验证，音箱尾音另做授权台架测量。
+主机覆盖合成输入、像素生成和保护请求。实物屏幕绘制、总线读写、实物按键和现场音频未测。末个非零样本与数字归零时限由 #6 验证，音箱尾音另做授权台架测量。
 
 [本机交换回放](../tests/ui/local.cpp)把真实 Guard、Worker、`Input`、`Screen` 串起来：开机不可信直到自检、按住开机被丢弃、FIFO 旧 Enter 不确认而新 Enter 进入校准、显示阻塞时 Esc 同样本锁止、无回执不确认、熄屏与唤屏、溢出、总线错误、轮询停摆各自锁止且复位必须重新自检，Atom 冻结低电平在 2048 样本处锁止。

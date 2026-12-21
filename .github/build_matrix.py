@@ -35,7 +35,7 @@ def configure(commit, board):
     target = board.removesuffix(INTEGRATED)
     variant = ["-D", "ROOMTONE_VARIANT=launcher"] if target == LAUNCHER else []
     if target != board:
-        variant.extend(["-D", "ROOMTONE_INTEGRATED=ON"])
+        variant.extend(["-D", "ROOMTONE_INTEGRATED=ON", "-D", "ROOMTONE_LOCAL_IO=1"])
     hardware = target.removesuffix("_launcher")
     subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={hardware}", *variant, "-D",
                     f"PROJECT_VER={version(board, commit)}", "build"],
