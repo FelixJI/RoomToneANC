@@ -35,15 +35,15 @@ class Trends {
     }
 
 public:
-    void clear(Clock now) {
+    void clear(Clock now, std::uint32_t drops) {
         *this = {};
         initialized_ = true;
         epoch_ = now;
+        baseline_ = drops;
     }
     void update(Clock now, bool valid, float hz, float mic_db, bool external,
                 std::uint32_t drops, bool locked, bool manual = false) {
-        if (!initialized_) clear(now);
-        if (!seen_) baseline_ = drops;
+        if (!initialized_) clear(now, drops);
         if (seen_ && now - prev_ != 128) finish(prev_ + 128);
         prev_ = now;
         if (locked && !locked_ && !manual) ++s_.faults;
@@ -63,7 +63,7 @@ public:
             s_.current += 128;
         } else finish(now);
 
-        if (!seen_ || now - saved_ >= 8000) {
+        if (!locked && (!seen_ || now - saved_ >= 8000)) {
             saved_ = now;
             ring_[head_] = valid ? Point{true, external, hz, mic_db} : Point{};
             head_ = (head_ + 1) % capacity;

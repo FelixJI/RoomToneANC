@@ -14,10 +14,12 @@ inline void test_trends() {
     auto s = stats.summary();
     check(s.events == 2 && s.ended == 2 && !s.current && s.total == (64+74)*128);
     check(s.on == 126*128 && s.off == 200*128 && s.low == 99.5f && s.high == 100.25f);
-    check(s.drift == .75f && s.drops == 3 && s.faults == 1 && s.count == 5);
-    check(!stats.recent(0).valid && stats.recent(2).external && stats.recent(2).mic_db == -36);
-    check(!stats.recent(4).external && stats.recent(4).mic_db == -12 && !stats.recent(5).valid);
-    stats.clear(90000);
+    check(s.drift == .75f && s.drops == 3 && s.faults == 1 && s.count == 4);
+    check(stats.recent(0).valid && stats.recent(1).external && stats.recent(1).mic_db == -36);
+    check(!stats.recent(3).external && stats.recent(3).mic_db == -12 && !stats.recent(4).valid);
+    for (unsigned i = 256; i < 1600; ++i) stats.update(start + 128*i, false, 0, 0, false, 15, true);
+    check(stats.recent(0).valid && stats.summary().count == 4 && stats.summary().faults == 1);
+    stats.clear(90000, 20);
     check(!stats.summary().events && !stats.recent(2).valid);
     for (unsigned i = 0; i < 630000; ++i)
         stats.update(90000 + 128*i, false, 0, 0, false, 20, false);

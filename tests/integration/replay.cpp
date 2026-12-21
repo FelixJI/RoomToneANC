@@ -592,6 +592,16 @@ void sessions() {
 
 void summary_controls() {
     scenario = "summary_controls";
+    for (unsigned trigger : {0u, 1u}) {
+        Guard<ui::Adv> g;
+        Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};
+        Dispatch d{};
+        if (trigger) g.tick(0, s, nullptr, d);
+        s.failure = audio::Reason::timeout;
+        g.tick(trigger * block, s, nullptr, d);
+        require(g.mode() == Mode::Locked && g.summary().drops == 1 && g.summary().faults == 1,
+                "self-test first drop");
+    }
     for (bool manual : {true, false}) {
         Guard<ui::Adv> g;
         Signals s{{Board::Adv, 1, audio::rate, 1, 1, 37}};

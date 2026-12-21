@@ -229,6 +229,9 @@ public:
 
     void tick(Sample now, const Signals& s, const Result* result, Dispatch& out) {
         out = {};
+        if constexpr (collect) {
+            if (mode_ == Mode::Muted) trends_.clear(now, drops_);
+        }
         const auto previous = mode_;
         auto request = read(now, s).request;
         const bool late = now != next_;
@@ -383,7 +386,7 @@ public:
             status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
         if constexpr (collect) {
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
-            if (clear) trends_.clear(now);
+            if (clear) trends_.clear(now, drops_);
             if (mode_ != Mode::Muted)
                 trends_.update(now, status.valid, status.hz, status.relative_db, status.external, drops_,
                                mode_ == Mode::Locked, reason_ && std::strcmp(reason_, "stop") == 0);
