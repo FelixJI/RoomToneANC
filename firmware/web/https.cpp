@@ -64,7 +64,9 @@ esp_err_t handler(httpd_req_t* r) {
             httpd_resp_sendstr(r,"denied");
             return ESP_FAIL;
         }
+        port.stage=Port::Stage::Uploading;
         const char* status=roomtone_update(r,target,clock_now);
+        port.stage=std::strcmp(status,"restart") ? Port::Stage::Recovery : Port::Stage::Restart;
         port.shutdown();
         if (std::strcmp(status,"restart")) httpd_resp_set_status(r,"400 Bad Request");
         httpd_resp_sendstr(r,status);

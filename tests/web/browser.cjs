@@ -28,7 +28,7 @@ async function tls() {
 
 async function replay(browser,width) {
   const page=await browser.newPage({viewport:{width,height:844}});
-  const token=crypto.randomBytes(24).toString('hex');
+  let token=crypto.randomBytes(24).toString('hex');
   const pin=String(crypto.randomInt(10000000,100000000));
   const calls=[];
   let uploads=0;
@@ -59,6 +59,7 @@ async function replay(browser,width) {
       return route.fulfill({body:'restart'});
     }
     if (url.pathname==='/state') {
+      if (s.reboot) return route.fulfill({status:403});
       const json={...s,next:calls.length+1};
       if (delay) {
         delay=false;
@@ -119,6 +120,25 @@ async function replay(browser,width) {
     await page.click('#prepare');
     await page.locator('#notice').filter({hasText:'确认'}).waitFor();
     assert.equal(uploads,0);
+    s.maintenance=true;
+    await page.locator('#mode').filter({hasText:'维护静音'}).waitFor();
+    assert.equal(await page.locator('.cmds button:disabled').count(),5);
+    s.reboot=true;
+    await page.waitForSelector('#pair');
+    token=crypto.randomBytes(24).toString('hex');
+    calls.length=0;
+    s.reboot=s.maintenance=false;
+    await page.fill('#code',pin);
+    await page.click('#pair button');
+    await page.waitForSelector('#maintenance');
+    assert.equal(await page.locator('.cmds button:enabled').count(),5);
+    await page.click('[data-cmd=stop]');
+    await page.locator('#mode').filter({hasText:'锁止'}).waitFor();
+    assert.deepEqual(calls,['stop']);
+    s.mode='listen';
+    await page.setInputFiles('#image',{name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(4096)});
+    await page.click('#prepare');
+    await page.locator('#notice').filter({hasText:'确认'}).waitFor();
     s.maintenance=true;
     await page.click('#upload');
     await page.locator('#progress').filter({hasText:'启动槽已提交'}).waitFor();

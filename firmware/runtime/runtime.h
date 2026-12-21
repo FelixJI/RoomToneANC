@@ -227,6 +227,13 @@ class Guard {
     }
 
 public:
+    void maintenance_frame(Sample now, const char* message, Dispatch& out) {
+        out = {};
+        ui::Status status{};
+        status.notice = message;
+        out.draw = panel_.frame(now, status, out.frame);
+        if (out.draw) out.frame.lit = true;
+    }
     // Guard owner only. Publish value copies to asynchronous consumers.
     ui::Summary summary() const { return trends_.summary(); }
     ui::Point recent(unsigned age) const { return trends_.recent(age); }

@@ -24,6 +24,16 @@ class Port {
 public:
     std::atomic<bool> enabled{};
     std::atomic<unsigned> exclusive{}, users{};
+    enum class Stage { Waiting, Uploading, Restart, Recovery };
+    std::atomic<Stage> stage{Stage::Waiting};
+    const char* notice() const {
+        switch (stage.load()) {
+        case Stage::Restart: return "OTA verified\nRestart manually";
+        case Stage::Recovery: return "Muted: recovery\nCheck USB backup";
+        case Stage::Uploading: return "Muted: updating\nDo not power off";
+        default: return enabled ? "Muted: maintenance\nUpload or restart" : "Muted\nRestart manually";
+        }
+    }
     struct Lease {
         Port& port;
         explicit Lease(Port& p) : port(p) { ++port.users; }

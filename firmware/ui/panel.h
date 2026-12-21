@@ -25,9 +25,7 @@ struct Status {
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
-#if ROOMTONE_LAUNCHER
     const char* notice{};
-#endif
 };
 
 struct Frame {
@@ -47,12 +45,10 @@ struct Text {
 inline Text render(const Frame& frame) {
     Text text;
     if (!frame.lit) return text;
-#if ROOMTONE_LAUNCHER
     if (frame.status.notice) {
         std::snprintf(text.lines, sizeof text.lines, "%s", frame.status.notice);
         return text;
     }
-#endif
     const char* mode = "Unknown";
     switch (frame.status.mode) {
     case Mode::Muted: mode = "Muted"; break;

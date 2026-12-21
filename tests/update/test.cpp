@@ -182,6 +182,19 @@ void maintenance(bool launcher) {
         if (i==126) assert(d.draw && d.frame.choice==ui::Choice::Maintain);
         if (port.exclusive) {
             assert(!g.calibrated() && g.mode()==Mode::Muted && !d.ticket.enable);
+            assert(!d.draw);
+            for (unsigned j=1; j<=64; ++j) {
+                g.maintenance_frame(now+j*block,port.notice(),d);
+                assert(d.output==audio::Block{} && d.ticket.mode==Mode::Muted);
+                if (d.draw) break;
+            }
+            assert(d.draw && std::strstr(ui::render(d.frame).lines,"maintenance"));
+            port.stage=web::Port::Stage::Recovery;
+            g.maintenance_frame(now+128*block,port.notice(),d);
+            assert(d.draw && std::strstr(ui::render(d.frame).lines,"USB"));
+            port.stage=web::Port::Stage::Restart;
+            g.maintenance_frame(now+192*block,port.notice(),d);
+            assert(d.draw && std::strstr(ui::render(d.frame).lines,"Restart manually"));
             auto wrong=upload; wrong.auth="another";
             assert(!service.authorize_upload(wrong,now));
             assert(service.authorize_upload(upload,now));

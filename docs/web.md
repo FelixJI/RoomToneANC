@@ -15,4 +15,4 @@
 
 [HTTPS 适配](../firmware/web/https.cpp)使用 [IDF 5.4.3 HTTPS server](https://docs.espressif.com/projects/esp-idf/en/v5.4.3/esp32s3/api-reference/protocols/esp_https_server.html)。两个套接字、2 s 收发超时、12 KiB 任务栈，启动及处理请求时低于 128 KiB 内部堆则禁用。动态 TLS、Wi-Fi 峰值和握手期间的资源竞争仍须在台架验证。保护端只读原子事件和非阻塞写入单份标量报告，慢读时覆盖或跳过。每秒最多两次状态读取，过期 1 s 拒绝返回快照。
 
-仓库根按 [CI](../.github/workflows/ci.yml) 的 C++17 Web 步骤和 python3 tests/integration/run.py 检验三形态、慢读、冲突、时效及退出。主机端口常驻 408 B，响应区 2052 B，关闭不分配额外状态。浏览器测试以本机 Chromium 和 playwright-core 执行 node tests/web/browser.cjs，临时测试密钥只留内存。回环 HTTPS 单独检查受信和不受信，两个视口拦截所有浏览器请求并使用合成响应，C++ 另以模拟传输运行 HTTP 处理器、Guard 与配对服务。均不代表板上 TLS 已联调。
+仓库根按 [CI](../.github/workflows/ci.yml) 的 C++17 Web 步骤和 python3 tests/integration/run.py 检验三形态、慢读、冲突、时效及退出。主机端口常驻 416 B，响应区 2052 B，关闭不分配额外状态。浏览器测试以本机 Chromium 和 playwright-core 执行 node tests/web/browser.cjs，临时测试密钥只留内存。回环 HTTPS 单独检查受信和不受信，两个视口拦截所有浏览器请求并使用合成响应，C++ 另以模拟传输运行 HTTP 处理器、Guard 与配对服务。均不代表板上 TLS 已联调。

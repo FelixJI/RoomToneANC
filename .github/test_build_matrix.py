@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -136,6 +137,18 @@ def main(commit):
     manifest.write_text(json.dumps(records, indent=2))
     subprocess.run(check, check=True)
     print("V7 recovery: exit 0")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shutil.copytree(adv, root / "firmware", ignore=shutil.ignore_patterns("build", "sdkconfig", "sdkconfig.old"))
+        shutil.copytree(adv.parent / "dsp", root / "dsp")
+        subprocess.run(["idf.py", "-D", "ROOMTONE_BOARD=cardputer_adv", "-D",
+                        "ROOMTONE_RELEASE_REVISION=42", "build"], cwd=root / "firmware", check=True,
+                       stdout=subprocess.DEVNULL)
+        build = root / "firmware/build"
+        revision = int.from_bytes((build / "roomtone.bin").read_bytes()[36:40], "little")
+        if revision != 42 or json.loads((build / "config/sdkconfig.json").read_text()).get("BOOTLOADER_APP_ANTI_ROLLBACK"):
+            raise RuntimeError("incorrect application revision or hardware anti-rollback enabled")
+        print("V17 descriptor revision 42, hardware anti-rollback off")
 
 
 if __name__ == "__main__":

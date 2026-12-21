@@ -34,6 +34,7 @@ function paint(s, sync) {
     show('notice',s.expired?'上传已过期，请重启':'本机已确认，请上传选定的应用镜像');
     return;
   }
+  for (const button of document.querySelectorAll('.cmds button')) button.disabled=false;
   el('maintenance').hidden = !s.target || s.variant==='Launcher';
   el('upload').disabled = true;
   el('prepare').disabled = s.mode!=='listen' || s.pending;
@@ -56,6 +57,12 @@ function paint(s, sync) {
   show('notice',s.pending?'请在设备上核对动作并确认':'已连接 · 每秒更新');
 }
 function reset() {
+  ++epoch;
+  uploading=false;
+  for (const button of document.querySelectorAll('.cmds button')) button.disabled=false;
+  el('upload').disabled=true;
+  el('maintenance').hidden=true;
+  el('image').value='';
   token = '';
   clearTimeout(timer);
   el('desk').hidden = true;

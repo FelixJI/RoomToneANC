@@ -59,6 +59,7 @@ extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& tick
     }
 #endif
 #if ROOMTONE_STANDALONE
+    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
     web::Port::Lease active(web::port);
     if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
 #endif
@@ -76,6 +77,7 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
     }
 #endif
 #if ROOMTONE_STANDALONE
+    if (web::port.exclusive) { result={}; result.fault="maintenance"; return; }
     web::Port::Lease active(web::port);
     if (web::port.exclusive) { result={}; result.fault="maintenance"; return; }
 #endif
@@ -90,7 +92,7 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
 #if ROOMTONE_STANDALONE
     static bool atom_released=false;
     if (web::port.exclusive) {
-        out={};
+        guard.maintenance_frame(now,web::port.notice(),out);
         if (signals.high) atom_released=true;
         if (signals.stop || signals.reboot || signals.command==runtime::Command::Stop ||
             !signals.panel_ok || signals.failure!=audio::Reason::none ||
@@ -132,6 +134,7 @@ extern "C" void app_main() {
     const bool healthy=muted && probe.mode()==ui::Mode::Locked && out.output==audio::Block{} &&
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)>=128*1024;
     if (!roomtone_first_boot(healthy)) {
+        web::port.stage=web::Port::Stage::Recovery;
         web::port.exclusive=1; // fail closed, require external USB recovery
         web::port.shutdown();
     }
