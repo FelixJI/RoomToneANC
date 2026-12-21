@@ -1,0 +1,244 @@
+#include "panel.h"
+#include <cassert>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include <string>
+
+using namespace ui;
+constexpr Mode listen = Mode::Listening, lockout = Mode::Locked;
+constexpr Mode output = Mode::Controlling, probe = Mode::Calibrating;
+
+Frame draw(Panel& panel, Sample now, Mode mode, bool acknowledge = true) {
+    Frame frame{};
+    assert(panel.frame(now, {mode, 99.6f, 12, .9f, -24, .25f, 3, "noise"}, frame));
+    assert(frame.status.mode == mode && frame.status.hz == 99.6f);
+    assert(frame.status.drops == 3 && frame.status.reason[0] == 'n');
+    if (acknowledge) panel.displayed(frame.revision);
+    return frame;
+}
+
+void adv() {
+    Adv board;
+    auto press = [&](Sample now, Mode mode, int key, Request expected = Request::None) {
+        assert(board.key(now, mode, 128 + key).request == expected);
+        assert(board.key(now + 1, mode, 128 + key).request == Request::None);
+        assert(board.key(now + 2, mode, key).request == Request::None);
+    };
+    press(0, listen, 67); // bare Enter
+    press(10, listen, 11);
+    auto stale = draw(board, 100, listen, false);
+    assert(stale.choice == Choice::Calibrate);
+    press(200, listen, 15);
+    board.displayed(stale.revision);
+    press(300, listen, 67); // stale feedback
+    press(400, listen, 11);
+    Frame skipped{};
+    assert(!board.frame(8099, {listen}, skipped));
+    auto selected = draw(board, 8100, listen);
+    assert(selected.choice == Choice::Calibrate);
+    std::string screen = render(selected).lines;
+    assert(screen.find("Listening\n> Calibrate\nnoise\n99.60 Hz") == 0);
+    press(8200, listen, 67, Request::Calibrate);
+    press(8300, listen, 15);
+    assert(draw(board, 16100, listen).choice == Choice::Enable);
+    press(16200, listen, 67, Request::Enable);
+    press(16300, lockout, 21);
+    assert(draw(board, 24100, lockout).choice == Choice::Reset);
+    press(24200, lockout, 67, Request::Reset);
+    press(24300, output, 25);
+    auto dark = draw(board, 32100, output);
+    assert(!dark.lit && !render(dark).lines[0]);
+    press(32200, listen, 15);  // wake only
+    assert(draw(board, 40100, listen).choice == Choice::Status);
+    press(40200, listen, 67);
+    press(40300, listen, 15);
+    draw(board, 48100, listen);
+    press(48200, lockout, 67);
+    press(48300, Mode::Muted, 11);
+    assert(draw(board, 56100, Mode::Muted).choice == Choice::Status);
+    assert(board.key(56200, listen, 0x8f).request == Request::None);
+    draw(board, 64100, listen);
+    press(64200, listen, 67); // simultaneous keys
+    assert(board.key(64300, listen, 15).request == Request::None);
+    press(64400, listen, 67);
+    assert(board.key(65000, output, 0x81).request == Request::Stop);
+}
+
+struct Button {
+    Atom board;
+    Sample t = 0;
+    Mode mode = listen;
+
+    void ticks(bool high, int count) {
+        for (int i = 0; i < count; ++i, t += 160)
+            assert(board.poll(t, mode, high).request == Request::None);
+    }
+    void tap() {
+        ticks(false, 5);
+        ticks(true, 5);
+    }
+    void hold(Request expected = Request::None) {
+        ticks(false, 80);
+        assert(board.poll(t, mode, false).request == expected);
+        t += 160;
+        ticks(false, 20);
+        ticks(true, 5);
+    }
+    Frame show(bool acknowledge = true) {
+        ticks(true, 50);
+        return draw(board, t, mode, acknowledge);
+    }
+};
+
+void rapid_stop(Mode mode, int high_ticks) {
+    Button b;
+    b.ticks(true, 5);
+    b.tap();
+    if (mode == output) b.tap();
+    b.show();
+    b.ticks(false, 80);
+    auto expected = mode == output ? Request::Enable : Request::Calibrate;
+    assert(b.board.poll(b.t, listen, false).request == expected);
+    b.t += 160;
+    b.mode = mode;
+    if (high_ticks == 1) b.ticks(false, 5); // same press, no new edge
+    b.ticks(true, high_ticks);
+    auto event = b.board.poll(b.t, mode, false);
+    assert(event.request == Request::Stop && event.sample == b.t);
+    std::cout << (mode == output ? "control" : "calibration")
+              << " release ticks=" << high_ticks << " Stop@" << event.sample << '\n';
+    b.t += 160;
+    b.ticks(false, 2);
+    b.mode = lockout;
+    b.ticks(false, 100);
+    b.ticks(true, 5);
+    assert(b.show().choice == Choice::Status);
+}
+
+void atom() {
+    Button at_boot;
+    assert(at_boot.board.poll(0, output, false).request == Request::Stop);
+    Button b;
+    b.hold(); // held at startup
+    b.tap();
+    assert(b.show().choice == Choice::Calibrate);
+    b.hold(Request::Calibrate);
+    b.tap();
+    b.tap();
+    assert(b.show().choice == Choice::Enable);
+    b.hold(Request::Enable);
+    b.tap();
+    b.tap();
+    b.tap();
+    assert(b.show().choice == Choice::Dark);
+    b.hold();
+    assert(!b.show().lit);
+    b.hold(); // wake only
+    assert(b.show().lit);
+    b.tap();
+    b.hold(); // missing draw
+    b.tap();
+    auto delayed = b.show(false);
+    assert(delayed.choice == Choice::Calibrate);
+    b.ticks(false, 50);
+    b.board.displayed(delayed.revision); // already pressing when shown
+    b.ticks(false, 40);
+    b.ticks(true, 5);
+    b.tap();
+    b.show();
+    b.ticks(false, 70);
+    b.mode = lockout;
+    b.ticks(false, 30);
+    b.ticks(true, 5);
+    assert(b.show().choice == Choice::Status);
+    b.tap();
+    assert(b.show().choice == Choice::Reset);
+    b.hold(Request::Reset);
+    b.mode = Mode::Muted;
+    b.tap();
+    assert(b.show().choice == Choice::Dark);
+    b.tap();
+    b.mode = listen;
+    b.tap();
+    b.show();
+    b.ticks(false, 75);
+    b.ticks(true, 1); // interrupted hold
+    b.ticks(false, 10);
+    b.ticks(true, 5);
+    b.ticks(false, 4);
+    b.t += 16000; // stalled polling cannot stand in for a measured hold
+    b.ticks(false, 10);
+    b.ticks(true, 5);
+}
+
+// No menu progress, draw completion or serial drain until after protection
+// has received the input. No optional devices are constructed.
+void blocked(Mode mode) {
+    std::mutex mutex;
+    std::condition_variable changed;
+    int waiting = 0;
+    bool done = false;
+    auto stall = [&] {
+        std::unique_lock<std::mutex> guard(mutex);
+        ++waiting;
+        changed.notify_all();
+        changed.wait(guard, [&] { return done; });
+    };
+    std::thread menu(stall), lcd(stall), serial(stall);
+    {
+        std::unique_lock<std::mutex> guard(mutex);
+        changed.wait(guard, [&] { return waiting == 3; });
+    }
+    constexpr Sample trigger = 48000;
+    Adv a;
+    assert(a.key(0, mode, 0x99).request == Request::None); // 5, held
+    assert(!draw(a, 100, mode, false).lit);
+    auto esc = a.key(trigger, mode, 0x81);
+    assert(esc.request == Request::Stop && esc.sample == trigger);
+    assert(a.key(trigger + 1, lockout, 25).request == Request::None);
+    assert(a.key(trigger + 2, lockout, 0x81).request == Request::None);
+    assert(a.key(trigger + 3, lockout, 1).request == Request::None);
+
+    Button b;
+    b.ticks(true, 5);
+    b.tap();
+    b.tap();
+    b.tap();
+    b.show();
+    b.hold();
+    b.mode = mode;
+    assert(!b.show(false).lit);
+    assert(b.t < trigger);
+    auto button = b.board.poll(trigger, mode, false);
+    assert(button.request == Request::Stop && button.sample == trigger);
+    b.t = trigger + 160;
+    b.mode = lockout;
+    b.ticks(true, 1); // contact bounce
+    b.ticks(false, 150);
+    b.ticks(true, 5);
+    assert(!b.show().lit);
+    std::cout << "blocked menu,lcd,serial; optional devices absent; "
+              << (mode == output ? "control" : "calibration")
+              << " ADV Stop@" << esc.sample << " Atom Stop@" << button.sample << '\n';
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        done = true;
+    }
+    changed.notify_all();
+    menu.join();
+    lcd.join();
+    serial.join();
+}
+
+int main() {
+    adv();
+    atom();
+    for (int ticks : {3, 1, 4}) {
+        rapid_stop(output, ticks);
+        rapid_stop(probe, ticks);
+    }
+    blocked(output);
+    blocked(probe);
+}
