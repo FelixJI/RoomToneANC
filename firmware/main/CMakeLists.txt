@@ -1,5 +1,10 @@
-idf_component_register(SRCS "main.cpp" "a166.cpp" INCLUDE_DIRS "../audio" "../board"
+if(ROOMTONE_BOARD STREQUAL "cardputer_adv")
+    set(backend cardputer_adv)
+elseif(ROOMTONE_BOARD STREQUAL "atoms3r_v1b_a166")
+    set(backend a166)
+endif()
+idf_component_register(SRCS "main.cpp" "${backend}.cpp" INCLUDE_DIRS "../audio" "../board"
                         PRIV_REQUIRES esp_driver_i2c esp_driver_i2s)
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
-# Keep the offline bench entry linked without scheduling any microphone I/O at boot.
-target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=a166_run_muted")
+# Retain only the selected entry, without scheduling microphone I/O at boot.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=${backend}_run_muted")
