@@ -27,7 +27,8 @@ struct Policy {
     unsigned revision;
     bool trusted;
     bool permits() const {
-        return trusted && (prefix=="adv-" || prefix=="a16-") && current!=target &&
+        return trusted && (prefix=="adv-" || prefix=="a16-" || prefix=="ADV-" || prefix=="A16-") &&
+               current!=target &&
                identity(current,prefix) && identity(target,prefix);
     }
 };

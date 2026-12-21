@@ -22,6 +22,9 @@ def main(commit):
     check = [sys.executable, script, commit]
     adv = Path("cardputer_adv/firmware")
     atom = Path("atoms3r_v1b_a166/firmware")
+    reject("unknown integration mode", "ROOMTONE_INTEGRATED must be", [
+        "cmake", "-S", adv, "-B", "bad-mode", "-DROOMTONE_BOARD=cardputer_adv",
+        "-DROOMTONE_INTEGRATED=maybe"])
     for label, board, variant in [("atom-launcher", "atoms3r_v1b_a166", "launcher"),
                                   ("unknown-variant", "cardputer_adv", "other")]:
         reject(label, "invalid ROOMTONE_VARIANT", ["cmake", "-S", adv, "-B", label,
@@ -49,6 +52,11 @@ def main(commit):
     first.write_bytes(second.read_bytes())
     reject("renamed Atom", "image mismatch: App version", check)
     first.write_bytes(original)
+    integrated = dist / matrix.BOARDS["cardputer_adv_integrated"][0]
+    saved_integrated = integrated.read_bytes()
+    integrated.write_bytes(original)
+    reject("default as integrated", "image mismatch: App version", check)
+    integrated.write_bytes(saved_integrated)
     launcher = dist / matrix.BOARDS[matrix.LAUNCHER][0]
     app = launcher.read_bytes()
     launcher.unlink()

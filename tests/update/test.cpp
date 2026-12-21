@@ -209,6 +209,16 @@ void maintenance(bool launcher) {
 int main(){
     simulate("adv-");
     simulate("a16-");
+    simulate("ADV-");
+    simulate("A16-");
+    for (Str from : {"adv-", "a16-", "ADV-", "A16-"}) {
+        for (Str to : {"adv-", "a16-", "ADV-", "A16-", "LNC-"}) {
+            const auto current = std::string(from) + std::string(27, 'a');
+            const auto target = std::string(to) + std::string(27, 'b');
+            const Policy policy{from, current, target, 7, true};
+            assert(policy.permits() == (from == to));
+        }
+    }
     maintenance<ui::Adv>(true);
     maintenance<ui::Adv>(false);
     maintenance<ui::Atom>(false);

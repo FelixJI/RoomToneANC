@@ -12,7 +12,10 @@ idf_component_register(SRCS "main.cpp" "${backend}.cpp" "../runtime/runtime.cpp"
                         "../../dsp/control/control.cpp" "../../dsp/tracker/tracker.cpp"
                         INCLUDE_DIRS "../audio" "../board"
                         EMBED_TXTFILES "../web/index.html" "../web/app.js"
-                        PRIV_REQUIRES esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash)
+                        PRIV_REQUIRES esp_timer esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash)
+if(ROOMTONE_INTEGRATED)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_INTEGRATED=1)
+endif()
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--undefined=roomtone_web")
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
 # Retain only the selected entry, without scheduling microphone I/O at boot.

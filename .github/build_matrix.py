@@ -16,6 +16,9 @@ BOARDS = {
 MIN_FREE = 128 * 1024
 SLOT = 0x3f0000
 LAUNCHER = "cardputer_adv_launcher"
+INTEGRATED = "_integrated"
+for target, (filename, symbol, prefix) in list(BOARDS.items()):
+    BOARDS[target + INTEGRATED] = (filename.replace(".bin", "-Integrated.bin"), symbol, prefix.upper())
 
 
 def require(ok, message):
@@ -29,8 +32,11 @@ def version(board, commit):
 
 
 def configure(commit, board):
-    variant = ["-D", "ROOMTONE_VARIANT=launcher"] if board == LAUNCHER else []
-    hardware = board.removesuffix("_launcher")
+    target = board.removesuffix(INTEGRATED)
+    variant = ["-D", "ROOMTONE_VARIANT=launcher"] if target == LAUNCHER else []
+    if target != board:
+        variant.extend(["-D", "ROOMTONE_INTEGRATED=ON"])
+    hardware = target.removesuffix("_launcher")
     subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={hardware}", *variant, "-D",
                     f"PROJECT_VER={version(board, commit)}", "build"],
                    cwd=Path(board, "firmware"), check=True)
@@ -42,7 +48,7 @@ def match(pattern, text):
     return values[0]
 
 
-def memory(board, firmware, config, link):
+def memory(board, firmware, config, link, integrated):
     start, capacity = map(lambda s: int(s, 16), match(
         r"^dram0_0_seg +(0x[0-9a-f]+) +(0x[0-9a-f]+) +rw *$", link))
     heap = int(match(r"^ +(0x[0-9a-f]+) +_heap_low_start = ABSOLUTE \(\.\)$", link), 16)
@@ -66,10 +72,13 @@ def memory(board, firmware, config, link):
     # ADV display and SD consumers must be able to stall independently.
     diagnostic_stacks = 2 * 4096 if board == "cardputer_adv" else 0
     web_stack = 12288
-    free = capacity - web_stack - static - stacks - audio_stack - protection_stack - diagnostic_stacks - dma
+    # Internal heap allowance for both handoffs, task/queue control blocks and alignment.
+    scheduler_heap = 8192 if integrated else 0
+    free = (capacity - web_stack - static - stacks - audio_stack - protection_stack
+            - diagnostic_stacks - dma - scheduler_heap)
     return dict(dram=capacity, web_stack=web_stack, static=static, system_stacks=stacks, audio_stack=audio_stack,
                 protection_stack=protection_stack, diagnostic_stacks=diagnostic_stacks,
-                dma=dma, remaining=free,
+                dma=dma, scheduler_heap=scheduler_heap, remaining=free,
                 reserve=MIN_FREE, margin=free - MIN_FREE)
 
 
@@ -109,11 +118,13 @@ def describe(board, commit):
     project = json.loads((build / "project_description.json").read_text())
     config = json.loads((build / "config/sdkconfig.json").read_text())
     defaults = [firmware / "sdkconfig.defaults"]
-    hardware = board.removesuffix("_launcher")
+    target = board.removesuffix(INTEGRATED)
+    integrated = target != board
+    hardware = target.removesuffix("_launcher")
     if hardware == "cardputer_adv":
         defaults.append(firmware / "board/cardputer_adv/sdkconfig.defaults")
         require(config["ESP_CONSOLE_NONE"], "ADV console enabled")
-    if board != LAUNCHER:
+    if target != LAUNCHER:
         defaults.append(firmware / "standalone.defaults")
     require(project["config_defaults"].split(";") == [str(p.resolve()) for p in defaults],
             "wrong defaults")
@@ -124,14 +135,19 @@ def describe(board, commit):
             (firmware / "sdkconfig").read_text().splitlines(), "PSRAM enabled")
     link = (build / "roomtone.map").read_text()
     linked = bool(re.search(r"^ +0x[0-9a-f]+ +roomtone_launcher_finish$", link, re.M))
-    require(linked == (board == LAUNCHER), "wrong Launcher exit linkage")
+    require(linked == (target == LAUNCHER), "wrong Launcher exit linkage")
+    disassembly = subprocess.check_output(["xtensa-esp32s3-elf-objdump", "-d",
+                                           "--disassemble=app_main", build / "roomtone.elf"], text=True)
+    require("<app_main>:" in disassembly, "missing app_main")
+    called = re.search(r"\b(?:call\d+|j)\s+[0-9a-f]+ <roomtone_start_integrated>", disassembly)
+    require(bool(called) == integrated, "wrong scheduler call from app_main")
     for symbol in ("roomtone_diagnostics", "roomtone_screen", "roomtone_summary"):
         linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
         require(linked == (hardware == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
     for symbol in ("roomtone_update", "roomtone_first_boot", "roomtone_release_audio"):
         linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
-        require(linked == (board != LAUNCHER), f"wrong update entry: {symbol}")
-    if board == LAUNCHER:
+        require(linked == (target != LAUNCHER), f"wrong update entry: {symbol}")
+    if target == LAUNCHER:
         require(not re.search(r"^ +0x[0-9a-f]+ +(esp_ota_(begin|write|end|set_boot_partition|mark_app_valid_cancel_rollback)|roomtone_update)$", link, re.M),
                 "Launcher must not self-update")
     for symbol in (entry, "roomtone_web", "httpd_ssl_start", "roomtone_audio", "roomtone_protect", "roomtone_process",
@@ -146,8 +162,9 @@ def describe(board, commit):
                 compiler=compiler, idf=project["git_revision"],
                 target=config["IDF_TARGET"], psram=False, console_none=config["ESP_CONSOLE_NONE"],
                 defaults=[str(p.relative_to(firmware)) for p in defaults],
-                hardware=hardware, flash=8 * 1024 * 1024, layout=layout(board, build, config),
-                memory=memory(hardware, firmware, config, link))
+                hardware=hardware, integrated=integrated, flash=8 * 1024 * 1024,
+                layout=layout(target, build, config),
+                memory=memory(hardware, firmware, config, link, integrated))
 
 
 def check_image(board, commit, name):

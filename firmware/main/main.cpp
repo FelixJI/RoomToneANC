@@ -112,14 +112,7 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
     web::port.publish(now, guard, out);
 }
 
-#if ROOMTONE_LAUNCHER
-extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
-    if (hooks) lifecycle.finish(worker, backend, *hooks);
-    return lifecycle.view();
-}
-#endif
-
-extern "C" void app_main() {
+static bool self_test(bool resources) {
     // Memory-only startup. No task, key, audio or display I/O is started.
     runtime::Signals boot{{board, 1, audio::rate, 1, 1, 0}};
     runtime::Dispatch out{};
@@ -131,14 +124,125 @@ extern "C" void app_main() {
     static runtime::Guard<Panel> probe;
     boot.stop=true;
     probe.tick(0,boot,nullptr,out);
-    const bool healthy=muted && probe.mode()==ui::Mode::Locked && out.output==audio::Block{} &&
+    const bool healthy=resources && muted && probe.mode()==ui::Mode::Locked && out.output==audio::Block{} &&
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)>=128*1024;
     if (!roomtone_first_boot(healthy)) {
         web::port.stage=web::Port::Stage::Recovery;
         web::port.exclusive=1; // fail closed, require external USB recovery
         web::port.shutdown();
+        return false;
     }
+    return healthy;
 #else
-    if (!muted) __builtin_trap();
+    return resources && muted;
+#endif
+}
+
+#if ROOMTONE_INTEGRATED
+#include "../runtime/scheduler.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <new>
+
+namespace {
+struct IdFPort {
+    TaskHandle_t handles[2]{};
+    std::atomic<bool> retiring[2]{}, parked[2]{};
+    static void run(void*);
+    bool spawn(unsigned i, unsigned stack) {
+        retiring[i] = parked[i] = false;
+        return xTaskCreatePinnedToCore(run, i ? "capture" : "protect", stack,
+            &handles[i], i ? 10 : 20, &handles[i], 0) == pdPASS;
+    }
+    void join(unsigned i) {
+        retiring[i] = true;
+        while (!parked[i]) vTaskDelay(1);
+        vTaskDelete(handles[i]);
+        handles[i] = nullptr;
+    }
+    void* allocate(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+    void erase_free(void* p, size_t n) {
+        for (auto b = static_cast<volatile unsigned char*>(p); n; --n) *b++ = 0;
+        heap_caps_free(p);
+    }
+    bool boot(bool resources) {
+        const bool ok = self_test(resources);
+        // The self-test consumed sample zero. Start the real clock from zero.
+        guard.~Guard();
+        new (&guard) runtime::Guard<Panel>{};
+        return ok;
+    }
+    void revoke() { web::port.shutdown(); }
+    void clear() {
+        guard.~Guard();
+        new (&guard) runtime::Guard<Panel>{};
+#if ROOMTONE_STANDALONE
+        worker.~Worker();
+        new (&worker) runtime::Worker{};
+#endif
+    }
+    ui::Sample now() { return esp_timer_get_time(); }
+    static constexpr auto protect = roomtone_protect;
+    void compute(const runtime::Ticket& t, runtime::Result& result) {
+        runtime::Input in{};
+        if (!roomtone_audio(audio::Action::tick, t, in)) in.error = audio::Reason::reset;
+        roomtone_process(t, in, result);
+    }
+};
+IdFPort platform;
+runtime::sched::Scheduler<IdFPort> scheduler(platform);
+
+void IdFPort::run(void* arg) {
+    const unsigned i = arg == &platform.handles[1];
+    while (!platform.retiring[i]) {
+        if (scheduler.active()) {
+            if (i) scheduler.process();
+            else {
+                // No verified adapters yet. Never manufacture path or panel readiness.
+                runtime::Signals signals{{board, 1, audio::rate, 1, 1, 0}};
+                runtime::Dispatch out{};
+                scheduler.tick(signals, out);
+            }
+        }
+        vTaskDelay(1);
+    }
+    platform.parked[i] = true;
+    vTaskSuspend(nullptr);
+}
+}
+extern "C" __attribute__((noinline)) void roomtone_start_integrated() {
+#if ROOMTONE_LAUNCHER
+    if (!scheduler.start()) __builtin_trap();
+#else
+    scheduler.start();
+#endif
+}
+#endif
+
+#if ROOMTONE_LAUNCHER
+// Called by the lifecycle owner, never from either scheduler task.
+extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
+    if (hooks && lifecycle.view().phase == launcher::Phase::Stopping) {
+#if ROOMTONE_INTEGRATED
+        scheduler.stop();
+#endif
+        // Lifecycle clears Worker only after external leases have drained.
+        lifecycle.finish(worker, backend, *hooks);
+    }
+    return lifecycle.view();
+}
+#endif
+
+extern "C" void app_main() {
+#if ROOMTONE_INTEGRATED
+    roomtone_start_integrated();
+#else
+    if (!self_test(true)) {
+#if ROOMTONE_LAUNCHER
+        __builtin_trap();
+#endif
+    }
 #endif
 }
