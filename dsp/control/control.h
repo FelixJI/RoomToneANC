@@ -1,5 +1,6 @@
 #pragma once
 #include "../tracker/tracker.h"
+#include <cstring>
 
 namespace roomtone {
 using IQ = std::complex<double>;
@@ -18,6 +19,11 @@ struct Context {
     unsigned path_id;
     unsigned calibration_id;
 };
+
+// Quality conditions of the last tracker report, before stability is complete.
+inline bool qualified(const Estimate& e) {
+    return e.reason && (std::strcmp(e.reason, "ok") == 0 || std::strcmp(e.reason, "stabilizing") == 0);
+}
 
 struct Calibration {
     Context context;
@@ -42,6 +48,8 @@ public:
     const char* fault() const { return reason; }
     IQ residual() const { return e; }
     IQ external() const { return d; }
+    IQ initial_source() const { return reference; }
+    double source_power() const { return block_power; }
     bool enabled() const { return active; }
     void enable(Calibration model, bool timed_ramp = false);
     bool ingest(std::uint64_t first, const Tracker::Block& mic);
@@ -55,6 +63,7 @@ private:
     Context selected{};
     bool active = false;
     const char* reason = nullptr;
+    double block_power{};
     IQ u{}, e{}, d{}, reference{};
     Projection error_window, source_window;
     std::uint64_t next = 0;

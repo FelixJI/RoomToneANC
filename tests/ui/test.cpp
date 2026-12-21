@@ -44,26 +44,29 @@ void adv() {
     press(8300, listen, 15);
     assert(draw(board, 16100, listen).choice == Choice::Enable);
     press(16200, listen, 67, Request::Enable);
-    press(16300, lockout, 21);
-    assert(draw(board, 24100, lockout).choice == Choice::Reset);
-    press(24200, lockout, 67, Request::Reset);
-    press(24300, output, 25);
-    auto dark = draw(board, 32100, output);
+    press(16300, listen, 31);
+    assert(draw(board, 24100, listen).choice == Choice::Continuous);
+    press(24200, listen, 67, Request::Continuous);
+    press(24300, lockout, 21);
+    assert(draw(board, 32100, lockout).choice == Choice::Reset);
+    press(32200, lockout, 67, Request::Reset);
+    press(32300, output, 25);
+    auto dark = draw(board, 40100, output);
     assert(!dark.lit && !render(dark).lines[0]);
-    press(32200, listen, 15);  // wake only
-    assert(draw(board, 40100, listen).choice == Choice::Status);
-    press(40200, listen, 67);
-    press(40300, listen, 15);
-    draw(board, 48100, listen);
-    press(48200, lockout, 67);
-    press(48300, Mode::Muted, 11);
-    assert(draw(board, 56100, Mode::Muted).choice == Choice::Status);
-    assert(board.key(56200, listen, 0x8f).request == Request::None);
-    draw(board, 64100, listen);
-    press(64200, listen, 67); // simultaneous keys
-    assert(board.key(64300, listen, 15).request == Request::None);
-    press(64400, listen, 67);
-    assert(board.key(65000, output, 0x81).request == Request::Stop);
+    press(40200, listen, 15);  // wake only
+    assert(draw(board, 48100, listen).choice == Choice::Status);
+    press(48200, listen, 67);
+    press(48300, listen, 15);
+    draw(board, 56100, listen);
+    press(56200, lockout, 67);
+    press(56300, Mode::Muted, 11);
+    assert(draw(board, 64100, Mode::Muted).choice == Choice::Status);
+    assert(board.key(64200, listen, 0x8f).request == Request::None);
+    draw(board, 72100, listen);
+    press(72200, listen, 67); // simultaneous keys
+    assert(board.key(72300, listen, 15).request == Request::None);
+    press(72400, listen, 67);
+    assert(board.key(73000, output, 0x81).request == Request::Stop);
 }
 
 struct Button {
@@ -131,6 +134,8 @@ void atom() {
     b.hold(Request::Enable);
     b.tap();
     b.tap();
+    b.tap();
+    assert(b.show().choice == Choice::Continuous);
     b.tap();
     assert(b.show().choice == Choice::Dark);
     b.hold();
@@ -206,6 +211,7 @@ void blocked(Mode mode) {
     b.tap();
     b.tap();
     b.tap();
+    b.tap();
     b.show();
     b.hold();
     b.mode = mode;
@@ -235,6 +241,20 @@ void blocked(Mode mode) {
 int main() {
     adv();
     atom();
+    for (Mode wait : {Mode::Waiting, Mode::Recur, Mode::Withdraw}) {
+        Adv a;
+        assert(a.key(0, wait, 129).request == Request::Cancel);
+        assert(a.key(1, wait, 1).request == Request::None);
+        assert(a.key(2, wait, 31).request == Request::None);
+        Button b;
+        b.ticks(true, 5);
+        b.mode = wait;
+        auto cancel = b.board.poll(b.t, wait, false);
+        assert(cancel.request == Request::Cancel && cancel.sample == b.t);
+        b.t += 160;
+        b.ticks(true, 5);
+        assert(b.show().choice == Choice::Status);
+    }
     for (int ticks : {3, 1, 4}) {
         rapid_stop(output, ticks);
         rapid_stop(probe, ticks);

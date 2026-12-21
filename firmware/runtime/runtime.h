@@ -16,7 +16,17 @@ static_assert(probes * block <= 2 * audio::rate - audio::rate / 5);
 constexpr unsigned post_probe_silence = 69;
 static_assert(post_probe_silence > settle);
 constexpr double level = 0.04;
+// v0.3 session rules. All limits count the monotonic 16 kHz sample clock.
+constexpr Sample recurrence = 480000;             // 30 s from the first missing sample
+constexpr unsigned steady_blocks = 80000 / block;  // continuous re-check before ramp-in
+constexpr unsigned warmup_blocks = audio::rate / block; // first 1 s spectrum
+constexpr unsigned quiet_blocks = 2;               // raw mic confirmation after zeroing
+constexpr double screen_level = 0.01;              // block pre-screen, about -40 dBFS
+constexpr double quiet_fraction = 0.5;             // of the external amplitude at enable
 enum class Board { Atom, Adv };
+
+// External consumers may only revoke. Arming needs the local panel.
+enum class Command { None, Cancel, Stop };
 
 // ADC gain and format identify audio settings. Increment path on movement/input change.
 struct Config {
@@ -36,6 +46,7 @@ struct Signals {
     std::uint8_t key = 0;
     Sample displayed = 0;
     audio::Reason failure = audio::Reason::none;
+    Command command = Command::None;
 };
 
 struct Ticket {
@@ -46,6 +57,7 @@ struct Ticket {
     bool enable{};
     double hz{};
     IQ applied{};
+    bool release{};  // rebuild the controller: no old command, lock history or ramp
 };
 
 // The audio owner copies its lease before the next port call.
@@ -77,7 +89,12 @@ struct Result {
     roomtone::Estimate estimate{};
     IQ proposal{};
     const char* fault{};
+    const char* halt{};   // controller stop that may be a normal end: source_lost, lost_lock
     bool calibrated{};
+    bool absent{};        // reconstructed external fell silent
+    bool present{};       // 128-point pre-screen passed at the ticket frequency
+    bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
+    Sample missing{};     // first sample of the first consecutive low reconstruction block
     double power{};
 };
 
@@ -91,8 +108,9 @@ private:
     IQ front_{}, first_response_{}, first_gain_{}, first_background_{}, second_background_{};
     double first_spread_{}, background_tolerance_{};
     roomtone::Calibration candidate_{}, model_{};
-    double energy_{}, baseline_{};
-    unsigned samples_{}, loud_{};
+    double energy_{}, baseline_{}, reference_{};
+    unsigned samples_{}, loud_{}, missing_run_{};
+    Sample missing_first_{};
 };
 
 struct Dispatch {
@@ -100,6 +118,16 @@ struct Dispatch {
     audio::Block output{}; // Offline sink only. Never passed to the hardware TX.
     ui::Frame frame{};
     bool draw{};
+};
+
+// Read-only copy for diagnostics and later paired clients.
+struct Snapshot {
+    Mode mode{};
+    bool single{}, calibrated{};
+    Sample transition{}, missing{}, candidate{}, deadline{};
+    unsigned events{}, grants{}, steady{};
+    Sample session{};
+    const char* reason{};
 };
 
 IQ carrier(double hz, Sample n);
@@ -114,9 +142,12 @@ class Guard {
     Mode mode_ = Mode::Muted;
     Config config_{};
     Sample session_ = 1, next_{}, transition_{};
-    bool pending_{}, calibrated_{};
-    unsigned probe_{}, drops_{};
-    double hz_{};
+    bool pending_{}, calibrated_{}, release_{};
+    bool single_{};
+    unsigned probe_{}, drops_{}, steady_{}, run_{}, quiet_{}, tail_{};
+    unsigned events_{}, grants_{};
+    double hz_{}, pursuit_{};
+    Sample missing_{}, candidate_{};
     const char* reason_ = "boot";
     roomtone::Estimate estimate_{};
     double power_{};
@@ -127,11 +158,24 @@ class Guard {
         reason_ = why;
         if (m == Mode::Muted || m == Mode::Locked) {
             ++session_;
-            pending_ = calibrated_ = false;
+            pending_ = calibrated_ = release_ = false;
             estimate_ = {};
-            power_ = hz_ = 0;
-            probe_ = 0;
+            power_ = hz_ = pursuit_ = 0;
+            probe_ = steady_ = run_ = quiet_ = listen_steady_ = 0;
+            single_ = false;
+            missing_ = candidate_ = 0;
         }
+    }
+
+    // Drop the old session's recurrence evidence. Calibration stays compatible.
+    void revoke(Sample now, const char* why) {
+        steady_ = run_ = quiet_ = 0;
+        missing_ = candidate_ = 0;
+        pursuit_ = 0;
+        single_ = false;
+        listen_steady_ = 0;
+        release_ = calibrated_;
+        enter(Mode::Listening, now, why);
     }
 
     bool recognized(const Config& c) const {
@@ -145,21 +189,48 @@ class Guard {
         else return panel_.key(now, mode_, s.key);
     }
 
+    bool compatible() const {
+        return calibrated_ && roomtone::Control::matches(hz_, estimate_.hz) &&
+               (mode_ != Mode::Recur || roomtone::Control::matches(pursuit_, estimate_.hz));
+    }
+
+    // Count continuous qualified blocks. Any break restarts the re-check.
+    void recheck() {
+        if (run_ > 1 && roomtone::qualified(estimate_) && compatible()) {
+            if (steady_ < steady_blocks) ++steady_;
+        }
+        else steady_ = 0;
+        reason_ = calibrated_ && estimate_.valid && !compatible() ? "frequency"
+                : steady_ ? "recheck" : mode_ == Mode::Recur ? "recur" : "wait";
+    }
+
+    void capture(Sample now, bool new_event) {
+        pursuit_ = estimate_.hz;
+        steady_ = run_ = quiet_ = 0;
+        candidate_ = missing_ = 0;
+        if (new_event) ++events_;
+        enter(Mode::Controlling, now, "control");
+    }
+
 public:
     Mode mode() const { return mode_; }
     bool calibrated() const { return calibrated_; }
     Sample transition() const { return transition_; }
     const char* reason() const { return reason_; }
     const roomtone::Estimate& estimate() const { return estimate_; }
+    Snapshot snapshot() const {
+        return {mode_, single_, calibrated_, transition_, missing_, candidate_,
+                missing_ ? missing_ + recurrence : 0, events_, grants_, steady_, session_, reason_};
+    }
 
     void tick(Sample now, const Signals& s, const Result* result, Dispatch& out) {
         out = {};
-        const auto request = read(now, s).request;
+        auto request = read(now, s).request;
         const bool late = now != next_;
         next_ = now + block;
         IQ u{};
         bool start_control = false;
-        if (s.stop || request == ui::Request::Stop || !s.panel_ok)
+        if (s.stop || request == ui::Request::Stop || s.command == Command::Stop || !s.panel_ok)
             enter(Mode::Locked, now, s.panel_ok ? "stop" : "panel");
         else if (s.reboot) enter(Mode::Muted, now, "boot");
         else if (s.failure != audio::Reason::none) {
@@ -186,12 +257,73 @@ public:
             estimate_ = result->estimate;
             power_ = result->power;
             calibrated_ = result->calibrated;
-            if (mode_ == Mode::Calibrating) {
+            const bool cancel = request == ui::Request::Cancel || s.command == Command::Cancel;
+            const bool arm_single = request == ui::Request::Enable;
+            const bool arm_continuous = request == ui::Request::Continuous;
+            if (cancel && (ui::active(mode_) || mode_ == Mode::Withdraw)) enter(Mode::Locked, now, "stop");
+            else if (cancel && mode_ == Mode::Listening) revoke(now, "cancel");
+            else if (mode_ == Mode::Calibrating) {
                 if (probe_ == probes) enter(Mode::Listening, now, "verify");
             } else if (mode_ == Mode::Controlling) {
-                u = result->proposal;
-                if (!calibrated_ || !estimate_.valid || !(std::abs(u) <= roomtone::Control::limit + 1e-12))
-                    enter(Mode::Locked, now, "invalid");
+                if (result->absent) {
+                    // Normal stop candidate, backdated to the first consecutive
+                    // low reconstruction block. Output is zero from the next block.
+                    missing_ = result->missing ? result->missing : now - block;
+                    tail_ = (unsigned(config_.delay) + block) / block;
+                    release_ = true;
+                    steady_ = run_ = quiet_ = 0;
+                    candidate_ = 0;
+                    enter(Mode::Withdraw, now, result->halt);
+                } else {
+                    u = result->proposal;
+                    if (!calibrated_ || !estimate_.valid || !(std::abs(u) <= roomtone::Control::limit + 1e-12))
+                        enter(Mode::Locked, now, "invalid");
+                }
+            } else if (ui::armed(mode_) && cancel) {
+                revoke(now, "cancel");
+            } else if (mode_ == Mode::Withdraw) {
+                if (now - transition_ > tail_ * block) {
+                    quiet_ = result->quiet ? quiet_ + 1 : 0;
+                    if (!result->quiet) enter(Mode::Locked, now, "mismatch");
+                    else if (quiet_ >= quiet_blocks) {
+                        steady_ = 0;
+                        release_ = true;
+                        reason_ = "quiet";
+                        enter(single_ ? Mode::Recur : Mode::Waiting, now, "quiet");
+                    } else reason_ = "quiet";
+                }
+            } else if (ui::armed(mode_)) {
+                const Sample first = now - block;
+                if (mode_ == Mode::Recur) {
+                    const Sample deadline = missing_ + recurrence;
+                    // Isolated peaks never move t. A run that starts at or after
+                    // the deadline is a new event: single mode gives up.
+                    if (result->present) {
+                        if (!run_) { candidate_ = first; release_ = true; }
+                        ++run_;
+                        // Trigger, one spectrum warmup, then a single continuous qualified run.
+                        if (candidate_ >= deadline || (first >= deadline &&
+                            (run_ > warmup_blocks + steady_blocks + 1 ||
+                             (run_ >= warmup_blocks + 1 && (!roomtone::qualified(estimate_) || !compatible())))))
+                            revoke(now, "expired");
+                    } else {
+                        run_ = 0; candidate_ = 0;
+                        if (first >= deadline) revoke(now, "expired");
+                    }
+                } else if (result->present) {
+                    if (!run_) { candidate_ = first; release_ = true; }
+                    ++run_;
+                } else {
+                    run_ = 0; candidate_ = 0;
+                }
+                if (mode_ != Mode::Listening) {
+                    if (!run_) steady_ = 0;
+                    else recheck();
+                    if (steady_ >= steady_blocks && estimate_.valid && calibrated_ && compatible()) {
+                        start_control = true;
+                        capture(now, mode_ != Mode::Recur);
+                    }
+                }
             } else if (request == ui::Request::Calibrate && estimate_.valid) {
                 probe_ = 0;
                 calibrated_ = false;
@@ -199,28 +331,48 @@ public:
                 enter(Mode::Calibrating, now, "probe");
             } else if (calibrated_ && estimate_.valid && !roomtone::Control::matches(hz_, estimate_.hz)) {
                 reason_ = "frequency";
-            } else if (request == ui::Request::Enable && !calibrated_) {
+            } else if ((arm_single || arm_continuous) && !calibrated_) {
                 reason_ = "uncalibrated";
-            } else if (request == ui::Request::Enable && calibrated_ && estimate_.valid) {
-                hz_ = estimate_.hz;
-                start_control = true;
-                enter(Mode::Controlling, now, "control");
+            } else if (arm_single || arm_continuous) {
+                // Manual confirmation. Arming never sounds; a current stable lock
+                // may start at once, otherwise wait silently for a fresh re-check.
+                single_ = arm_single;
+                steady_ = run_ = quiet_ = 0;
+                candidate_ = missing_ = pursuit_ = 0;
+                ++grants_;
+                enter(Mode::Waiting, now, "wait");
+                if (calibrated_ && estimate_.valid && compatible() && result->present && listen_steady_ >= steady_blocks) {
+                    start_control = true;
+                    capture(now, true);
+                }
             } else reason_ = estimate_.reason;
+            if (mode_ == Mode::Listening) {
+                // Continuous qualification count allows an immediate, still confirmed arming.
+                if (calibrated_ && result->present && roomtone::qualified(estimate_) && compatible()) {
+                    if (listen_steady_ < steady_blocks) ++listen_steady_;
+                }
+                else listen_steady_ = 0;
+            } else if (!start_control) listen_steady_ = 0;
         }
 
         pending_ = mode_ != Mode::Locked && mode_ != Mode::Muted;
         if (mode_ == Mode::Calibrating) u = polarity[probe_ / phase_blocks] * level;
         if (!ui::active(mode_)) u = {};
-        out.ticket = {session_, now, mode_, config_, probe_, start_control, hz_, u};
+        const double hz = mode_ == Mode::Controlling ? pursuit_ : hz_;
+        out.ticket = {session_, now, mode_, config_, probe_, start_control, hz, u, release_};
+        release_ = false;
         if (mode_ == Mode::Calibrating) ++probe_;
         if (u != IQ{}) {
             for (unsigned i = 0; i < block; ++i)
-                out.output[i] = static_cast<float>(std::real(u * carrier(hz_, now + i)));
+                out.output[i] = static_cast<float>(std::real(u * carrier(hz, now + i)));
         }
         const ui::Status status{mode_, float(estimate_.hz), float(estimate_.prominence_db),
             float(estimate_.confidence), float(10 * std::log10(power_ + 1e-20)),
             float(std::abs(u) / roomtone::Control::limit), drops_, reason_};
         out.draw = panel_.frame(now, status, out.frame);
     }
+
+private:
+    unsigned listen_steady_{};
 };
 }  // namespace runtime

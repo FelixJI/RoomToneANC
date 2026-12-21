@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include <algorithm>
+#include <cstring>
 #include <new>
 
 namespace runtime {
@@ -28,6 +29,15 @@ Result Worker::process(const Ticket& t, const Input& in) {
     if (in.error != audio::Reason::none) return fail("transport");
     if (in.sequence != next_sequence_++ || in.first != in.sequence * block)
         return fail("sequence");
+    if (t.release) {
+        // Guard released the old session after a normal stop. Drop command,
+        // lock history and ramp progress; keep only the compatible calibration.
+        control_.~Control();
+        new (&control_) roomtone::Control{};
+        origin_ = t.first;
+        samples_ = loud_ = 0;
+        energy_ = baseline_ = 0;
+    }
     for (float x : in.mic) {
         if (!std::isfinite(x)) return fail("nonfinite");
         if (std::abs(x) >= 1) return fail("clipping");
@@ -137,7 +147,49 @@ Result Worker::process(const Ticket& t, const Input& in) {
         }
     }
     control_.ingest(t.first - origin_, in.mic);
-    if (control_.fault()) return fail(control_.fault());
+    if (t.hz > 0 && t.mode != Mode::Controlling) {
+        // 128-point pre-screen on the raw mic while output is zero.
+        roomtone::Projection fit;
+        for (unsigned j = 0; j < block; ++j) fit.add(in.mic[j], carrier(t.hz, t.first + j));
+        const double amplitude = std::abs(fit.value());
+        out.present = amplitude >= screen_level;
+        out.quiet = amplitude < (reference_ > 0 ? quiet_fraction * reference_ : screen_level);
+    }
+    if (t.mode == Mode::Controlling) {
+        // Per-block reconstructed external power. The first consecutive low block
+        // is the missing sample, not the later tracker report or latch time.
+        const IQ reference = control_.initial_source();
+        if (t.enable) missing_run_ = 0;
+        else if (reference != IQ{} && control_.source_power() < 0.03125 * std::norm(reference)) {
+            if (!missing_run_) missing_first_ = t.first;
+            ++missing_run_;
+        } else missing_run_ = 0;
+    }
+    if (!control_.fault() && t.mode == Mode::Controlling && missing_run_ >= 3) {
+        out.absent = true;
+        out.halt = "source_lost";
+        out.missing = missing_first_;
+        return out;
+    }
+    if (control_.fault()) {
+        const char* why = control_.fault();
+        const char* tracker = control_.estimate().reason;
+        const bool faded = tracker && (std::strcmp(tracker, "weak_tone") == 0 || std::strcmp(tracker, "silence") == 0 ||
+                                   std::strcmp(tracker, "unstable") == 0 ||
+                                   std::strcmp(tracker, "low_prominence") == 0);
+        // Only a vanished reconstruction is a normal-stop candidate. Mismatch,
+        // amplification, ambiguity and hard faults stay protection lockouts.
+        if (t.mode == Mode::Controlling && missing_run_ &&
+            (std::strcmp(why, "source_lost") == 0 || (std::strcmp(why, "lost_lock") == 0 && faded))) {
+            out.absent = true;
+            out.halt = why;
+            out.missing = missing_first_;
+            out.estimate = control_.estimate();
+            return out;
+        }
+        return fail(why);
+    }
+    if (control_.enabled()) reference_ = std::abs(control_.initial_source());
     out.estimate = control_.estimate();
     out.proposal = control_.command() * rotation;
     return out;

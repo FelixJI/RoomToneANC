@@ -5,9 +5,9 @@
 
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
-enum class Mode { Muted, Listening, Calibrating, Controlling, Locked };
-enum class Choice { Status, Calibrate, Enable, Reset, Dark };
-enum class Request { None, Stop, Calibrate, Enable, Reset };
+enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark };
+enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset };
 
 struct Event {
     Request request;
@@ -45,12 +45,16 @@ inline Text render(const Frame& frame) {
     case Mode::Calibrating: mode = "Calibrating"; break;
     case Mode::Controlling: mode = "Controlling"; break;
     case Mode::Locked: mode = "Locked"; break;
+    case Mode::Waiting: mode = "Wait"; break;
+    case Mode::Withdraw: mode = "Withdraw"; break;
+    case Mode::Recur: mode = "Recur"; break;
     }
     const char* action = "Status";
     switch (frame.choice) {
     case Choice::Status: break;
     case Choice::Calibrate: action = "Calibrate"; break;
-    case Choice::Enable: action = "Enable"; break;
+    case Choice::Enable: action = "Single"; break;
+    case Choice::Continuous: action = "Continuous"; break;
     case Choice::Reset: action = "Reset"; break;
     case Choice::Dark: action = "Screen off"; break;
     }
@@ -67,6 +71,11 @@ struct Capabilities {
 
 inline bool active(Mode mode) {
     return mode == Mode::Calibrating || mode == Mode::Controlling;
+}
+
+// Armed by a manual confirmation. Output stays zero until a fresh re-check.
+inline bool armed(Mode mode) {
+    return mode == Mode::Waiting || mode == Mode::Withdraw || mode == Mode::Recur;
 }
 
 // Owned by the protection task. Pass copies of frames to slow consumers.
@@ -111,6 +120,11 @@ protected:
         return {Request::Stop, now};
     }
 
+    Event cancel(Sample now) {
+        select(Choice::Status, lit_);
+        return {Request::Cancel, now};
+    }
+
     Event confirm(Sample now) {
         Request result = Request::None;
         if (visible_) {
@@ -118,6 +132,8 @@ protected:
                 result = Request::Calibrate;
             if (mode_ == Mode::Listening && choice_ == Choice::Enable)
                 result = Request::Enable;
+            if (mode_ == Mode::Listening && choice_ == Choice::Continuous)
+                result = Request::Continuous;
             if (mode_ == Mode::Locked && choice_ == Choice::Reset)
                 result = Request::Reset;
         }
@@ -148,6 +164,7 @@ public:
         if (down_[code]) return none;
         down_[code] = true;
         if (code == 1 && active(mode)) return stop(now);
+        if (code == 1 && armed(mode)) return cancel(now);
         for (int other = 1; other <= 68; ++other) {
             if (other != code && down_[other]) {
                 select(Choice::Status, lit_);
@@ -162,6 +179,7 @@ public:
         case 1: case 5: select(Choice::Status); break;  // Esc, 1
         case 11: if (mode == Mode::Listening) select(Choice::Calibrate); break;
         case 15: if (mode == Mode::Listening) select(Choice::Enable); break;
+        case 31: if (mode == Mode::Listening) select(Choice::Continuous); break;
         case 21: if (mode == Mode::Locked) select(Choice::Reset); break;
         case 25: select(Choice::Status, false); break;
         case 67: return confirm(now);  // Enter
@@ -208,6 +226,10 @@ public:
             down_ = true;
             return stop(now);
         }
+        if (falling && armed(mode)) {
+            down_ = true;
+            return cancel(now);
+        }
         if (!down_) {
             down_ = true;
             if (!ready_) return none;
@@ -234,6 +256,8 @@ private:
             select(Choice::Calibrate);
         else if (choice_ == Choice::Calibrate)
             select(Choice::Enable);
+        else if (choice_ == Choice::Enable)
+            select(Choice::Continuous);
         else if (choice_ == Choice::Status && mode_ == Mode::Locked)
             select(Choice::Reset);
         else if (choice_ == Choice::Dark)
