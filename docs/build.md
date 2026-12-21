@@ -81,7 +81,7 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
 
 bootloader 与分区表位置以 `flasher_args.json` 为准。应用槽末端 0x7f0000，8 MiB（0x800000）尾部留 64 KiB。[Cardputer ADV](https://docs.m5stack.com/en/core/Cardputer-Adv) 与 [AtomS3R](https://docs.m5stack.com/en/core/AtomS3R) 官方标称 8 MB，实物容量须在授权后台架用 esptool `flash_id` 核实，当前 UNVERIFIED。
 
-**#24 产物仅供离线验证，禁止 USB 首装和 OTA。** 当前检查构建布局和回滚配置，#29 接入首启确认之前没有应用层标记有效的实现。IDF v5.4.3 的[引导器源码](https://github.com/espressif/esp-idf/blob/v5.4.3/components/bootloader_support/src/bootloader_utility.c#L355-L465)将无 factory、初始空 otadata 的首次选择与已有 NEW 记录的升级分开处理。初始应用登记为 VALID，升级应用才需确认 PENDING_VERIFY。以下是后续目标流程，仍待实机验证。
+**#24 产物仅供离线验证，禁止 USB 首装和 OTA。** 当前检查构建布局和回滚配置，[独立版维护](update.md)已接入首启确认，当前离线镜像未配签名信任，仍禁用写入。IDF v5.4.3 的[引导器源码](https://github.com/espressif/esp-idf/blob/v5.4.3/components/bootloader_support/src/bootloader_utility.c#L355-L465)将无 factory、初始空 otadata 的首次选择与已有 NEW 记录的升级分开处理。初始应用登记为 VALID，升级应用才需确认 PENDING_VERIFY。以下是后续目标流程，仍待实机验证。
 
 - 回滚开启，`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`。新固件首启处于待验证态，静音自检通过后显式标记有效；标记前复位或自检失败即回退原槽。首个应用写入空 otadata 时没有回退目标，须提示 USB 恢复。
 - 首装需另行授权，USB 一次性写入全部物料，保留 NVS，禁止整片擦除。初始 otadata 为空，由引导器选择 ota_0。先备份并核对旧数据位置，不明则停止。
@@ -112,8 +112,8 @@ USB 物料逐项记录 `flasher_args.json` 内路径与偏移。原双板键 `ca
 
 ### 三形态共同复核
 
-三项目均复核无 PSRAM、ADV 控制台关闭、内部 RAM、任务栈和 DMA 预算，方法同上。Launcher 链接映射不得出现 `esp_ota_begin`、`esp_ota_end`、`esp_ota_mark_app_valid_cancel_rollback`；独立版须含自刷入口（随 #29 接入）。
+三项目均复核无 PSRAM、ADV 控制台关闭、内部 RAM、任务栈和 DMA 预算，方法同上。Launcher 链接映射不得出现 `esp_ota_begin`、`esp_ota_end`、`esp_ota_mark_app_valid_cancel_rollback`；独立版须含自刷入口（#29 已接入）。
 
 ### 新增离线故障
 
-除原 12 项外，还注入 Atom 配 Launcher、未知形态、漏 Launcher 产物、同板改名双向互换、超槽、错误布局和缺失引导文件，各项均须非零退出并命中诊断。恢复后全矩阵三镜像通过。主机未执行项与台架、现场证据分列。
+除原 12 项外，还注入 Atom 配 Launcher、未知形态、漏 Launcher 产物、同板改名双向互换、超槽、错误布局和缺失引导文件，各项均须非零退出并命中诊断。另注入错误闪存容量、USB 布局、初始 otadata 和 Launcher 回滚误开。恢复后全矩阵三镜像通过。主机未执行项与台架、现场证据分列。

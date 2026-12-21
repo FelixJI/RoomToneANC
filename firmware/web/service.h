@@ -23,14 +23,32 @@ class Port {
     std::atomic<unsigned> command_{}, offer_{}, expires_{};
 public:
     std::atomic<bool> enabled{};
+    std::atomic<unsigned> exclusive{}, users{};
+    enum class Stage { Waiting, Uploading, Restart, Recovery };
+    std::atomic<Stage> stage{Stage::Waiting};
+    const char* notice() const {
+        switch (stage.load()) {
+        case Stage::Restart: return "OTA verified\nRestart manually";
+        case Stage::Recovery: return "Muted: recovery\nCheck USB backup";
+        case Stage::Uploading: return "Muted: updating\nDo not power off";
+        default: return enabled ? "Muted: maintenance\nUpload or restart" : "Muted\nRestart manually";
+        }
+    }
+    struct Lease {
+        Port& port;
+        explicit Lease(Port& p) : port(p) { ++port.users; }
+        ~Lease() { --port.users; }
+        Lease(const Lease&) = delete;
+    };
     std::atomic<unsigned> generation{};
     void withdraw() { offer_ = 0; }
     void shutdown() { if (enabled.exchange(false)) ++generation; withdraw(); }
-    bool request(bool single, Clock deadline) {
-        if (offer_ || command_ || !enabled || serial_ >= 0x7ffffffe) return false;
+    unsigned request(bool single, Clock deadline, bool maintenance=false) {
+        if (offer_ || command_ || exclusive || !enabled || serial_ >= 0x3ffffffe) return 0;
         expires_ = unsigned(deadline);
-        offer_ = (++serial_ << 1) | unsigned(single);
-        return true;
+        const unsigned id = (++serial_ << 2) | (maintenance ? 2u : unsigned(single));
+        offer_ = id;
+        return id;
     }
     unsigned pending() const { return offer_.load(); }
     void lost(unsigned id) { if (id) offer_.compare_exchange_strong(id,0); }
@@ -53,6 +71,7 @@ public:
     }
     template<class Guard>
     void publish(Clock now, const Guard& guard, const runtime::Dispatch& out) {
+        if (out.maintenance) exclusive = out.maintenance;
         if (!enabled || !out.draw || copying_.test_and_set()) return;
         latest_.at = now;
         latest_.state = out.frame.status;
@@ -81,6 +100,7 @@ struct Model {
     const char* board;
     const char* version;
     bool launcher;
+    const char* allowed{}; // exact version supplied by the trusted local release policy
 };
 struct Network {
     // Trusted local station owner. Consume transient credentials in RAM only.
@@ -98,7 +118,8 @@ class Service {
     Clock pair_end_{}, session_end_{}, next_read_{};
     unsigned tries_{}, seq_{};
     bool joined_{};
-    unsigned generation_{};
+    unsigned generation_{}, maintenance_{};
+    Clock upload_end_{};
     bool same(Str value, Str secret) const;
     bool encode(Response& out, Clock now);
 public:
@@ -111,6 +132,7 @@ public:
     void revoke();
     void disconnected() { port_.withdraw(); }
     void close();
+    const char* authorize_upload(const Request& request, Clock now);
     void handle(const Request& request, Clock now, Response& out);
 };
 // Local station owner only. Certificate and key live in volatile storage until stop.
@@ -121,6 +143,7 @@ struct Local {
     unsigned cert_len, key_len;
     Clock (*now)();
     bool verified;
+    const char* allowed{};
 };
 enum class Action { Start, Pair, Revoke, Disconnect, Address, Close };
 extern "C" const char* roomtone_web(Action action, const Local* config);

@@ -7,8 +7,8 @@
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
 enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
-enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit, WebOnce, WebRepeat };
-enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit, WebOnce, WebRepeat, Maintain };
+enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit, Maintain };
 
 struct Event {
     Request request;
@@ -25,9 +25,7 @@ struct Status {
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
-#if ROOMTONE_LAUNCHER
     const char* notice{};
-#endif
 };
 
 struct Frame {
@@ -47,12 +45,10 @@ struct Text {
 inline Text render(const Frame& frame) {
     Text text;
     if (!frame.lit) return text;
-#if ROOMTONE_LAUNCHER
     if (frame.status.notice) {
         std::snprintf(text.lines, sizeof text.lines, "%s", frame.status.notice);
         return text;
     }
-#endif
     const char* mode = "Unknown";
     switch (frame.status.mode) {
     case Mode::Muted: mode = "Muted"; break;
@@ -67,6 +63,7 @@ inline Text render(const Frame& frame) {
     const char* action = "Status";
     switch (frame.choice) {
     case Choice::Status: break;
+    case Choice::Maintain: action = "OTA? Confirm"; break;
     case Choice::WebOnce: action = "Web: Single?"; break;
     case Choice::WebRepeat: action = "Web: Repeat?"; break;
     case Choice::Calibrate: action = "Calibrate"; break;
@@ -145,10 +142,10 @@ public:
         return true;
     }
 
-    bool offered() const { return choice_ == Choice::WebOnce || choice_ == Choice::WebRepeat; }
-    bool offer(bool single) {
+    bool offered() const { return choice_ == Choice::Maintain || choice_ == Choice::WebOnce || choice_ == Choice::WebRepeat; }
+    bool offer(unsigned id) {
         if (!lit_ || choice_ != Choice::Status || mode_ != Mode::Listening) return false;
-        select(single ? Choice::WebOnce : Choice::WebRepeat);
+        select((id & 2) ? Choice::Maintain : (id & 1) ? Choice::WebOnce : Choice::WebRepeat);
         return true;
     }
     void invalidate() { select(Choice::Status, lit_); }
@@ -196,6 +193,8 @@ protected:
                 result = Request::Enable;
             if (mode_ == Mode::Listening && (choice_ == Choice::Continuous || choice_ == Choice::WebRepeat))
                 result = Request::Continuous;
+            if (mode_ == Mode::Listening && choice_ == Choice::Maintain)
+                result = Request::Maintain;
             if (mode_ == Mode::Listening && choice_ == Choice::Clear)
                 result = Request::Clear;
 #if ROOMTONE_LAUNCHER

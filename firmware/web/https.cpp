@@ -14,6 +14,11 @@ extern const char script[] asm("_binary_app_js_start");
 
 namespace web {
 Port port;
+#if ROOMTONE_STANDALONE
+extern "C" bool roomtone_can_update(const char*);
+extern "C" const char* roomtone_update(httpd_req_t*,const char*,Clock (*)());
+static char allowed[32];
+#endif
 namespace {
 httpd_handle_t server;
 Service* service;
@@ -47,8 +52,28 @@ esp_err_t handler(httpd_req_t* r) {
         return httpd_resp_sendstr(r,path=="/"?page:script);
     }
     char body[33]{}, origin[96]{}, auth[49]{}, seq[11]{};
-    if (r->content_len >= sizeof body || !header(r,"Origin",origin) ||
+    if (!header(r,"Origin",origin) ||
         !header(r,"X-Session",auth) || !header(r,"X-Sequence",seq)) return ESP_FAIL;
+#if ROOMTONE_STANDALONE
+    if (path=="/firmware" && r->method==HTTP_POST) {
+        if (handling.test_and_set()) return ESP_FAIL;
+        Release release;
+        auto* target=service->authorize_upload({"POST",path,origin,auth,seq,"",true},clock_now());
+        if (!target) {
+            httpd_resp_set_status(r,"403 Forbidden");
+            httpd_resp_sendstr(r,"denied");
+            return ESP_FAIL;
+        }
+        port.stage=Port::Stage::Uploading;
+        const char* status=roomtone_update(r,target,clock_now);
+        port.stage=std::strcmp(status,"restart") ? Port::Stage::Recovery : Port::Stage::Restart;
+        port.shutdown();
+        if (std::strcmp(status,"restart")) httpd_resp_set_status(r,"400 Bad Request");
+        httpd_resp_sendstr(r,status);
+        return ESP_FAIL; // never reuse a socket with an unread request tail
+    }
+#endif
+    if (r->content_len >= sizeof body) return ESP_FAIL;
     size_t received = 0;
     while (received < r->content_len) {
         const int count = httpd_req_recv(r,body+received,r->content_len-received);
@@ -108,18 +133,24 @@ extern "C" const char* roomtone_web(Action action, const Local* config) {
         if (action == Action::Revoke) service->revoke();
         return service->address();
     }
-    if (server || service || !config || !config->verified || !config->now ||
+    if (port.exclusive || server || service || !config || !config->verified || !config->now ||
         !config->cert || !config->cert_len || !config->key || !config->key_len) return nullptr;
     Network net=config->net;
     net.random=entropy;
     alignas(Service) static unsigned char storage[sizeof(Service)];
-    const Model model{
+    Model model{
 #if ROOMTONE_cardputer_adv
         "Cardputer ADV",
 #else
         "AtomS3R V1B + A166",
 #endif
         esp_app_get_description()->version, ui::Adv::capabilities.launcher_exit};
+#if ROOMTONE_STANDALONE
+    if (roomtone_can_update(config->allowed)) {
+        std::memcpy(allowed,config->allowed,sizeof allowed);
+        model.allowed=allowed;
+    }
+#endif
     service = new(storage) Service(port,model,net);
     clock_now=config->now;
     if (!service->configure(config->ssid,config->password) ||
@@ -139,10 +170,14 @@ extern "C" const char* roomtone_web(Action action, const Local* config) {
     tls.prvtkey_len=config->key_len;
     bool ok = httpd_ssl_start(&server,&tls)==ESP_OK;
     if (ok) {
-        for (auto path : {"/","/app.js","/state","/pair","/command"}) {
+        for (auto path : {"/","/app.js","/state","/pair","/command"
+#if ROOMTONE_STANDALONE
+                         ,"/firmware"
+#endif
+                         }) {
             httpd_uri_t route{};
             route.uri=path;
-            route.method=Str(path)=="/pair" || Str(path)=="/command" ? HTTP_POST : HTTP_GET;
+            route.method=Str(path)=="/" || Str(path)=="/app.js" || Str(path)=="/state" ? HTTP_GET : HTTP_POST;
             route.handler=handler;
             if (httpd_register_uri_handler(server,&route)!=ESP_OK) { ok=false; break; }
         }

@@ -98,7 +98,7 @@ def layout(board, build, config):
     require(rows == ["nvs,data,nvs,0x9000,16K,", "otadata,data,ota,0xd000,8K,",
                      "phy_init,data,phy,0xf000,4K,", "ota_0,app,ota_0,0x10000,4032K,",
                      "ota_1,app,ota_1,0x400000,4032K,"], "wrong partition table")
-    return dict(variant="standalone", purpose="offline application only; USB installation and OTA prohibited pending #29", usb=files,
+    return dict(variant="standalone", purpose="offline build only; USB requires separate authorization; OTA disabled without signing trust", usb=files,
                 minimum=size, available=SLOT, margin=SLOT-size, rollback=True)
 
 
@@ -128,6 +128,9 @@ def describe(board, commit):
     for symbol in ("roomtone_diagnostics", "roomtone_screen", "roomtone_summary"):
         linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
         require(linked == (hardware == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
+    for symbol in ("roomtone_update", "roomtone_first_boot", "roomtone_release_audio"):
+        linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
+        require(linked == (board != LAUNCHER), f"wrong update entry: {symbol}")
     if board == LAUNCHER:
         require(not re.search(r"^ +0x[0-9a-f]+ +(esp_ota_(begin|write|end|set_boot_partition|mark_app_valid_cancel_rollback)|roomtone_update)$", link, re.M),
                 "Launcher must not self-update")

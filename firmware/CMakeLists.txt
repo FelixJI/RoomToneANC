@@ -28,3 +28,16 @@ set(IDF_TARGET esp32s3)
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(roomtone)
+
+# Only the descriptor translation unit consumes the release ordinal. Do not
+# enable the bootloader's irreversible hardware anti-rollback mechanism.
+if(DEFINED ROOMTONE_RELEASE_REVISION)
+    if(NOT ROOMTONE_VARIANT STREQUAL "standalone" OR
+       NOT ROOMTONE_RELEASE_REVISION MATCHES "^[1-9][0-9]*$" OR
+       ROOMTONE_RELEASE_REVISION GREATER 2147483647 OR CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+        message(FATAL_ERROR "invalid standalone release revision")
+    endif()
+    idf_component_get_property(app_descriptor esp_app_format COMPONENT_LIB)
+    target_compile_definitions(${app_descriptor} PRIVATE
+        CONFIG_BOOTLOADER_APP_SECURE_VERSION=${ROOMTONE_RELEASE_REVISION})
+endif()

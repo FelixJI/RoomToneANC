@@ -39,7 +39,8 @@ void Service::revoke() {
     std::memset(token_, 0, sizeof token_);
     std::memset(code_, 0, sizeof code_);
     pair_end_ = session_end_ = next_read_ = 0;
-    seq_ = tries_ = 0;
+    seq_ = tries_ = maintenance_ = 0;
+    upload_end_ = 0;
 }
 void Service::close() {
     port_.shutdown();
@@ -51,7 +52,7 @@ void Service::close() {
 const char* Service::pair(Clock now) {
     revoke();
     unsigned random{};
-    if (!port_.enabled || !net_.random(&random, sizeof random)) return nullptr;
+    if (port_.exclusive || !port_.enabled || !net_.random(&random, sizeof random)) return nullptr;
     std::snprintf(code_, sizeof code_, "%08u", random % 100000000);
     tries_ = 5;
     pair_end_ = now + 60*second;
@@ -67,12 +68,12 @@ bool Service::encode(Response& out, Clock now) {
     int used = std::snprintf(out.body, sizeof out.body,
         R"({"board":"%s","variant":"%s","version":"%s","mode":"%s","single":%s,"output":%s,)"
         R"("cal":%s,"valid":%s,"hz":%.3f,"db":%.1f,"confidence":%.3f,"events":%llu,"duration":%.3f,)"
-        R"("current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"history":[)",
+        R"("current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"target":"%s","history":[)",
         model_.board, model_.launcher ? "Launcher" : "Standalone", model_.version, modes[unsigned(s.mode)],
         s.single?"true":"false", s.output_fraction>0?"true":"false", s.calibrated?"true":"false",
         s.valid?"true":"false", s.hz, s.relative_db, s.confidence, (unsigned long long)a.events,
         double(a.total)/second, double(a.current)/second, unsigned(a.drops), (unsigned long long)a.faults,
-        s.output_fraction, s.reason, port_.pending()?"true":"false",seq_+1);
+        s.output_fraction, s.reason, port_.pending()?"true":"false",seq_+1,model_.allowed && !model_.launcher ? model_.allowed : "");
     if (used < 0 || unsigned(used) >= sizeof out.body) return false;
     for (unsigned i = a.count; i > 0; --i) {
         auto p = report.history[i-1];
@@ -85,6 +86,15 @@ bool Service::encode(Response& out, Clock now) {
     if (unsigned(used)+3 > sizeof out.body) return false;
     std::memcpy(out.body+used, "]}", 3);
     return true;
+}
+
+const char* Service::authorize_upload(const Request& r, Clock now) {
+    if (model_.launcher || !model_.allowed || !maintenance_ || port_.exclusive != maintenance_ ||
+        !r.encrypted || r.origin != origin_ || r.method != "POST" || r.path != "/firmware" ||
+        !port_.enabled || port_.generation != generation_ || !same(r.auth,token_) ||
+        now >= session_end_ || now >= upload_end_) return nullptr;
+    revoke(); // one-shot handoff, no second writer or retained control session
+    return model_.allowed;
 }
 
 void Service::handle(const Request& r, Clock now, Response& out) {
@@ -108,6 +118,13 @@ void Service::handle(const Request& r, Clock now, Response& out) {
         return;
     }
     if (now >= session_end_ || !same(r.auth,token_)) return;
+    if (port_.exclusive) {
+        if (r.method == "GET" && r.path == "/state" && maintenance_ && port_.exclusive == maintenance_) {
+            out.code = 200;
+            std::strcpy(out.body, now < upload_end_ ? "{\"maintenance\":true}" : "{\"expired\":true}");
+        }
+        return;
+    }
     if (r.method == "GET" && r.path == "/state" && r.body.empty()) {
         if (now < next_read_) { out.code = 429; return; }
         next_read_ = now + second/2;
@@ -125,7 +142,14 @@ void Service::handle(const Request& r, Clock now, Response& out) {
     const bool overtake = r.body == "stop" && r.sequence == fence;
     if ((!overtake && r.sequence != next) || seq_ >= 10000) { out.code = 409; return; }
     seq_ += overtake ? 2 : 1;
-    if (r.body == "stop") port_.revoke(true);
+    if (r.body == "maintain") {
+        if (!model_.allowed || model_.launcher || port_.pending()) return;
+        Report report{};
+        if (!port_.copy(now,report) || report.state.mode!=ui::Mode::Listening) return;
+        maintenance_=port_.request(false,std::min(session_end_,now+15*second),true);
+        if (!maintenance_) { out.code=409; return; }
+        upload_end_=now+60*second;
+    } else if (r.body == "stop") port_.revoke(true);
     else if (r.body == "listen" || r.body == "cancel") port_.revoke(false);
     else if (r.body == "single" || r.body == "continuous") {
         if (!port_.request(r.body == "single", std::min(session_end_,now+15*second))) {
