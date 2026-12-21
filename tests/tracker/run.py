@@ -1,0 +1,192 @@
+"""Build and exercise the production tracker from the repository root."""
+import csv
+import json
+import math
+import os
+from collections import Counter
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "host" / "fixtures"))
+from tones import BLOCK, RATE, SECONDS, generate
+
+BUILD = ROOT / "build" / "tracker"
+EXE = BUILD / ("driver.exe" if os.name == "nt" else "driver")
+FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason"]
+
+
+def compile_driver():
+    BUILD.mkdir(parents=True, exist_ok=True)
+    dsp = ROOT / "dsp" / "tracker"
+    sources = [dsp / "tracker.cpp", Path(__file__).with_name("driver.cpp").resolve()]
+    if os.name == "nt":
+        cmd = ["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/W4", "/I", dsp, *sources, "/Fe:driver.exe"]
+    else:
+        cmd = [os.getenv("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-pedantic",
+               "-I", dsp, *sources, "-o", EXE]
+    subprocess.run(cmd, cwd=BUILD, check=True)
+
+
+def cases():
+    for hz in [95, 99.6, 100, 105, 97.317]:
+        for snr in [10, 20]:
+            yield f"single_{hz}_{snr}", dict(hz=hz, snr_db=snr)
+    yield "silence", dict(hz=0)
+    yield "noise", dict(hz=0, snr_db=10)
+    for hz in [94.9, 105.1, 700]:
+        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+    for ratio in [1, 0.85]:
+        yield f"pair_{ratio}", dict(hz=99.6, second=100, ratio=ratio)
+    yield "stop", dict(hz=99.6, stop=True, snr_db=10)
+    yield "drift", dict(hz=98, slope=0.01, snr_db=10)
+    yield "jump", dict(hz=97, jump_to=103, snr_db=10)
+    yield "gap", dict(hz=101, skip=10 * RATE, snr_db=10)
+    yield "invalid", dict(hz=101, invalid=10 * RATE, snr_db=10)
+    for hz in [94.995, 105.005]:
+        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+
+
+def seeded_cases():
+    result = {name: dict(params, seed=4200+i) for i, (name, params) in enumerate(cases())}
+    for hz in [94.999, 105.001]:
+        for snr in [10, 20]:
+            result[f"outside_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in [99.9, 99.95, 99.99, 99.995]:
+        result[f"pair_{hz}_100"] = dict(hz=hz, second=100, ratio=1, seed=1)
+    result["single_close"] = dict(hz=99.95, seed=1)
+    return result
+
+
+def beat_intervals(data):
+    # Locate envelope peaks from 100 ms RMS, independently of tracker results.
+    width = RATE // 10
+    powers = [sum(x*x for x in data[i:i+width])
+              for i in range(0, len(data) - width + 1, width // 2)]
+    peaks = [i for i in range(1, len(powers)-1) if powers[i-1] < powers[i] > powers[i+1]]
+    return [(b-a) * width / (2*RATE) for a, b in zip(peaks, peaks[1:])]
+
+
+def truth(name, params, t):
+    if name.startswith(("outside", "pair")) or name in ("silence", "noise"):
+        return None
+    if name == "stop" and 10 < t <= 16:
+        return None
+    if name == "jump" and t > 10:
+        return params["jump_to"]
+    return params["hz"] + params.get("slope", 0) * t
+
+
+def evaluate(name, params, lines, writer):
+    rows = list(csv.DictReader(lines.splitlines(), fieldnames=FIELDS))
+    failures = []
+    errors = []
+    raw_errors = []
+    valid_after = 0
+    unlocked = []
+    locks = []
+    false_locks = 0
+    evaluated = 0
+    events = {}
+    step = RATE // 10
+    ends = list(range(step, SECONDS * RATE + 1, step))
+    if name in ("gap", "invalid"):
+        event = 10 * RATE + BLOCK
+        ends = ends[:100] + list(range(event, SECONDS * RATE + 1, step))
+    if [int(r["end_sample"]) for r in rows] != ends:
+        failures.append("unexpected window count or clock")
+    for row in rows:
+        t = int(row["end_sample"]) / RATE
+        hz = float(row["hz"])
+        raw = float(row["raw_hz"])
+        valid = row["valid"] == "1"
+        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 95 <= hz <= 105):
+            failures.append(f"frequency reporting or band at {t}")
+        target = truth(name, params, t)
+        error = abs(hz - target) if target is not None and valid else None
+        if (valid != (row["reason"] == "ok") or not 0 <= float(row["confidence"]) <= 1
+                or not math.isfinite(hz) or not math.isfinite(float(row["prominence_db"]))):
+            failures.append(f"invalid fields at {t}")
+        if t >= 5:
+            evaluated += 1
+            valid_after += valid
+            if error is not None:
+                errors.append(error)
+                raw_errors.append(abs(raw - target))
+        if valid:
+            locks.append(t)
+            if target is None or error > 0.05:
+                false_locks += 1
+        else:
+            unlocked.append(t)
+        if row["reason"] in ("gap", "invalid_sample"):
+            events[t] = row["reason"]
+        writer.writerow([name, *row.values(), target, error])
+
+    fraction = valid_after / evaluated if evaluated else 0
+    p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
+    raw_p95 = sorted(raw_errors)[math.ceil(0.95 * len(raw_errors))-1] if raw_errors else None
+    stats = dict(windows=len(rows), raw_p95_hz=raw_p95, reasons=dict(Counter(r["reason"] for r in rows)),
+                 valid=len(locks), false_locks=false_locks, post_warmup_windows=evaluated,
+                 post_warmup_valid=valid_after, valid_fraction=fraction, p95_hz=p95)
+    if any(t < 5 for t in locks):
+        failures.append("premature lock")
+    if name.startswith("single") or name == "drift":
+        if fraction < 0.95 or p95 is None or p95 > 0.05:
+            failures.append("accuracy or availability")
+    elif name in ("stop", "jump", "gap", "invalid"):
+        restart = {"stop": 16, "jump": 10, "gap": 10.008, "invalid": 10.008}[name]
+        lost = next((t for t in unlocked if t > 10), None)
+        relock = next((t for t in locks if t > 10), None)
+        stats.update(lost_s=lost, relock_s=relock)
+        if (10 not in locks or lost is None or lost > 12 or relock is None
+                or relock < restart + 5 or false_locks):
+            failures.append("withdrawal or recovery")
+        if name in ("gap", "invalid") and events != {10.008: "gap" if name == "gap" else "invalid_sample"}:
+            failures.append("missing fault event")
+    elif locks:
+        failures.append("unauthorized lock")
+    return stats, failures
+
+
+def main():
+    compile_driver()
+    report = {}
+    path = BUILD / "synthetic.bin"
+    with (BUILD / "windows.csv").open("w", newline="", encoding="utf8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["case", *FIELDS, "truth_hz", "abs_error_hz"])
+        repeats = seeded_cases()
+        for name, params in seeded_cases().items():
+            replay = repeats[name]
+            data = generate(params)
+            again = generate(replay)
+            if "invalid" in params:
+                data[params["invalid"]] = again[params["invalid"]] = float("nan")
+            outputs = []
+            for samples in [data, again]:
+                path.write_bytes(samples.tobytes())
+                outputs.append(subprocess.check_output([EXE, path, str(params.get("skip", -1))], text=True))
+            stats, failures = evaluate(name, params, outputs[0], writer)
+            stats.update(same_seed=params["seed"] == replay["seed"],
+                         same_input=data.tobytes() == again.tobytes(), same_results=outputs[0] == outputs[1])
+            if not (stats["same_seed"] and stats["same_input"] and stats["same_results"]):
+                failures.append("non-repeatable input or output")
+            if name.startswith("pair") and abs(params["hz"] - params["second"]) >= 0.09:
+                intervals = beat_intervals(data)
+                stats["beat_intervals_s"] = intervals
+                expected = 1 / abs(params["hz"] - params["second"])
+                stats["theory_s"] = expected
+                minimum = math.floor(SECONDS / expected + 1e-9) - 2
+                if len(intervals) < minimum or any(abs(x-expected) > 0.05 for x in intervals):
+                    failures.append("beat interval")
+            report[name] = dict(params=params, rate=RATE, block=BLOCK, seconds=SECONDS, failures=failures, **stats)
+            print(name, stats, failures, flush=True)
+    (BUILD / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
+    if any(r["failures"] for r in report.values()):
+        sys.exit("tracker checks failed; see build/tracker/summary.json")
+
+
+if __name__ == "__main__":
+    main()
