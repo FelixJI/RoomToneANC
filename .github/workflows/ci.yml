@@ -27,3 +27,5 @@ jobs:
         run: python3 .github/test_check_repository.py -v
       - name: 检查文档、记录表与公开文件边界
         run: python3 .github/check_repository.py
+      - name: 验证合成信号的锁频、拒识和撤出
+        run: python3 tests/tracker/run.py
