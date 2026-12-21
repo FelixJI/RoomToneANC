@@ -58,7 +58,10 @@ def evaluate_groups(rows, unit="linear"):
         key = result["key"]
         if not all(key) or any(row[field] is None for field in GROUP_KEY):
             raise ValueError("missing group key")
-        offset = float(row["相对横移_cm"])
+        try:
+            offset = float(row["相对横移_cm"])
+        except (TypeError, ValueError):
+            raise ValueError("invalid position") from None
         if not abs(offset) < float("inf") or offsets.setdefault(key[4], offset) != offset:
             raise ValueError("mixed position")
     seen = Counter(r["key"] for r in results)
@@ -90,7 +93,7 @@ def _position_entry(name, groups, role, target):
         if narrow and min(narrow) < TARGET_GROUP_DB - EPS:
             failures.append("V3单组<3dB")
         if wide and min(wide) < -NEIGHBOR_MAX_RISE_DB - EPS:
-            warnings.append("目标宽带增噪>3dB")
+            warnings.append("警告：目标宽带增噪>3dB，V3 仅评价窄带")
     elif valid and any(g["narrow_db"] < -NEIGHBOR_MAX_RISE_DB - EPS or g["wide_db"] < -NEIGHBOR_MAX_RISE_DB - EPS
                        for g in valid):
         failures.append("V4增噪>3dB")

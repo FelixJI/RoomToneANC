@@ -71,7 +71,9 @@ def parse_power(text, unit="linear"):
     if value.lower() in FLOOR_WORDS:
         return 0.0, True
     in_db = unit == "db" or value.lower().endswith("db")
-    number = float(value.lower().rstrip("db").strip()) if in_db else float(value)
+    if "_" in value:
+        raise ValueError("invalid power")
+    number = float(value.lower().removesuffix("db").strip())
     if not isfinite(number):
         return 0.0, True
     power = 10 ** (number / 10) if in_db else number
@@ -122,8 +124,11 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
     if unparsable:
         reasons.append("无法解析:" + ",".join(dict.fromkeys(unparsable)))
         return out
-    if not all(isfinite(x) for x in (pre_hz, post_hz, center_hz, seconds, *prominence)) or drops < 0:
+    if not all(isfinite(x) for x in (pre_hz, post_hz, center_hz, seconds, *prominence)):
         reasons.append("非有限值")
+        return out
+    if drops < 0:
+        reasons.append("掉块数为负")
         return out
     if str(row["增益固定"]).strip().lower() not in GAIN_FIXED:
         reasons.append("增益变化")
@@ -139,7 +144,7 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         reasons.append("频差>0.2Hz")
     for band, keys in BANDS.items():
         pre, on, post = (powers[key] for key in keys)
-        if pre > 0 and post > 0 and abs(db(pre, post)) > MAX_BASELINE_DIFF_DB + EPS:
+        if band == "narrow" and pre > 0 and post > 0 and abs(db(pre, post)) > MAX_BASELINE_DIFF_DB + EPS:
             reasons.append(f"{band}基线差>2dB")
         if pre <= 0 or post <= 0:
             reasons.append(f"{band}关窗零值或触底")

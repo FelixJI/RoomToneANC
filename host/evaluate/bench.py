@@ -104,12 +104,6 @@ def retest(record_in):
     """Verdict over a bench record's items and timeline. Refuses real-pass claims."""
     if record_in.get("mode") != SIMULATED:
         raise Refused("禁止生成实机通过记录: 缺少 SIMULATED 标识")
-    template = precheck(record_in["board"], record_in["issue"])
-    for section in ("items", "timeline"):
-        def fields(row):
-            return {k: v for k, v in row.items() if k not in ("real", "simulated")}
-        if [fields(i) for i in record_in.get(section, [])] != [fields(i) for i in template[section]]:
-            return "EVIDENCE_MISSING"
     statuses = [i.get("real") for i in record_in.get("items", [])]
     statuses += [r.get("real") for r in record_in.get("timeline", [])]
     if any(s in FORBIDDEN_STATUS for s in statuses):
@@ -118,6 +112,12 @@ def retest(record_in):
     statuses += [r.get("simulated") for r in record_in.get("timeline", [])]
     if "FAIL" in statuses:
         return "FAIL"
+    template = precheck(record_in["board"], record_in["issue"])
+    for section in ("items", "timeline"):
+        def fields(row):
+            return {k: v for k, v in row.items() if k not in ("real", "simulated")}
+        if [fields(i) for i in record_in.get(section, [])] != [fields(i) for i in template[section]]:
+            return "EVIDENCE_MISSING"
     if any(s != "SIMULATED_PASS" for s in statuses):
         return "EVIDENCE_MISSING"
     return "SIMULATED_PASS"

@@ -426,6 +426,17 @@ class CommandLine(unittest.TestCase):
         self.assertIn("待实测", result.stdout)
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "bench.json"
+            args = ("bench", "--board", "cardputer_adv", "--issue", "#30")
+            generated = cli(*args, "--json")
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            path.write_text(generated.stdout, encoding="utf-8")
+            checked = cli(*args, "--retest", str(path))
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["verdict"], "EVIDENCE_MISSING")
+            partial = json.loads(generated.stdout)["precheck"]
+            partial["items"][0]["real"] = "FAIL"
+            partial["timeline"].pop()
+            self.assertEqual(bench.retest(partial), "FAIL")
             path.write_text(json.dumps(bench.precheck("cardputer_adv", "#30"), ensure_ascii=False), encoding="utf-8")
             retest = cli("bench", "--board", "cardputer_adv", "--issue", "#30", "--retest", str(path))
             self.assertEqual(retest.returncode, 0, retest.stderr)

@@ -150,6 +150,7 @@ def main(argv=None):
         if args.retest:
             data = json.loads(Path(args.retest).read_text(encoding="utf-8-sig"))
             assert_anonymous(data)
+            data = data.get("precheck", data)
             if data.get("board") != args.board or data.get("issue") != args.issue:
                 raise ValueError("mismatched bench")
             text = json.dumps(dict(mode=data.get("mode"), verdict=retest(data), retest_rule=precheck(args.board, args.issue)["retest_rule"]),
