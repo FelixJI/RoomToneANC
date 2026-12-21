@@ -1,0 +1,137 @@
+"""AC2: group isolation and V3/V4 summary over synthetic off-on-off records.
+
+Verdicts are simulated only: FAIL, EVIDENCE_MISSING or SIMULATED_PASS. They never
+close a real field goal. Invalid groups are retained in the report, never dropped.
+"""
+from collections import Counter
+
+from .attenuation import MissingField, attenuation, median
+
+CONFIG = ("板型", "固件提交", "校准代号", "音量档")
+POSITION = "测点"
+EVENT = "事件代号"
+GROUP_KEY = (*CONFIG, POSITION, EVENT, "组号")
+MIN_GROUPS = 3
+MIN_EVENTS = 2
+TARGET_MEDIAN_DB = 6.0
+TARGET_GROUP_DB = 3.0
+NEIGHBOR_MAX_RISE_DB = 3.0
+EPS = 1e-9
+SIMULATED = "SIMULATED"
+DEFAULT_TARGET = "P0"
+DEFAULT_NEIGHBORS = ("PL", "PR", "P1")
+
+
+class MixedConfiguration(Exception):
+    """Records from more than one board, firmware, calibration or volume were mixed.
+
+    The message carries the count and the differing column names only, never the values.
+    """
+
+    def __init__(self, configs):
+        self.count = len(configs)
+        self.columns = [name for index, name in enumerate(CONFIG)
+                        if len({c[index] for c in configs}) > 1]
+        super().__init__(f"拒绝混用: {self.count} 种配置, 差异列: {','.join(self.columns)}")
+
+
+def group_key(row):
+    for name in GROUP_KEY:
+        if name not in row:
+            raise MissingField(name)
+    return tuple(str(row[name]).strip() for name in GROUP_KEY)
+
+
+def check_single_configuration(rows):
+    configs = {group_key(r)[:len(CONFIG)] for r in rows}
+    if len(configs) > 1:
+        raise MixedConfiguration(configs)
+    return next(iter(configs)) if configs else None
+
+
+def evaluate_groups(rows, unit="linear"):
+    """Return one result per input row, in order, with invalid rows retained."""
+    check_single_configuration(rows)
+    results = [dict(key=group_key(r), **attenuation(r, unit)) for r in rows]
+    offsets = {}
+    for row, result in zip(rows, results):
+        key = result["key"]
+        if not all(key) or any(row[field] is None for field in GROUP_KEY):
+            raise ValueError("missing group key")
+        try:
+            offset = float(row["相对横移_cm"])
+        except (TypeError, ValueError):
+            raise ValueError("invalid position") from None
+        if not abs(offset) < float("inf") or offsets.setdefault(key[4], offset) != offset:
+            raise ValueError("mixed position")
+    seen = Counter(r["key"] for r in results)
+    for result in results:
+        if seen[result["key"]] > 1:
+            result["reasons"].append("重复组")
+            result["valid"] = False
+    return results
+
+
+def _worst(valid):
+    return min(valid, key=lambda g: min(g["narrow_db"], g["wide_db"]))["key"] if valid else None
+
+
+def _position_entry(name, groups, role, target):
+    valid = [g for g in groups if g["valid"]]
+    events = sorted({g["key"][5] for g in valid})
+    missing = []
+    if len(valid) < MIN_GROUPS:
+        missing.append(f"有效组不足{MIN_GROUPS}")
+    if name == target and len(events) < MIN_EVENTS:
+        missing.append(f"独立事件不足{MIN_EVENTS}")
+    narrow = [g["narrow_db"] for g in valid]
+    wide = [g["wide_db"] for g in valid]
+    failures, warnings = [], []
+    if name == target:
+        if narrow and median(narrow) < TARGET_MEDIAN_DB - EPS:
+            failures.append("V3中位数<6dB")
+        if narrow and min(narrow) < TARGET_GROUP_DB - EPS:
+            failures.append("V3单组<3dB")
+        if wide and min(wide) < -NEIGHBOR_MAX_RISE_DB - EPS:
+            warnings.append("警告：目标宽带增噪>3dB，V3 仅评价窄带")
+    elif valid and any(g["narrow_db"] < -NEIGHBOR_MAX_RISE_DB - EPS or g["wide_db"] < -NEIGHBOR_MAX_RISE_DB - EPS
+                       for g in valid):
+        failures.append("V4增噪>3dB")
+    entry = dict(
+        role=role,
+        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons")} for g in groups],
+        valid_groups=len(valid), events=events,
+        median_narrow_db=median(narrow), median_wide_db=median(wide),
+        worst_group=_worst(valid),
+        invalid_reasons=dict(Counter(r for g in groups if not g["valid"] for r in g["reasons"])),
+        missing_evidence=missing, failures=failures, warnings=warnings,
+    )
+    entry["verdict"] = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
+    return entry
+
+
+def _missing_position(name, role):
+    return dict(role=role, groups=[], valid_groups=0, events=[], median_narrow_db=None, median_wide_db=None,
+                worst_group=None, invalid_reasons={}, missing_evidence=["测点缺记录"], failures=[], warnings=[],
+                verdict="EVIDENCE_MISSING")
+
+
+def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="linear"):
+    """Summarize by position. Verdicts are simulated and never close a real goal."""
+    results = evaluate_groups(rows, unit)
+    positions = {}
+    for result in results:
+        positions.setdefault(result["key"][4], []).append(result)
+    report = dict(mode=SIMULATED, target=target, groups=results, positions={})
+    for name, groups in positions.items():
+        report["positions"][name] = _position_entry(name, groups, "target" if name == target else "neighbor", target)
+    for name in (target, *neighbors):
+        if name not in report["positions"]:
+            report["positions"][name] = _missing_position(name, "target" if name == target else "neighbor")
+    scored = [(name, e) for name, e in report["positions"].items() if e["valid_groups"]]
+    report["worst_position"] = min(
+        scored, key=lambda item: min(min(g["narrow_db"], g["wide_db"]) for g in item[1]["groups"] if g["valid"]))[0] if scored else None
+    verdicts = [p["verdict"] for p in report["positions"].values()]
+    report["verdict"] = ("FAIL" if "FAIL" in verdicts else
+                         "EVIDENCE_MISSING" if "EVIDENCE_MISSING" in verdicts else "SIMULATED_PASS")
+    return report

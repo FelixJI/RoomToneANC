@@ -1,0 +1,180 @@
+"""Command line: python3 -m host.evaluate recompute records.csv | bench --board B --issue N
+
+Output goes to stdout, or with --output to a new file created exclusively inside the
+system temporary directory. Existing files, docs/ and measurements.csv are never written.
+Exit codes: 0 computed (verdict is printed, simulated only); 1 rejected input (missing,
+duplicate, unknown or sensitive column, ragged row, mixed configuration, unparsable record,
+real-pass claim, non-anonymous field); 2 usage error or refused output path.
+Rejections never echo cell values, configuration values or file system paths.
+"""
+import argparse
+import csv
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
+from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record, retest
+from .groups import MixedConfiguration, summarize
+
+
+def load_rows(source):
+    """Read CSV text from a path or stdin and validate the header before any DictReader."""
+    if source == "-":
+        text = sys.stdin.read()
+    else:
+        text = Path(source).read_text(encoding="utf-8-sig")
+    lines = text.splitlines()
+    if not lines:
+        raise InvalidHeader(["空输入"])
+    names = next(csv.reader([lines[0]]))
+    problems = header_problems(names)
+    if problems:
+        raise InvalidHeader(problems)
+    rows = []
+    number = 1
+    for values in csv.reader(lines[1:]):
+        number += 1
+        if not any(value.strip() for value in values):
+            continue
+        if len(values) != len(names):
+            raise InvalidHeader([f"列数不符:第{number}行"])
+        rows.append(dict(zip(names, values)))
+    return rows
+
+
+def refuse_output(path):
+    resolved = Path(path).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if temp not in resolved.parents:
+        return "仅允许系统临时目录"
+    if resolved.name == "measurements.csv" or "docs" in resolved.parts:
+        return "正式测量表或 docs/ 不写入"
+    if resolved.exists():
+        return "不覆盖已有文件"
+    return None
+
+
+def render(report):
+    lines = [f"mode: {report['mode']}  目标: {report['target']}  结论: {report['verdict']}  最差点: {report['worst_position']}"]
+    for result in report["groups"]:
+        key = result["key"]
+        parts = []
+        for band in ("narrow", "wide"):
+            value = result[band + "_db"]
+            parts.append(band + "=" + ("None" if value is None else format(value, "+.2f")))
+        state = "有效" if result["valid"] else "无效"
+        lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
+                     + (f"  原因: {'; '.join(result['reasons'])}" if result["reasons"] else ""))
+    for name, entry in report["positions"].items():
+        lines.append(f"{name} [{entry['role']}] 有效组 {entry['valid_groups']} 事件 {entry['events']} "
+                     f"中位 窄带 {entry['median_narrow_db']} 宽带 {entry['median_wide_db']} "
+                     f"最差组 {entry['worst_group']} 结论 {entry['verdict']}")
+        if entry["invalid_reasons"]:
+            lines.append(f"  无效原因: {entry['invalid_reasons']}")
+        if entry["missing_evidence"]:
+            lines.append(f"  缺证据: {entry['missing_evidence']}")
+        for extra in entry["failures"] + entry["warnings"]:
+            lines.append(f"  {extra}")
+    lines.append("以上为合成数据的模拟结果，不代表实机或现场通过。")
+    return "\n".join(lines)
+
+
+def emit(args, text):
+    if not args.output:
+        print(text)
+        return 0
+    reason = refuse_output(args.output)
+    if reason:
+        print("拒绝写入: " + reason, file=sys.stderr)
+        return 2
+    try:
+        with open(args.output, "x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text + "\n")
+    except OSError:
+        print("拒绝写入: 无法新建文件", file=sys.stderr)
+        return 2
+    return 0
+
+
+def render_bench(data, issue, board):
+    pre = data["precheck"]
+    lines = [f"mode: {pre['mode']}  Issue {issue}: {pre['purpose']}",
+             f"板型 {board}  固件 {pre['firmware']}",
+             "配置: " + ", ".join(f"{k}={v}" for k, v in pre["config"].items()),
+             "布局: " + ", ".join(f"{p['point']}({p['offset_cm'] if p['offset_cm'] is not None else '室内对照'}) {p['role']}"
+                                   for p in pre["layout"]),
+             "预检（实测列恒为 待实测）:"]
+    for item in pre["items"]:
+        lines.append(f"  {item['code']} {item['item']} | 模拟: {item['simulated']} | 实测: {item['real']} | 证据: {item['evidence']}")
+    lines.append("时间线（相对样本，16 kHz）:")
+    for row in pre["timeline"]:
+        lines.append(f"  {row['check']} {row['step']} @ {row['sample']} ({row['seconds']} s) | {row['expected']} | 模拟: {row['simulated']} | 实测: {row['real']}")
+    lines.append("缺项: " + "; ".join(pre["missing"]))
+    lines.append("重测判定: " + pre["retest_rule"])
+    lines.append("结论: " + pre["verdict"])
+    lines.append("合成记录样例 (" + data["record"]["source"] + "):")
+    lines.append(",".join(FIELDS))
+    for row in data["record"]["rows"]:
+        lines.append(",".join(str(row[name]) for name in FIELDS))
+    lines.append("以上为合成数据的模拟结果，不代表实机或现场通过。")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(prog="host.evaluate", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--json", action="store_true", help="输出 JSON")
+    parser.add_argument("--output", help="仅在系统临时目录排他新建文件；默认只输出到 stdout")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--output", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sub = parser.add_subparsers(dest="command", required=True)
+    cmd = sub.add_parser("recompute", parents=[common], help="按表头复算关-开-关功率并按 V3/V4 汇总")
+    cmd.add_argument("source", help="CSV 路径或 - (stdin)")
+    cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
+    cmd = sub.add_parser("bench", parents=[common], help="生成匿名台架预检与合成记录样例")
+    cmd.add_argument("--board", choices=sorted(BOARDS), required=True)
+    cmd.add_argument("--issue", choices=sorted(ISSUES), required=True)
+    cmd.add_argument("--retest", help="JSON 台架记录路径，给出重测判定")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "recompute":
+            report = summarize(load_rows(args.source), unit=args.unit)
+            text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
+            return emit(args, text)
+        if args.retest:
+            data = json.loads(Path(args.retest).read_text(encoding="utf-8-sig"))
+            assert_anonymous(data)
+            data = data.get("precheck", data)
+            if data.get("board") != args.board or data.get("issue") != args.issue:
+                raise ValueError("mismatched bench")
+            text = json.dumps(dict(mode=data.get("mode"), verdict=retest(data), retest_rule=precheck(args.board, args.issue)["retest_rule"]),
+                              ensure_ascii=False, indent=2)
+            return emit(args, text)
+        data = dict(precheck=precheck(args.board, args.issue), record=record(args.board, args.issue))
+        assert_anonymous(data)
+        data["precheck"]["verdict"] = retest(data["precheck"])
+        if args.json:
+            return emit(args, json.dumps(data, ensure_ascii=False, indent=2))
+        return emit(args, render_bench(data, args.issue, args.board))
+    except (InvalidHeader, MissingField, MixedConfiguration, Refused) as error:
+        print("拒绝: " + str(error), file=sys.stderr)
+        return 1
+    except ValueError:
+        print("拒绝: 记录无法解析、含禁止字段或声称实机通过", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, AttributeError):
+        print("拒绝: 记录结构不符", file=sys.stderr)
+        return 1
+    except OSError:
+        print("拒绝: 无法读取输入或新建输出", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
