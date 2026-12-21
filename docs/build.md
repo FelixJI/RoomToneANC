@@ -1,5 +1,7 @@
 # V7 双板构建与内部 RAM 预算
 
+v0.2 基线为下文双板内容。#24 的三形态选择、8 MiB 独立布局与 Launcher 交付见文末[增补](#24-增补三形态交付)，旧证据保留。
+
 在仓库根目录用 Linux、干净检出和已有的 ESP-IDF v5.4.3 镜像复现。源码取自 HEAD，未提交改动不会进入固件。
 
 ```sh
@@ -15,7 +17,7 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
     python3 /checks/test_build_matrix.py "$GITHUB_SHA"'
 ```
 
-[required](../.github/workflows/ci.yml) 在一个作业里串行执行两个目标。[构建脚本](../.github/build_matrix.py) 核对归档中的完整提交号，为每板单独解包、生成 sdkconfig 并链接。检查 esp32s3、关闭 PSRAM、板级默认配置、ADV 禁用控制台、本板独有入口及 [I²S 与 I²C 符号](audio.md)。容器内 dist 只允许存在以下两份应用镜像及 manifest.json。构建记录打印到日志，退出即丢弃临时目录，无上传或烧录。
+[required](../.github/workflows/ci.yml) 在一个作业里串行执行两个目标。[构建脚本](../.github/build_matrix.py) 核对归档中的完整提交号，为每板单独解包、生成 sdkconfig 并链接。检查 esp32s3、关闭 PSRAM、板级默认配置、ADV 禁用控制台、本板独有入口及 [I²S 与 I²C 符号](audio.md)。容器内 dist 只允许存在以下两份独立版应用镜像及 manifest.json（#24 后另加 Launcher 镜像，见增补）。构建记录打印到日志，退出即丢弃临时目录，无上传或烧录。
 
 | 板型 | 固件名 | 应用版本前缀 |
 |---|---|---|
@@ -42,6 +44,72 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
 
 ## 离线故障回归
 
+以下 12 项为 #14 原用例，required 保持只读挂载 `.github`，不得删减。
 针对诊断入口，分别从 ADV 链接映射移除 roomtone_summary，向 Atom 映射插入同名入口。两项检查都须拦截，恢复原映射后再验证预算。
 
 [测试脚本](../.github/test_build_matrix.py) 要求缺失或未知板型、注入 CMake 构建失败、缺文件、Atom 改名冒充 ADV、板型记录错配、镜像摘要损坏、同版本等长错配、旧提交和 Atom 栈预算超限 1 字节都返回非零并命中对应诊断。恢复后再检查完整清单和两板预算。任何反例误绿或恢复失败都会终止 required。主机测试、台架和现场证据各自独立。
+
+## #24 增补：三形态交付
+
+### 板型与形态选择
+
+`ROOMTONE_BOARD` 仍只接受 `cardputer_adv`、`atoms3r_v1b_a166`，缺省即拒绝。新增 `ROOMTONE_VARIANT=standalone`（缺省）或 `launcher`；launcher 仅允许 `cardputer_adv`，Atom + launcher、未知 variant 与未知组合均 `FATAL_ERROR`。三项目目录与 manifest 键如下，版本前缀后仍接 27 字符提交编码。Launcher 是独立链接的镜像，不链接独立版自刷入口，禁止把独立镜像改名交付。
+
+| 目录 / manifest 键 | 板型 | variant | 交付名 | 版本前缀 | 形态 |
+|---|---|---|---|---|---|
+| cardputer_adv | cardputer_adv | standalone | RoomToneANC-Cardputer-ADV.bin | adv- | USB 首装物料 + OTA 应用包 |
+| atoms3r_v1b_a166 | atoms3r_v1b_a166 | standalone | RoomToneANC-AtomS3R-A166.bin | a16- | USB 首装物料 + OTA 应用包 |
+| cardputer_adv_launcher | cardputer_adv | launcher | RoomToneANC-Cardputer-ADV-Launcher.bin | lnc- | 仅 Launcher 应用镜像 |
+
+### 三种交付形态
+
+- **USB 首装物料**（仅独立版）：bootloader、分区表、初始 otadata 和应用，位置取各 build 的 `flasher_args.json`。不交付 merged 镜像，不手工拼偏移。
+- **独立 OTA 应用包**：上表两份独立 .bin，经本机确认的局域网 OTA 写入备用槽，不能用作整机首装。
+- **Launcher 应用镜像**：仅 roomtone.bin 应用段，不含 bootloader、分区表、otadata、NVS 或其他应用数据，不假定固定偏移，由 Launcher 管理。
+
+### 8 MiB 独立布局
+
+两板独立版共用同一分区表：
+
+| 分区 | 偏移 | 长度 | 用途 |
+|---|---|---|---|
+| nvs | 0x9000 | 0x4000 | 配置保留区，OTA 不擦除 |
+| otadata | 0xd000 | 0x2000 | 双槽启动状态与回滚计数 |
+| phy_init | 0xf000 | 0x1000 | 射频校准 |
+| ota_0 | 0x10000 | 0x3f0000 | 应用槽 0 |
+| ota_1 | 0x400000 | 0x3f0000 | 应用槽 1 |
+
+bootloader 与分区表位置以 `flasher_args.json` 为准。应用槽末端 0x7f0000，8 MiB（0x800000）尾部留 64 KiB。[Cardputer ADV](https://docs.m5stack.com/en/core/Cardputer-Adv) 与 [AtomS3R](https://docs.m5stack.com/en/core/AtomS3R) 官方标称 8 MB，实物容量须在授权后台架用 esptool `flash_id` 核实，当前 UNVERIFIED。
+
+- 回滚开启：`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`。新固件首启处于待验证态，静音自检通过后显式标记有效；标记前复位或自检失败即回退原槽。首个应用写入空 otadata 时没有回退目标，须提示 USB 恢复。
+- 首装：USB 一次性写入全部物料，保留 NVS，禁止整片擦除。初始 otadata 为空，由引导器选择 ota_0。先备份并核对旧数据位置，不明则停止。
+- 旧布局迁移：OTA 前读取当前分区表，须与本表逐项一致（双槽偏移、长度、nvs 与 otadata）且项目名相同，否则拒绝更新并提示 USB 恢复。4 MiB 表、单 ota 表、Launcher 表或来源不明一律拒绝。
+
+### Launcher 约束
+
+[Launcher 3.1.0](https://github.com/bmorcelli/Launcher/releases/tag/3.1.0) 按[上游应用导入说明](https://github.com/bmorcelli/Launcher/wiki/Obtaining-binaries-to-launch)核对，设备 的可用槽、应用头格式和实际空间余量均为 **UNVERIFIED**。最小空间按应用长度向上取整到 64 KiB，实际安装前须另验槽位。清单记录取整前后长度，不改分区、不自刷。
+
+### 清单字段
+
+沿用 esptool `image_info --version 2` 的 `Validation hash` 作摘要，不增加摘要算法。每条记录核验：
+
+| 字段 | 来源 |
+|---|---|
+| 板型、variant、形态 | manifest 键、链接入口、默认配置与应用版本前缀 |
+| 源码 SHA | 归档 pax comment = 完整提交号 |
+| 工具链 | 编译器首行 + IDF v5.4.3 |
+| 镜像内身份 | image_info 的 Chip、Project name、App version |
+| 用途 | 独立版应用和 USB 物料引用，或 Launcher app-only。OTA 签名及激活由 #29 实现，当前产物不授予更新权限 |
+| 长度 | 字节数，Launcher 另记 64 KiB 取整值 |
+| 摘要 | Validation hash（valid） |
+| 最小空间 | 独立版为应用长度，另核对 0x3f0000 槽；Launcher 取整长度 |
+
+USB 物料逐项记录 `flasher_args.json` 内路径与偏移。原双板键 `cardputer_adv`、`atoms3r_v1b_a166` 字段不变，提供兼容视图；清单严格检查保留。
+
+### 三形态共同复核
+
+三项目均复核无 PSRAM、ADV 控制台关闭、内部 RAM、任务栈和 DMA 预算，方法同上。Launcher 链接映射不得出现 `esp_ota_begin`、`esp_ota_end`、`esp_ota_mark_app_valid_cancel_rollback`；独立版须含自刷入口（随 #29 接入）。
+
+### 新增离线故障
+
+除原 12 项外，还注入 Atom 配 Launcher、未知形态、漏 Launcher 产物、同板改名双向互换、超槽、错误布局和缺失引导文件，各项均须非零退出并命中诊断。恢复后全矩阵三镜像通过。主机未执行项与台架、现场证据分列。

@@ -19,7 +19,7 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/audio/test.cpp -o /tmp/audio-test
           /tmp/audio-test
-      - name: V7 双板隔离构建、内存预算和失败路径
+      - name: V7 / V16 双板三形态隔离构建、内存预算和失败路径
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware dsp

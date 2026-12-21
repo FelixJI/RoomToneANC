@@ -1,6 +1,7 @@
 """V7. Run in the offline IDF container with a git archive of firmware and dsp."""
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,8 +11,11 @@ import tarfile
 BOARDS = {
     "cardputer_adv": ("RoomToneANC-Cardputer-ADV.bin", "cardputer_adv_run_muted", "adv"),
     "atoms3r_v1b_a166": ("RoomToneANC-AtomS3R-A166.bin", "a166_run_muted", "a16"),
+    "cardputer_adv_launcher": ("RoomToneANC-Cardputer-ADV-Launcher.bin", "cardputer_adv_run_muted", "lnc"),
 }
 MIN_FREE = 128 * 1024
+SLOT = 0x3f0000
+LAUNCHER = "cardputer_adv_launcher"
 
 
 def require(ok, message):
@@ -25,7 +29,9 @@ def version(board, commit):
 
 
 def configure(commit, board):
-    subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={board}", "-D",
+    variant = ["-D", "ROOMTONE_VARIANT=launcher"] if board == LAUNCHER else []
+    hardware = board.removesuffix("_launcher")
+    subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={hardware}", *variant, "-D",
                     f"PROJECT_VER={version(board, commit)}", "build"],
                    cwd=Path(board, "firmware"), check=True)
 
@@ -66,6 +72,35 @@ def memory(board, firmware, config, link):
                 reserve=MIN_FREE, margin=free - MIN_FREE)
 
 
+def layout(board, build, config):
+    size = (build / "roomtone.bin").stat().st_size
+    require(config["ESPTOOLPY_FLASHSIZE"] == "8MB", "wrong flash size")
+    if board == LAUNCHER:
+        require(not config.get("BOOTLOADER_APP_ROLLBACK_ENABLE"), "unexpected rollback")
+        return dict(variant="launcher", purpose="app-only", launcher="3.1.0",
+                    minimum=(size + 65535) & ~65535, available="UNVERIFIED", margin="UNVERIFIED")
+    require(config["BOOTLOADER_APP_ROLLBACK_ENABLE"] and config["PARTITION_TABLE_CUSTOM"],
+            "missing rollback layout")
+    require(0 < size <= SLOT, "oversized application")
+    files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+             "0xd000": "ota_data_initial.bin", "0x10000": "roomtone.bin"}
+    args = json.loads((build / "flasher_args.json").read_text())
+    require(args["flash_files"] == files and args["flash_settings"]["flash_size"] == "8MB",
+            "wrong USB layout")
+    for offset, limit in zip(files, (0x8000, 0x1000, 0x2000, SLOT)):
+        path = build / files[offset]
+        require(path.is_file() and 0 < path.stat().st_size <= limit, "missing or invalid USB resource")
+    require((build / files["0xd000"]).read_bytes() == b"\xff" * 8192, "wrong initial otadata")
+    tool = Path(os.environ["IDF_PATH"], "components/partition_table/gen_esp32part.py")
+    table = subprocess.check_output([sys.executable, tool, build / files["0x8000"]], text=True)
+    rows = [row for row in table.splitlines() if row and not row.startswith("#")]
+    require(rows == ["nvs,data,nvs,0x9000,16K,", "otadata,data,ota,0xd000,8K,",
+                     "phy_init,data,phy,0xf000,4K,", "ota_0,app,ota_0,0x10000,4032K,",
+                     "ota_1,app,ota_1,0x400000,4032K,"], "wrong partition table")
+    return dict(variant="standalone", purpose="application, not USB bundle", usb=files,
+                minimum=size, available=SLOT, margin=SLOT-size, rollback=True)
+
+
 def describe(board, commit):
     name, entry, _ = BOARDS[board]
     firmware = Path(board, "firmware")
@@ -73,9 +108,12 @@ def describe(board, commit):
     project = json.loads((build / "project_description.json").read_text())
     config = json.loads((build / "config/sdkconfig.json").read_text())
     defaults = [firmware / "sdkconfig.defaults"]
-    if board == "cardputer_adv":
+    hardware = board.removesuffix("_launcher")
+    if hardware == "cardputer_adv":
         defaults.append(firmware / "board/cardputer_adv/sdkconfig.defaults")
         require(config["ESP_CONSOLE_NONE"], "ADV console enabled")
+    if board != LAUNCHER:
+        defaults.append(firmware / "standalone.defaults")
     require(project["config_defaults"].split(";") == [str(p.resolve()) for p in defaults],
             "wrong defaults")
     require(project["target"] == config["IDF_TARGET"] == "esp32s3" and
@@ -86,12 +124,15 @@ def describe(board, commit):
     link = (build / "roomtone.map").read_text()
     for symbol in ("roomtone_diagnostics", "roomtone_screen", "roomtone_summary"):
         linked = bool(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M))
-        require(linked == (board == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
+        require(linked == (hardware == "cardputer_adv"), f"wrong diagnostic entry: {symbol}")
+    if board == LAUNCHER:
+        require(not re.search(r"^ +0x[0-9a-f]+ +(esp_ota_(begin|write|end|set_boot_partition|mark_app_valid_cancel_rollback)|roomtone_update)$", link, re.M),
+                "Launcher must not self-update")
     for symbol in (entry, "roomtone_audio", "roomtone_protect", "roomtone_process",
                    "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
         require(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M), f"missing {symbol}")
     for other, (_, excluded, _) in BOARDS.items():
-        if other != board:
+        if excluded != entry:
             require(excluded not in link, f"unexpected {excluded}")
     image = build / "roomtone.bin"
     compiler = subprocess.check_output([project["c_compiler"], "--version"], text=True).splitlines()[0]
@@ -99,7 +140,8 @@ def describe(board, commit):
                 compiler=compiler, idf=project["git_revision"],
                 target=config["IDF_TARGET"], psram=False, console_none=config["ESP_CONSOLE_NONE"],
                 defaults=[str(p.relative_to(firmware)) for p in defaults],
-                memory=memory(board, firmware, config, link))
+                hardware=hardware, flash=8 * 1024 * 1024, layout=layout(board, build, config),
+                memory=memory(hardware, firmware, config, link))
 
 
 def check_image(board, commit, name):
@@ -109,7 +151,7 @@ def check_image(board, commit, name):
     for field in ("Chip ID: 9 (ESP32-S3)", "Project name: roomtone", "ESP-IDF: v5.4.3",
                   "App version: " + version(board, commit)):
         require(field in info.splitlines(), f"image mismatch: {field}")
-    match(r"^Validation hash: ([0-9a-f]{64}) \(valid\)$", info)
+    return match(r"^Validation hash: ([0-9a-f]{64}) \(valid\)$", info)
 
 
 def verify(commit):
@@ -120,8 +162,8 @@ def verify(commit):
     require(set(manifest) == set(BOARDS), "wrong board list")
     for board in BOARDS:
         record = describe(board, commit)
+        record["image_digest"] = check_image(board, commit, record["file"])
         require(record == manifest[board], f"{board}: wrong metadata")
-        check_image(board, commit, record["file"])
         # A previous build can carry the same version and size but a different
         # build timestamp. Bind the image to the exact output beside this map.
         require((dist / record["file"]).read_bytes() ==
@@ -143,6 +185,7 @@ def build(commit, archive):
             configure(commit, board)
             (dist / name).write_bytes(Path(board, "firmware/build/roomtone.bin").read_bytes())
             manifest[board] = describe(board, commit)
+            manifest[board]["image_digest"] = check_image(board, commit, name)
     (dist / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
 

@@ -5,6 +5,13 @@
 #endif
 
 #include "../runtime/runtime.h"
+#if ROOMTONE_LAUNCHER
+#if !ROOMTONE_cardputer_adv || CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "Launcher apps cannot manage standalone boot state"
+#endif
+#elif !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE || !CONFIG_PARTITION_TABLE_CUSTOM
+#error "Standalone requires dual-slot layout and rollback"
+#endif
 #if ROOMTONE_cardputer_adv
 #include "cardputer_adv/board.h"
 using Panel = ui::Adv;
