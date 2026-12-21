@@ -22,7 +22,7 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
 | cardputer_adv | RoomToneANC-Cardputer-ADV.bin | adv- |
 | atoms3r_v1b_a166 | RoomToneANC-AtomS3R-A166.bin | a16- |
 
-前缀后接完整 Git 提交号的 20 字节经 URL 安全 Base64 编码、去掉填充后的 27 个字符，合计 31 字节。用 esptool 的 image_info 核对最终文件内芯片、项目、版本及 ESP-IDF，并要求 IDF 自带镜像摘要有效。清单另记录编译器、配置、字节数和预算。
+前缀后接完整 Git 提交号的 20 字节经 URL 安全 Base64 编码、去掉填充后的 27 个字符，合计 31 字节。用 esptool 的 image_info 核对最终文件内芯片、项目、版本及 ESP-IDF，并要求 IDF 自带镜像摘要有效。逐字节对照本次链接映射所在目录的构建输出，防止混入同版本等长旧镜像。清单另记录编译器、配置、字节数和预算。
 
 ## 按板核算
 
@@ -40,4 +40,4 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
 
 ## 离线故障回归
 
-[测试脚本](../.github/test_build_matrix.py) 要求缺失或未知板型、注入 CMake 构建失败、缺文件、Atom 改名冒充 ADV、板型记录错配、镜像摘要损坏、旧提交和 Atom 栈预算超限 1 字节都返回非零并命中对应诊断。恢复后再检查完整清单和两板预算。任何反例误绿或恢复失败都会终止 required。主机测试、台架和现场证据各自独立。
+[测试脚本](../.github/test_build_matrix.py) 要求缺失或未知板型、注入 CMake 构建失败、缺文件、Atom 改名冒充 ADV、板型记录错配、镜像摘要损坏、同版本等长错配、旧提交和 Atom 栈预算超限 1 字节都返回非零并命中对应诊断。恢复后再检查完整清单和两板预算。任何反例误绿或恢复失败都会终止 required。主机测试、台架和现场证据各自独立。

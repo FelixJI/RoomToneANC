@@ -111,7 +111,10 @@ def verify(commit):
         record = describe(board, commit)
         require(record == manifest[board], f"{board}: wrong metadata")
         check_image(board, commit, record["file"])
-        require((dist / record["file"]).stat().st_size == record["size"], "wrong firmware size")
+        # A previous build can carry the same version and size but a different
+        # build timestamp. Bind the image to the exact output beside this map.
+        require((dist / record["file"]).read_bytes() ==
+                Path(board, "firmware/build/roomtone.bin").read_bytes(), "wrong build output")
         print(json.dumps(record, sort_keys=True), flush=True)
         require(record["memory"]["remaining"] >= MIN_FREE, f"{board}: internal RAM budget exceeded")
 

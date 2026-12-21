@@ -56,6 +56,12 @@ def main(commit):
     first.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     reject("bad digest", "Validation hash:", check)
     first.write_bytes(original)
+    # Keep the distributed image valid and its metadata intact. Simulate
+    # pairing it with a different, equal-length linker output.
+    linked = adv / "build/roomtone.bin"
+    linked.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    reject("same version, different build", "wrong build output", check)
+    linked.write_bytes(original)
     stale = ("0" if commit[0] != "0" else "1") + commit[1:]
     reject("old commit", "wrong project", [sys.executable, script, stale])
 
