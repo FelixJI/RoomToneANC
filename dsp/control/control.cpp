@@ -1,0 +1,112 @@
+#include "control.h"
+#include <algorithm>
+#include <cmath>
+
+namespace roomtone {
+namespace {
+constexpr double tau = 6.283185307179586;
+
+IQ bound(IQ z, double max_amp) {
+    const double a = std::abs(z);
+    return a > max_amp ? z * (max_amp / a) : z;
+}
+}
+
+void Projection::add(double x, IQ carrier) {
+    sum += x * std::conj(carrier);
+    image += std::conj(carrier * carrier);
+    ++count;
+}
+
+IQ Projection::value() const {
+    const double det = double(count) * count - std::norm(image);
+    if (det <= 1e-9) return {};
+    return 2.0 * (double(count) * sum - image * std::conj(sum)) / det;
+}
+
+Calibration identify(Context context, double hz, int delay_samples, double probe, IQ positive, IQ negative) {
+    return {context, hz, delay_samples, probe > 0 && probe <= Control::limit
+        ? (positive - negative) / (2 * probe) : IQ{}};
+}
+
+void Control::stop(const char* why) {
+    u = {};
+    active = false;
+    reason = why;
+}
+
+void Control::select(Context current) {
+    if (active && (selected.path_id != current.path_id ||
+                   selected.calibration_id != current.calibration_id)) stop("stale_model");
+    selected = current;
+}
+
+void Control::enable(Calibration model) {
+    if (active || reason || !lock.valid) return;
+    if (!selected.path_id || !selected.calibration_id ||
+        selected.path_id != model.context.path_id ||
+        selected.calibration_id != model.context.calibration_id) {
+        stop("stale_model");
+        return;
+    }
+    if (model.hz != lock.hz || model.delay_samples < 0 || model.delay_samples > max_delay ||
+        !std::isfinite(std::abs(model.h)) || std::abs(model.h) < 0.2 || std::abs(model.h) > 4) {
+        stop("invalid_path");
+        return;
+    }
+    path = model;
+    active = true;
+}
+
+bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
+    static_assert(block == std::tuple_size<Tracker::Block>::value);
+    if (reason) return false;
+    if (first != next) {
+        stop("gap");
+        return true;
+    }
+    next += block;
+    history[head] = u;
+    Tracker::Block reconstructed{};
+    for (int i = 0; i < block; ++i) {
+        const double x = mic[i];
+        if (!std::isfinite(x) || std::abs(x) >= 1) {
+            stop(std::isfinite(x) ? "clipping" : "nonfinite");
+            return true;
+        }
+        double source = x;
+        if (active) {
+            // H includes the carrier rotation. Delay only the applied envelope.
+            const int back = (path.delay_samples + block - 1 - i) / block;
+            const IQ applied = history[(head + capacity - back) % capacity];
+            const IQ carrier = std::polar(1.0, tau * path.hz * double(first + i) / Tracker::rate);
+            source -= std::real(path.h * applied * carrier);
+            error_window.add(x, carrier);
+            source_window.add(source, carrier);
+        }
+        reconstructed[i] = static_cast<float>(source);
+    }
+    head = (head + 1) % capacity;
+    if (!tracker.push(first, reconstructed, lock)) return false;
+    if (!active) return true;
+
+    e = error_window.value();
+    d = source_window.value();
+    error_window = source_window = {};
+    if (!lock.valid || std::abs(lock.hz - path.hz) > 0.05) {
+        stop("lost_lock");
+        return true;
+    }
+    if (!updates) reference = d;
+    loud = std::norm(e) > 1.995262315 * std::norm(reference) ? loud + 1 : 0;
+    if (loud >= 2) stop("amplification");
+    else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
+    else if (std::abs(d - reference) > 0.45 * std::abs(reference)) stop("mismatch");
+    else {
+        const IQ proposal = 0.999 * u - 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
+        const double ceiling = limit * (std::min(++updates, 20) / 20.0);
+        u += bound(bound(proposal, ceiling) - u, slew);
+    }
+    return true;
+}
+}  // namespace roomtone

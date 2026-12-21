@@ -10,6 +10,7 @@
 | [实施方案](docs/implementation.md) | 选型、接线、算法、保护和试验步骤 |
 | [测量记录表](docs/measurements.csv) | 按耳位和对照点填写每组关–开–关数据 |
 | [主机跟踪器](docs/tracker.md) | 生成合成信号，复核逐窗频率、拒识和失锁时序 |
+| [虚拟闭环](docs/control.md) | 复算次级通道辨识误差、配对衰减和失配退出时序 |
 | [GitHub Issues](https://github.com/FelixJI/RoomToneANC/issues) | AI Flow 目标、任务、前置依赖和执行状态 |
 | [协作规则](AGENTS.md) | 变更、验证、隐私与合并要求 |
 
