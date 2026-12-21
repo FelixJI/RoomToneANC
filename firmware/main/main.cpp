@@ -175,7 +175,7 @@ struct IdFPort {
         new (&guard) runtime::Guard<Panel>{};
         return ok;
     }
-    void revoke() { local::stop(); web::port.shutdown(); }
+    void revoke() { web::port.shutdown(); local::stop(); }
     void clear() {
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};

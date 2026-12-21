@@ -140,7 +140,7 @@ struct Exchange {
     }
 };
 
-constexpr Sample stale = 1280;  // 80 ms without a keyboard poll: input unknown
+constexpr Sample stale = Atom::max_gap;  // 40 ms without a physical poll: input unknown
 
 // Protection task only, one call per tick before the guard reads the panel.
 // Untrusted input reports panel_ok=false so the guard locks instead of
@@ -169,7 +169,8 @@ public:
         const bool live = now - seen_ <= stale;
         const bool fault = x_.fault.load(std::memory_order_acquire) || x_.keys.lost();
         const unsigned generation = x_.generation.load(std::memory_order_acquire);
-        if (fault || generation != generation_ || !live) {
+        const bool repaired = generation != generation_;
+        if (fault || repaired || !live) {
             dropping_ = true; trusted_ = false; releasing_ = 0;
         }
         generation_ = generation;
@@ -179,21 +180,20 @@ public:
             if (acked_ && acked_ == revision_) { shown_ = true; shown_at_ = acked_at_; }
             Keys::Event event;
             if (x_.keys.take_esc(event.stamp)) t.key = Keys::esc;
-            else if (live && !fault && dropping_) { dropping_ = false; releasing_ = 72; }
+            else if (live && !fault && dropping_) { dropping_ = false; releasing_ = 68; }
             if (!t.key) {
                 if (releasing_) {
-                    t.key = static_cast<std::uint8_t>(releasing_ - 4);  // release codes 68..1
-                    trusted_ = releasing_ == 5;
-                    releasing_ = trusted_ ? 0 : releasing_ - 1;
+                    t.key = static_cast<std::uint8_t>(releasing_--);  // release codes 68..1
+                    trusted_ = releasing_ == 0;
                     for (unsigned i = 0; i < Keys::size; ++i) if (!x_.keys.pop(event)) break;
                 } else if (x_.keys.pop(event) && !dropping_ && !before(event.stamp, x_.keys.mark()) &&
-                           !(event.raw == Keys::enter && shown_ && before(event.stamp, shown_at_))) {
+                           !(event.raw == Keys::enter && shown_ && !before(shown_at_, event.stamp))) {
                     t.key = event.raw;
                 }
             }
             t.panel_ok = trusted_ && live && !fault;
         } else {
-            if (live && !fault && dropping_ && t.high) dropping_ = false;  // a held button never confirms
+            if (live && !fault && !repaired && dropping_ && t.high) dropping_ = false;  // a held button never confirms
             t.panel_ok = live && !fault && !dropping_;
         }
         return t;

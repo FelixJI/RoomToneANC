@@ -182,14 +182,14 @@ int main() {
     assert(asig.panel_ok);
     ax.beat(false);
     poll(1280);
-    for (Sample n = 1408; n <= 2560; n += 128) { poll(n); assert(asig.panel_ok); }
-    poll(2688);
-    assert(!asig.panel_ok && ag.transition() == 2688 && ag.reason() == std::string("panel"));
+    for (Sample n = 1408; n <= 1920; n += 128) { poll(n); assert(asig.panel_ok); }
+    poll(2048);
+    assert(!asig.panel_ok && ag.transition() == 2048 && ag.reason() == std::string("panel"));
     ax.beat(false);  // polling resumes, level still frozen low
     poll(2816);
     assert(!asig.panel_ok);
     ax.beat(true);
     poll(2944);
     assert(asig.panel_ok && ag.mode() == Mode::Locked);
-    std::cout << "Atom held at boot and frozen low: Locked@2688, trusted again only after a high level\n";
+    std::cout << "Atom held at boot and frozen low: Locked@2048, trusted again only after a high level\n";
 }

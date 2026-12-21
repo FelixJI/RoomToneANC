@@ -41,8 +41,8 @@ public:
     static bool release(i2c_master_bus_handle_t handle) {
         if (!mutex_) return false;
         xSemaphoreTake(mutex_, portMAX_DELAY);
-        bool ok = true;
-        if (handle && handle == bus_ && --holders_ == 0) {
+        bool ok = handle && handle == bus_ && holders_;
+        if (ok && --holders_ == 0) {
             ok = i2c_del_master_bus(bus_) == ESP_OK;
             if (ok) bus_ = nullptr; else ++holders_;
         }

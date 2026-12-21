@@ -48,7 +48,9 @@ public:
         if (count > 10) return false;
         for (unsigned i = 0; i < count; ++i) {
             std::uint8_t event{};
-            if (!read(dev_, 0x04, &event, 1) || !event) return false;
+            if (!read(dev_, 0x04, &event, 1)) return false;
+            const unsigned code = event & 127;
+            if (!code || code > 68 || (code - 1) % 10 >= 8) return false;
             if (keys && !keys->push(event, stamp)) return false;
         }
         return read(dev_, 0x02, &status, 1) && !(status & 8) && write(dev_, 0x02, 1);

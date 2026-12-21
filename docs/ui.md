@@ -21,7 +21,7 @@
 ## 采集与接入
 
 - ADV 用 [M5Stack 官方扫描转换](https://github.com/m5stack/M5Cardputer/blob/3723771759bd9f329b12aa5a889cba6d36917683/src/utility/Keyboard/KeyboardReader/TCA8418.cpp) 和[键位表](https://github.com/m5stack/M5Cardputer/blob/3723771759bd9f329b12aa5a889cba6d36917683/src/utility/Keyboard/Keyboard.h)。GPIO11 中断提示，按序读 TCA8418 的 7×8 矩阵事件。最高位为按下，其余位为行号 × 10 + 列号 + 1。左上角反引号兼 Esc、数字 1 至 8、Enter 对应 1、5、11、15、21、25、31、35、41、67。逐字节调用 `Adv::key(now, mode, raw)`，保留释放事件。组合键取消选择，Esc 急停始终优先。
-- Atom 按[官方引脚表](https://docs.m5stack.com/en/core/AtomS3R)和 [V1B 原理图](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/680/Sch_M5_AtomS3R_V1B_v0.4.1.pdf)读取 GPIO41，低电平按下。每 10 ms 调用 `Atom::poll(now, mode, high)`，活动态首次低电平即可急停。确认后持续按住不重复触发，观察到一次高电平后再按就立即急停，无需等满释放消抖时间。普通操作先等待稳定释放 30 ms，按住至少 30 ms 且不足 800 ms 再稳定释放只切换选项。中途断开或轮询间隔超过 40 ms 取消待确认手势。
+- Atom 按[官方引脚表](https://docs.m5stack.com/en/core/AtomS3R)和 [V1B 原理图](https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/680/Sch_M5_AtomS3R_V1B_v0.4.1.pdf)读取 GPIO41，低电平按下。每 10 ms 采样，保护端每 8 ms 调用 `Atom::poll(now, mode, high)`，活动态首次低电平即可急停。确认后持续按住不重复触发，观察到一次高电平后再按就立即急停，无需等满释放消抖时间。普通操作先等待稳定释放 30 ms，按住至少 30 ms 且不足 800 ms 再稳定释放只切换选项。中途断开或轮询间隔超过 40 ms 取消待确认手势。
 - `now` 为单调 16 kHz 相对样本时钟，DMA 重启和静音时保持计时。每次输入使用实时模式，不能取屏幕缓存。返回的 `Event` 当次消费，`Stop` 直接交保护逻辑，同时记录 `sample`。不得通过菜单队列转发，或等待显示、串口、SD、音频分析。键盘失联、FIFO 溢出、超时或按键状态未知时由集成层触发保护，自检恢复前禁止授权。ADV 共用 I²C 的访问上限仍需台架实测。
 - 同一任务调用 `frame(now, status, out)`。返回 true 时可非阻塞地投递一份值拷贝给显示和串口，最短间隔 8000 样本，拥塞时丢弃旧帧。快照含状态、主频、突出度、置信度、相对电平、输出占比、掉帧、静态原因字符串和当前选项。显示任务调用 `ui::render(out, now)`（相隔满 1 秒为 Stale，丢弃且不回执） 生成模式、选择、原因、频率、突出度和置信度短文本。原因建议使用最多 16 字节的 ASCII 代码，串口可保留完整原因。熄屏返回空文本。显示端按 `lit` 开关屏幕，按序绘制完成后把 `revision` 回传给持有者调用 `displayed`，禁止串口代答或跨任务直接访问面板对象。慢任务不响应时，急停仍能返回，未展示的新选择无法确认。
 
@@ -47,4 +47,4 @@
 
 主机只测从原始事件或电平到保护请求。屏幕绘制、总线读写、实物按键和现场音频未测。末个非零样本与数字归零时限由 #6 验证，音箱尾音另做授权台架测量。
 
-[本机交换回放](../tests/ui/local.cpp)把真实 Guard、Worker、`Input`、`Screen` 串起来：开机不可信直到自检、按住开机被丢弃、FIFO 旧 Enter 不确认而新 Enter 进入校准、显示阻塞时 Esc 同样本锁止、无回执不确认、熄屏与唤屏、溢出、总线错误、轮询停摆各自锁止且复位必须重新自检，Atom 冻结低电平在 2688 样本处锁止。
+[本机交换回放](../tests/ui/local.cpp)把真实 Guard、Worker、`Input`、`Screen` 串起来：开机不可信直到自检、按住开机被丢弃、FIFO 旧 Enter 不确认而新 Enter 进入校准、显示阻塞时 Esc 同样本锁止、无回执不确认、熄屏与唤屏、溢出、总线错误、轮询停摆各自锁止且复位必须重新自检，Atom 冻结低电平在 2048 样本处锁止。

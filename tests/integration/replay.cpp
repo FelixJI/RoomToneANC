@@ -1,3 +1,5 @@
+#include "../../firmware/ui/local.h"
+#include "../../firmware/ui/font5x7.h"
 #include "../../firmware/runtime/runtime.h"
 #include "../../firmware/diagnostics/diagnostics.h"
 #include "../../host/plant/path.h"
@@ -52,6 +54,9 @@ constexpr const char* names[] = {"none", "stop", "overload", "nan", "gap", "bloc
 template<class Panel, class Hardware>
 struct Rig {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
+    ui::local::Exchange panel;
+    ui::local::Screen screen;
+    ui::local::Input keys{panel, !atom};
     Guard<Panel> guard;
     Guard<Panel, false> baseline;
     web::Port slow_client;
@@ -121,6 +126,23 @@ struct Rig {
         if (scenario == "reset" && at == event) late = prior;
         const auto* done = available && f != Fault::blocked ? &prior : nullptr;
         if (scenario == "reset" && at == 3350) done = &late;
+        // Warm up the scanner before the first trusted audio block. Cold
+        // startup without a successful scan is covered by tests/ui/local.cpp.
+        if (!at) {
+            panel.resync(1, true);
+            for (unsigned i = 0; i < 68; ++i) {
+                panel.beat(true);
+                keys.take(i * block, screen);
+            }
+        }
+        const auto stamp = ui::local::Stamp((at + 68) * 8000u);
+        panel.beat(signals.high);
+        if (signals.key) require(panel.keys.push(signals.key, stamp), "key overflow");
+        const auto sample = keys.take((at + 68) * block, screen);
+        signals.key = sample.key;
+        signals.high = sample.high;
+        signals.displayed = sample.displayed;
+        signals.panel_ok = signals.panel_ok && sample.panel_ok;
         Dispatch plain{};
         baseline.tick(at * block, signals, done, plain);
         slow_client.enabled = true; // report slot is never drained
@@ -131,7 +153,21 @@ struct Rig {
                 baseline.calibrated() == guard.calibrated() && plain.ticket.session == out.ticket.session &&
                 plain.ticket.enable == out.ticket.enable && plain.draw == out.draw && plain.output == out.output &&
                 baseline.snapshot().grants == guard.snapshot().grants, "summary affected protection");
-        signals.displayed = out.draw ? out.frame.revision : 0;
+        if (out.draw) {
+            screen.offer(out.frame);
+            keys.offered(out.frame.revision);
+            ui::Frame frame{};
+            require(screen.take(frame), "missing panel frame");
+            const auto text = ui::render(frame);
+            unsigned ink = 0;
+            const auto painted = ui::raster(text.lines, atom ? 128 : 240, atom ? 128 : 135,
+                [&](unsigned, const auto* row, unsigned width) {
+                    for (unsigned x = 0; x < width; ++x) ink += row[x] != 0;
+                    return true;
+                });
+            require(painted && bool(ink) == frame.lit, "incomplete simulated draw");
+            if (frame.lit) screen.displayed(frame.revision, stamp + 1);
+        }
         available = false;
         if (guard.mode() == Mode::Calibrating) ++probe_blocks;
         if (at >= calibration + probes && at < verified)

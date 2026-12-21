@@ -53,14 +53,19 @@ inline void keys_loop(void*) {
     bool ok = driver.start() && driver.self_test();
     if (ok) exchange.resync(stamp(), driver.level());
     else exchange.fail();
+    // The FIFO has no per-key clock. A key can be as old as the previous
+    // empty poll. Never label a pending Enter with a post-draw timestamp.
+    auto previous = stamp();
     while (running && ok) {
         vTaskDelay(pdMS_TO_TICKS(10));
-        if (!driver.drain(&exchange.keys, stamp()) || exchange.keys.lost()) {
+        const auto started = stamp();
+        if (!driver.drain(&exchange.keys, previous) || exchange.keys.lost()) {
             exchange.fail();
             ok = driver.self_test();
             if (ok) exchange.resync(stamp(), driver.level());
             continue;
         }
+        previous = started;
         exchange.beat(driver.level());
     }
     if (!ok) exchange.fail();
@@ -103,6 +108,12 @@ inline void publish(const runtime::Dispatch& out) {
 }
 
 inline bool start() {
+    // Re-entry occurs only after joining both tasks. Discard every old
+    // key, fault generation, frame and receipt before revision numbers repeat.
+    exchange.~Exchange();
+    new (&exchange) ui::local::Exchange{};
+    screen.~Screen();
+    new (&screen) ui::local::Screen{};
     input.~Input();
     new (&input) ui::local::Input(exchange, !Keys::button);
     keys_parked = display_parked = false;
