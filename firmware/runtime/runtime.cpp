@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include <algorithm>
 #include <new>
 
 namespace runtime {
@@ -56,9 +57,10 @@ Result Worker::process(const Ticket& t, const Input& in) {
             first_spread_ = spread;
             return out;
         }
-        const bool reversed = polarity[phase] > 0;
         auto measurement = roomtone::identify(context, t.hz, t.config.delay, level,
-            reversed ? response : first_response_, reversed ? first_response_ : response);
+                                              first_response_, response);
+        // Undo the probe rotation only on H. Background stays on the common clock.
+        measurement.h *= std::conj(polarity[phase - 1]);
         const auto background = (first_response_ + response) * 0.5;
         const double gain = std::abs(measurement.h);
         if (!(gain >= 0.2 && gain <= 4)) return fail("weak_path");
@@ -73,25 +75,43 @@ Result Worker::process(const Ticket& t, const Input& in) {
         }
         // A source step between pairs can leave both differential gains unchanged.
         const auto ratio = measurement.h / first_gain_;
+        background_tolerance_ = std::min(tolerance, 0.1 * std::norm(first_gain_ * level));
         if (std::abs(20 * std::log10(std::abs(ratio))) > 2 ||
             std::abs(std::arg(ratio)) > 0.3490658503988659 ||
-            std::norm(background - first_background_) > tolerance ||
-            std::norm(background - first_background_) > 0.1 * std::norm(first_gain_ * level))
+            std::norm(background - first_background_) > background_tolerance_)
             return fail("unstable_probe");
         measurement.h = (measurement.h + first_gain_) * 0.5;
         if (std::abs(measurement.h) < 0.2) return fail("weak_path");
-        model_ = measurement;
+        candidate_ = measurement;
+        second_background_ = background;
         control_.~Control();
         new (&control_) roomtone::Control{};
         origin_ = t.first + block * (1 + post_probe_silence);
         samples_ = 0;
         energy_ = baseline_ = 0;
-        out.calibrated = true;
         return out;
     }
 
+    if (t.first < origin_) {
+        if (t.mode != Mode::Listening || t.enable || t.applied != IQ{}) return fail("verify");
+        out.estimate.reason = "verify";
+        const auto remaining = (origin_ - t.first) / block;
+        if (remaining > post_probe_silence - settle) return out;
+        for (unsigned j = 0; j < block; ++j)
+            fit_.add(in.mic[j], carrier(t.hz, t.first + j));
+        if (remaining == 1) {
+            const auto quiet = fit_.value();
+            fit_ = {};
+            if (std::norm(quiet - first_background_) > background_tolerance_ ||
+                std::norm(quiet - second_background_) > background_tolerance_)
+                return fail("background");
+            model_ = candidate_;
+            out.calibrated = true;
+            out.estimate.reason = "relock";
+        }
+        return out;
+    }
     out.calibrated = model_.hz > 0;
-    if (t.first < origin_) return out;
     if (t.enable) {
         control_.select(context);
         control_.enable(model_, true);

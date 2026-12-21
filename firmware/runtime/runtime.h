@@ -10,10 +10,11 @@ using ui::Sample;
 using roomtone::IQ;
 constexpr unsigned block = 128, settle = 13, phase_blocks = 55, probes = phase_blocks * 4;
 static_assert(phase_blocks > settle && (phase_blocks - settle) % 2 == 0);
-constexpr double polarity[] = {1, -1, -1, 1};
+constexpr IQ polarity[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 // Reserve at least 200 ms of the V5 deadline for stale lock information.
 static_assert(probes * block <= 2 * audio::rate - audio::rate / 5);
 constexpr unsigned post_probe_silence = 69;
+static_assert(post_probe_silence > settle);
 constexpr double level = 0.04;
 enum class Board { Atom, Adv };
 
@@ -87,9 +88,9 @@ private:
     Sample session_{}, origin_{}, next_sequence_{};
     roomtone::Control control_;
     roomtone::Projection fit_;
-    IQ front_{}, first_response_{}, first_gain_{}, first_background_{};
-    double first_spread_{};
-    roomtone::Calibration model_{};
+    IQ front_{}, first_response_{}, first_gain_{}, first_background_{}, second_background_{};
+    double first_spread_{}, background_tolerance_{};
+    roomtone::Calibration candidate_{}, model_{};
     double energy_{}, baseline_{};
     unsigned samples_{}, loud_{};
 };
@@ -186,10 +187,7 @@ public:
             power_ = result->power;
             calibrated_ = result->calibrated;
             if (mode_ == Mode::Calibrating) {
-                if (probe_ == probes) {
-                    if (calibrated_) enter(Mode::Listening, now, "relock");
-                    else enter(Mode::Locked, now, "calibration");
-                }
+                if (probe_ == probes) enter(Mode::Listening, now, "verify");
             } else if (mode_ == Mode::Controlling) {
                 u = result->proposal;
                 if (!calibrated_ || !estimate_.valid || !(std::abs(u) <= roomtone::Control::limit + 1e-12))

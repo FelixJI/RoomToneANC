@@ -14,6 +14,7 @@
 namespace {
 using namespace runtime;
 constexpr unsigned calibration = 900, enable = 2150, event = 3000;
+constexpr unsigned verified = calibration + probes + post_probe_silence;
 constexpr unsigned duration = 30 * 60 * audio::rate / block;
 constexpr double tone = 100;
 unsigned at;
@@ -88,7 +89,7 @@ struct Rig {
             if (scenario != "unconfirmed") gesture(1900, enable, 15, true);
             if (scenario == "reset") gesture(3100, 3350, 21, false);
             if (scenario == "bad_probe" && (guard.mode() == Mode::Locked || at == 1401))
-                gesture(1160, 1400, 21, false);
+                gesture(1205, 1400, 21, false);
         }
         if (f == Fault::gain) ++signals.config.gain;
         if (f == Fault::path) ++signals.config.path;
@@ -112,6 +113,8 @@ struct Rig {
         signals.displayed = out.draw ? out.frame.revision : 0;
         available = false;
         if (guard.mode() == Mode::Calibrating) ++probe_blocks;
+        if (at >= calibration + probes && at < verified)
+            require(!guard.calibrated() && out.ticket.applied == IQ{}, "premature calibration");
         if (guard.mode() == Mode::Controlling) {
             ++active_blocks;
             require(guard.estimate().valid && guard.calibrated(), "unlocked");
@@ -185,7 +188,7 @@ struct Pair {
     double max_hz{}, max_output{};
     double frequency = tone, noise = 0.0002;
     double interferer{}, interference{};
-    unsigned withdraw{};
+    unsigned withdraw{}, silence_blocks = 250;
 
     void step(Fault f = Fault::none, bool authorize = true) {
         a.clock(f, authorize);
@@ -211,8 +214,8 @@ struct Pair {
             if (scenario == "self" && at >= event && at < event + 250) x = 0;
             if (interference && at >= calibration && at < calibration + probes)
                 x += interference * std::cos(simulation::tau * interferer * n / audio::rate);
-            if (withdraw && at >= withdraw && at < withdraw + 250) x = 0;
-            if (scenario == "no_lock" && at >= calibration + probes) x = 0;
+            if (withdraw && at >= withdraw && at < withdraw + silence_blocks) x = 0;
+            if (scenario == "no_lock" && at >= verified) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
             external[i] = static_cast<float>(x);
         }
@@ -222,7 +225,7 @@ struct Pair {
 };
 
 void contaminated_probes() {
-    // Include quarter-cycle advances per segment, which can imitate reversed pairs.
+    // Include quarter-cycle advances per segment.
     const double quarter = double(audio::rate) / (4 * phase_blocks * block);
     for (double offset : {1.1, -1.1, quarter, -quarter, 3 * quarter, -3 * quarter, 0.25, -0.25}) {
         scenario = "nearby_" + std::to_string(offset);
@@ -244,17 +247,21 @@ void contaminated_probes() {
 
 void rejected_probes() {
     for (bool disconnected : {true, false}) {
-        for (unsigned stop : {1010u, 955u, 1065u, 0u, calibration}) {
+        for (unsigned stop : {960u, 1010u, 955u, 1065u, 0u, calibration, calibration + probes}) {
             if (stop == calibration && !disconnected) continue;
+            if (stop == calibration + probes && disconnected) continue;
             scenario = "bad_probe";
             Pair p;
             if (disconnected) p.a.plant.transfer = p.b.plant.transfer = IQ{};
             p.withdraw = stop;
+            if (stop == 960) p.silence_blocks = 1076 - stop;
             p.noise = 0;
             const bool reboot = !disconnected && !stop;
             for (at = 0; at <= event; ++at) {
                 p.step(reboot && at == 1200 ? Fault::reboot : Fault::none);
                 if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "no probe");
+                if (at == verified && stop == calibration + probes)
+                    require(std::strcmp(p.a.guard.reason(), "background") == 0, "missed background step");
                 if (at == 1199) {
                     if (reboot) require(p.a.guard.calibrated(), "missing pre-reboot model");
                     else require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated(),
@@ -307,7 +314,7 @@ void frequency_cases() {
         p.noise = 0.12 * std::sqrt(0.6);
         p.random.seed(6203);
         for (at = 0; at <= event; ++at) {
-            if (at == calibration + probes && scenario == "offset") p.frequency += 0.06;
+            if (at == verified && scenario == "offset") p.frequency += 0.06;
             p.step();
             auto& g = p.a.guard;
             if (at == calibration) require(p.a.out.ticket.hz == 99.6, "calibration frequency");
