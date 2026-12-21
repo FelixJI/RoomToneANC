@@ -97,7 +97,7 @@ def layout(board, build, config):
     require(rows == ["nvs,data,nvs,0x9000,16K,", "otadata,data,ota,0xd000,8K,",
                      "phy_init,data,phy,0xf000,4K,", "ota_0,app,ota_0,0x10000,4032K,",
                      "ota_1,app,ota_1,0x400000,4032K,"], "wrong partition table")
-    return dict(variant="standalone", purpose="application, not USB bundle", usb=files,
+    return dict(variant="standalone", purpose="offline application only; USB installation and OTA prohibited pending #29", usb=files,
                 minimum=size, available=SLOT, margin=SLOT-size, rollback=True)
 
 
