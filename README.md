@@ -6,11 +6,13 @@
 
 | 从这里开始 | 用途 |
 | --- | --- |
-| [需求规格](docs/requirements.md) | 范围、用户操作、V1–V6 验收门槛 |
+| [需求规格](docs/requirements.md) | 范围、用户操作、V1–V10 验收门槛 |
 | [实施方案](docs/implementation.md) | 选型、接线、算法、保护和试验步骤 |
 | [测量记录表](docs/measurements.csv) | 按耳位和对照点填写每组关–开–关数据 |
 | [主机跟踪器](docs/tracker.md) | 生成合成信号，复核逐窗频率、拒识和失锁时序 |
 | [GitHub Issues](https://github.com/FelixJI/RoomToneANC/issues) | AI Flow 目标、任务、前置依赖和执行状态 |
 | [协作规则](AGENTS.md) | 变更、验证、隐私与合并要求 |
+
+v0.2 规划同时支持 Cardputer ADV 和 AtomS3R V1B + A166。两种固件共用降噪算法，各自校准和验收。上面的 Atom 接线是其中一条路径。
 
 首次现场验证须有人值守，从静音开始，保持可直接关闭音箱。原始录音、房间照片、住址和设备凭据请留在本地。
