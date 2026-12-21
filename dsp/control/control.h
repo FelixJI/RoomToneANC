@@ -42,7 +42,7 @@ public:
     IQ residual() const { return e; }
     IQ external() const { return d; }
     bool enabled() const { return active; }
-    void enable(Calibration model);
+    void enable(Calibration model, bool timed_ramp = false);
     bool ingest(std::uint64_t first, const Tracker::Block& mic);
 
 private:
@@ -56,6 +56,7 @@ private:
     IQ u{}, e{}, d{}, reference{};
     Projection error_window, source_window;
     std::uint64_t next = 0;
+    std::uint64_t ramp_end = 0;
     static constexpr int block = 128;
     static constexpr int capacity = (max_delay + block - 1) / block + 1;
     std::array<IQ, capacity> history{};

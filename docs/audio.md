@@ -11,8 +11,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/aud
 /tmp/audio-test
 docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5.4.3 bash -ec '
   for board in cardputer_adv atoms3r_v1b_a166; do
-    cp -r /src/firmware "/tmp/$board"
-    cd "/tmp/$board"
+    mkdir "/tmp/$board"
+    cp -r /src/firmware /src/dsp "/tmp/$board/"
+    cd "/tmp/$board/firmware"
     idf.py -D ROOMTONE_BOARD="$board" build
   done'
 ```

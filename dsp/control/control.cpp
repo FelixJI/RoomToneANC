@@ -41,7 +41,7 @@ void Control::select(Context current) {
     selected = current;
 }
 
-void Control::enable(Calibration model) {
+void Control::enable(Calibration model, bool timed_ramp) {
     if (active || reason || !lock.valid) return;
     if (!selected.path_id || !selected.calibration_id ||
         selected.path_id != model.context.path_id ||
@@ -55,6 +55,7 @@ void Control::enable(Calibration model) {
         return;
     }
     path = model;
+    if (timed_ramp) ramp_end = next + 2 * Tracker::rate;
     active = true;
 }
 
@@ -103,8 +104,9 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - reference) > 0.45 * std::abs(reference)) stop("mismatch");
     else {
-        const IQ proposal = 0.999 * u - 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
-        const double ceiling = limit * (std::min(++updates, 20) / 20.0);
+        const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
+        const IQ proposal = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
+        const double ceiling = limit * std::min(ramp, std::min(++updates, 20) / 20.0);
         u += bound(bound(proposal, ceiling) - u, slew);
     }
     return true;
