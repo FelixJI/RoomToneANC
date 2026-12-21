@@ -1,0 +1,140 @@
+"""V7. Run in the offline IDF container with a git archive of firmware and dsp."""
+import base64
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+BOARDS = {
+    "cardputer_adv": ("RoomToneANC-Cardputer-ADV.bin", "cardputer_adv_run_muted", "adv"),
+    "atoms3r_v1b_a166": ("RoomToneANC-AtomS3R-A166.bin", "a166_run_muted", "a16"),
+}
+MIN_FREE = 128 * 1024
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def version(board, commit):
+    # Lossless representation in the 31 usable bytes of esp_app_desc_t.version.
+    return BOARDS[board][2] + "-" + base64.urlsafe_b64encode(bytes.fromhex(commit)).decode().rstrip("=")
+
+
+def configure(commit, board):
+    subprocess.run(["idf.py", "-D", f"ROOMTONE_BOARD={board}", "-D",
+                    f"PROJECT_VER={version(board, commit)}", "build"],
+                   cwd=Path(board, "firmware"), check=True)
+
+
+def match(pattern, text):
+    values = re.findall(pattern, text, re.MULTILINE)
+    require(len(values) == 1, f"expected one match: {pattern}")
+    return values[0]
+
+
+def memory(firmware, config, link):
+    start, capacity = map(lambda s: int(s, 16), match(
+        r"^dram0_0_seg +(0x[0-9a-f]+) +(0x[0-9a-f]+) +rw *$", link))
+    heap = int(match(r"^ +(0x[0-9a-f]+) +_heap_low_start = ABSOLUTE \(\.\)$", link), 16)
+    static = heap - start
+    require(0 < static <= capacity, "invalid DRAM layout")
+    stacks = (config["ESP_MAIN_TASK_STACK_SIZE"] + config["ESP_TIMER_TASK_STACK_SIZE"]
+              + config["FREERTOS_TIMER_TASK_STACK_DEPTH"] + config["ESP_SYSTEM_EVENT_TASK_STACK_SIZE"]
+              + config["FREERTOS_NUMBER_OF_CORES"] *
+              (config["FREERTOS_IDLE_TASK_STACKSIZE"] + config["ESP_IPC_TASK_STACK_SIZE"]))
+    transport = (firmware / "main/transport.h").read_text()
+    frames = int(match(r"using Block = std::array<float, (\d+)>;", (firmware / "audio/duplex.h").read_text()))
+    count = int(match(r"constexpr unsigned descriptors = (\d+);", transport))
+    for setting in ("config.dma_desc_num = descriptors;", "config.dma_frame_num = input_.size();",
+                    "I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO"):
+        require(setting in transport, "review DMA geometry: " + setting)
+    dma = 2 * count * frames * 2 * 4
+    audio_stack = 8192
+    free = capacity - static - stacks - audio_stack - dma
+    return dict(dram=capacity, static=static, system_stacks=stacks, audio_stack=audio_stack,
+                dma=dma, remaining=free, reserve=MIN_FREE, margin=free - MIN_FREE)
+
+
+def describe(board, commit):
+    name, entry, _ = BOARDS[board]
+    firmware = Path(board, "firmware")
+    build = firmware / "build"
+    project = json.loads((build / "project_description.json").read_text())
+    config = json.loads((build / "config/sdkconfig.json").read_text())
+    defaults = [firmware / "sdkconfig.defaults"]
+    if board == "cardputer_adv":
+        defaults.append(firmware / "board/cardputer_adv/sdkconfig.defaults")
+        require(config["ESP_CONSOLE_NONE"], "ADV console enabled")
+    require(project["config_defaults"].split(";") == [str(p.resolve()) for p in defaults],
+            "wrong defaults")
+    require(project["target"] == config["IDF_TARGET"] == "esp32s3" and
+            project["git_revision"] == "v5.4.3" and project["app_bin"] == "roomtone.bin" and
+            project["project_version"] == version(board, commit), "wrong project")
+    require(not config.get("SPIRAM") and "CONFIG_SPIRAM=y" not in
+            (firmware / "sdkconfig").read_text().splitlines(), "PSRAM enabled")
+    link = (build / "roomtone.map").read_text()
+    for symbol in (entry, "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
+        require(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M), f"missing {symbol}")
+    for other, (_, excluded, _) in BOARDS.items():
+        if other != board:
+            require(excluded not in link, f"unexpected {excluded}")
+    image = build / "roomtone.bin"
+    compiler = subprocess.check_output([project["c_compiler"], "--version"], text=True).splitlines()[0]
+    return dict(board=board, commit=commit, file=name, size=image.stat().st_size,
+                compiler=compiler, idf=project["git_revision"],
+                target=config["IDF_TARGET"], psram=False, console_none=config["ESP_CONSOLE_NONE"],
+                defaults=[str(p.relative_to(firmware)) for p in defaults],
+                memory=memory(firmware, config, link))
+
+
+def check_image(board, commit, name):
+    image = Path("dist", name)
+    info = subprocess.check_output(["esptool.py", "--chip", "esp32s3", "image_info",
+                                    "--version", "2", image], text=True).replace("\0", "")
+    for field in ("Chip ID: 9 (ESP32-S3)", "Project name: roomtone", "ESP-IDF: v5.4.3",
+                  "App version: " + version(board, commit)):
+        require(field in info.splitlines(), f"image mismatch: {field}")
+    match(r"^Validation hash: ([0-9a-f]{64}) \(valid\)$", info)
+
+
+def verify(commit):
+    dist = Path("dist")
+    require({p.name for p in dist.iterdir()} == {"manifest.json", *[v[0] for v in BOARDS.values()]},
+            "wrong file list")
+    manifest = json.loads((dist / "manifest.json").read_text())
+    require(set(manifest) == set(BOARDS), "wrong board list")
+    for board in BOARDS:
+        record = describe(board, commit)
+        require(record == manifest[board], f"{board}: wrong metadata")
+        check_image(board, commit, record["file"])
+        require((dist / record["file"]).stat().st_size == record["size"], "wrong firmware size")
+        print(json.dumps(record, sort_keys=True), flush=True)
+        require(record["memory"]["remaining"] >= MIN_FREE, f"{board}: internal RAM budget exceeded")
+
+
+def build(commit, archive):
+    dist = Path("dist")
+    dist.mkdir()
+    manifest = {}
+    with tarfile.open(archive) as source:
+        require(source.pax_headers["comment"] == commit, "wrong source commit")
+        for board in BOARDS:
+            name = BOARDS[board][0]
+            Path(board).mkdir()
+            source.extractall(board, filter="data")
+            configure(commit, board)
+            (dist / name).write_bytes(Path(board, "firmware/build/roomtone.bin").read_bytes())
+            manifest[board] = describe(board, commit)
+    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    commit, *args = sys.argv[1:]
+    require(re.fullmatch("[0-9a-f]{40}", commit), "expected full commit")
+    if args:
+        build(commit, *args)
+    verify(commit)
