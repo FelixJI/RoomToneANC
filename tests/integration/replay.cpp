@@ -184,6 +184,7 @@ struct Pair {
     std::mt19937 random{6200};
     double max_hz{}, max_output{};
     double frequency = tone, noise = 0.0002;
+    double interferer{}, interference{};
     unsigned withdraw{};
 
     void step(Fault f = Fault::none, bool authorize = true) {
@@ -208,6 +209,8 @@ struct Pair {
             double x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7)
                        + (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "self" && at >= event && at < event + 250) x = 0;
+            if (interference && at >= calibration && at < calibration + probes)
+                x += interference * std::cos(simulation::tau * interferer * n / audio::rate);
             if (withdraw && at >= withdraw && at < withdraw + 250) x = 0;
             if (scenario == "no_lock" && at >= calibration + probes) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
@@ -217,6 +220,27 @@ struct Pair {
         b.sample(external, f);
     }
 };
+
+void contaminated_probes() {
+    // Include quarter-cycle advances per segment, which can imitate reversed pairs.
+    const double quarter = double(audio::rate) / (4 * phase_blocks * block);
+    for (double offset : {1.1, -1.1, quarter, -quarter, 3 * quarter, -3 * quarter, 0.25, -0.25}) {
+        scenario = "nearby_" + std::to_string(offset);
+        Pair p;
+        p.a.plant.transfer = p.b.plant.transfer = IQ{};
+        p.noise = 0;
+        p.interferer = tone + offset;
+        p.interference = std::abs(offset) == quarter ? 0.015 : 0.03;
+        for (at = 0; at <= enable; ++at) {
+            p.step();
+            if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "no probe");
+            if (at >= calibration + probes)
+                require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated(),
+                        "interference accepted as path");
+        }
+        require(!p.a.active_blocks && p.a.last < (calibration + probes) * block, "unexpected replay");
+    }
+}
 
 void rejected_probes() {
     for (bool disconnected : {true, false}) {
@@ -406,6 +430,7 @@ void stress() {
 
 int main() {
     try {
+        contaminated_probes();
         rejected_probes();
         probe_withdrawal();
         frequency_cases();

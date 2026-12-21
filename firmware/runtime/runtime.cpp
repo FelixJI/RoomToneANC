@@ -36,21 +36,36 @@ Result Worker::process(const Ticket& t, const Input& in) {
     const roomtone::Context context{t.config.path, t.config.revision};
     if (t.mode == Mode::Calibrating) {
         const unsigned i = t.probe_index;
+        if (i >= probes) return fail("probe_index");
+        const unsigned phase = i / phase_blocks;
         if (!i) model_ = {};
-        if (i % phase_blocks >= settle)
-            for (unsigned j = 0; j < block; ++j)
-                fit_.add(in.mic[j], carrier(t.hz, t.first + j));
+        if (i % phase_blocks < settle) return out;
+        for (unsigned j = 0; j < block; ++j)
+            fit_.add(in.mic[j], carrier(t.hz, t.first + j));
+        if (i % phase_blocks + 1 == settle + (phase_blocks - settle) / 2) {
+            front_ = fit_.value();
+            fit_ = {};
+        }
         if ((i + 1) % phase_blocks) return out;
-        const auto response = fit_.value();
+        const auto back = fit_.value();
         fit_ = {};
-        if ((i / phase_blocks) % 2 == 0) {
-            positive_ = response;
+        const auto response = (front_ + back) * 0.5;
+        const double spread = std::norm(front_ - back);
+        if (phase % 2 == 0) {
+            first_response_ = response;
+            first_spread_ = spread;
             return out;
         }
-        auto measurement = roomtone::identify(context, t.hz, t.config.delay, level, positive_, response);
-        const auto background = (positive_ + response) * 0.5;
+        const bool reversed = polarity[phase] > 0;
+        auto measurement = roomtone::identify(context, t.hz, t.config.delay, level,
+            reversed ? response : first_response_, reversed ? first_response_ : response);
+        const auto background = (first_response_ + response) * 0.5;
         const double gain = std::abs(measurement.h);
         if (!(gain >= 0.2 && gain <= 4)) return fail("weak_path");
+        // A nearby tone rotates within a segment even if its segment means
+        // mimic the probe. Require 10 dB separation relative to the response.
+        const double tolerance = 0.1 * std::norm(measurement.h * level);
+        if (spread > tolerance || first_spread_ > tolerance) return fail("unstable_probe");
         if (i + 1 < probes) {
             first_gain_ = measurement.h;
             first_background_ = background;
@@ -60,7 +75,8 @@ Result Worker::process(const Ticket& t, const Input& in) {
         const auto ratio = measurement.h / first_gain_;
         if (std::abs(20 * std::log10(std::abs(ratio))) > 2 ||
             std::abs(std::arg(ratio)) > 0.3490658503988659 ||
-            std::abs(background - first_background_) > level * 0.5)
+            std::norm(background - first_background_) > tolerance ||
+            std::norm(background - first_background_) > 0.1 * std::norm(first_gain_ * level))
             return fail("unstable_probe");
         measurement.h = (measurement.h + first_gain_) * 0.5;
         if (std::abs(measurement.h) < 0.2) return fail("weak_path");

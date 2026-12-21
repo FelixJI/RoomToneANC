@@ -9,6 +9,8 @@ using ui::Mode;
 using ui::Sample;
 using roomtone::IQ;
 constexpr unsigned block = 128, settle = 13, phase_blocks = 55, probes = phase_blocks * 4;
+static_assert(phase_blocks > settle && (phase_blocks - settle) % 2 == 0);
+constexpr double polarity[] = {1, -1, -1, 1};
 // Reserve at least 200 ms of the V5 deadline for stale lock information.
 static_assert(probes * block <= 2 * audio::rate - audio::rate / 5);
 constexpr unsigned post_probe_silence = 69;
@@ -85,7 +87,8 @@ private:
     Sample session_{}, origin_{}, next_sequence_{};
     roomtone::Control control_;
     roomtone::Projection fit_;
-    IQ positive_{}, first_gain_{}, first_background_{};
+    IQ front_{}, first_response_{}, first_gain_{}, first_background_{};
+    double first_spread_{};
     roomtone::Calibration model_{};
     double energy_{}, baseline_{};
     unsigned samples_{}, loud_{};
@@ -208,7 +211,7 @@ public:
         }
 
         pending_ = mode_ != Mode::Locked && mode_ != Mode::Muted;
-        if (mode_ == Mode::Calibrating) u = (probe_ / phase_blocks) % 2 ? -level : level;
+        if (mode_ == Mode::Calibrating) u = polarity[probe_ / phase_blocks] * level;
         if (!ui::active(mode_)) u = {};
         out.ticket = {session_, now, mode_, config_, probe_, start_control, hz_, u};
         if (mode_ == Mode::Calibrating) ++probe_;
