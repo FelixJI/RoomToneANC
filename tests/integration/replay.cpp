@@ -87,6 +87,8 @@ struct Rig {
             if (scenario != "uncalibrated") gesture(650, calibration, 11, false);
             if (scenario != "unconfirmed") gesture(1900, enable, 15, true);
             if (scenario == "reset") gesture(3100, 3350, 21, false);
+            if (scenario == "bad_probe" && (guard.mode() == Mode::Locked || at == 1401))
+                gesture(1160, 1400, 21, false);
         }
         if (f == Fault::gain) ++signals.config.gain;
         if (f == Fault::path) ++signals.config.path;
@@ -215,6 +217,37 @@ struct Pair {
         b.sample(external, f);
     }
 };
+
+void rejected_probes() {
+    for (bool disconnected : {true, false}) {
+        for (unsigned stop : {1010u, 955u, 1065u, 0u, calibration}) {
+            if (stop == calibration && !disconnected) continue;
+            scenario = "bad_probe";
+            Pair p;
+            if (disconnected) p.a.plant.transfer = p.b.plant.transfer = IQ{};
+            p.withdraw = stop;
+            p.noise = 0;
+            const bool reboot = !disconnected && !stop;
+            for (at = 0; at <= event; ++at) {
+                p.step(reboot && at == 1200 ? Fault::reboot : Fault::none);
+                if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "no probe");
+                if (at == 1199) {
+                    if (reboot) require(p.a.guard.calibrated(), "missing pre-reboot model");
+                    else require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated(),
+                                 "accepted invalid probe");
+                }
+                if (at == enable) {
+                    require(p.a.guard.estimate().valid, p.a.guard.reason());
+                    require(p.a.guard.mode() == Mode::Listening && !p.a.guard.calibrated(),
+                            "false calibration enabled");
+                    require(std::strcmp(p.a.guard.reason(), "uncalibrated") == 0, "no enable attempt");
+                }
+            }
+            require(!p.a.active_blocks && p.a.last < (calibration + probes) * block,
+                    "unsafe calibration recovery");
+        }
+    }
+}
 
 void probe_withdrawal() {
     scenario = "probe_withdrawal";
@@ -373,6 +406,7 @@ void stress() {
 
 int main() {
     try {
+        rejected_probes();
         probe_withdrawal();
         frequency_cases();
         faults();

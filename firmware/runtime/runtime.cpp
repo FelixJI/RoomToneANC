@@ -37,24 +37,40 @@ Result Worker::process(const Ticket& t, const Input& in) {
     if (t.mode == Mode::Calibrating) {
         const unsigned i = t.probe_index;
         if (!i) model_ = {};
-        if (i % half >= settle)
+        if (i % phase_blocks >= settle)
             for (unsigned j = 0; j < block; ++j)
                 fit_.add(in.mic[j], carrier(t.hz, t.first + j));
-        if (i + 1 == half) {
-            positive_ = fit_.value();
-            fit_ = {};
+        if ((i + 1) % phase_blocks) return out;
+        const auto response = fit_.value();
+        fit_ = {};
+        if ((i / phase_blocks) % 2 == 0) {
+            positive_ = response;
+            return out;
         }
-        if (i + 1 == probes) {
-            model_ = roomtone::identify(context, t.hz, t.config.delay, level, positive_, fit_.value());
-            fit_ = {};
-            if (!(std::abs(model_.h) >= 0.2 && std::abs(model_.h) <= 4)) return fail("weak_path");
-            control_.~Control();
-            new (&control_) roomtone::Control{};
-            origin_ = t.first + block * (1 + post_probe_silence);
-            samples_ = 0;
-            energy_ = baseline_ = 0;
-            out.calibrated = true;
+        auto measurement = roomtone::identify(context, t.hz, t.config.delay, level, positive_, response);
+        const auto background = (positive_ + response) * 0.5;
+        const double gain = std::abs(measurement.h);
+        if (!(gain >= 0.2 && gain <= 4)) return fail("weak_path");
+        if (i + 1 < probes) {
+            first_gain_ = measurement.h;
+            first_background_ = background;
+            return out;
         }
+        // A source step between pairs can leave both differential gains unchanged.
+        const auto ratio = measurement.h / first_gain_;
+        if (std::abs(20 * std::log10(std::abs(ratio))) > 2 ||
+            std::abs(std::arg(ratio)) > 0.3490658503988659 ||
+            std::abs(background - first_background_) > level * 0.5)
+            return fail("unstable_probe");
+        measurement.h = (measurement.h + first_gain_) * 0.5;
+        if (std::abs(measurement.h) < 0.2) return fail("weak_path");
+        model_ = measurement;
+        control_.~Control();
+        new (&control_) roomtone::Control{};
+        origin_ = t.first + block * (1 + post_probe_silence);
+        samples_ = 0;
+        energy_ = baseline_ = 0;
+        out.calibrated = true;
         return out;
     }
 
