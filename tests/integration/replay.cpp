@@ -1,0 +1,450 @@
+#include "../../firmware/runtime/runtime.h"
+#include "../../host/plant/path.h"
+#include "atoms3r.h"
+#include "cardputer_adv/board.h"
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace runtime;
+constexpr unsigned calibration = 900, enable = 2150, event = 3000;
+constexpr unsigned verified = calibration + probes + post_probe_silence;
+constexpr unsigned duration = 30 * 60 * audio::rate / block;
+constexpr double tone = 100;
+unsigned at;
+std::string scenario;
+
+void require(bool pass, const char* message) {
+    if (!pass) throw std::runtime_error(scenario + " block " + std::to_string(at) + ": " + message);
+}
+
+struct Bus {
+    audio::Block input{};
+    Sample generation{}, count{}, written{};
+    bool skip{};
+    bool open(Sample g) { generation = g; count = 0; return true; }
+    audio::Completion read() {
+        return {generation, count++ + unsigned(skip), &input, audio::Reason::none};
+    }
+    audio::Reason write(const audio::Block& tx) {
+        for (float value : tx) require(value == 0, "physical TX");
+        ++written;
+        return audio::Reason::none;
+    }
+    void release(const audio::Block*) {}
+    bool disable() { return true; }
+    bool clear() { input.fill(0); return true; }
+};
+
+enum class Fault { none, stop, overload, nan, gap, blocked, reboot, gain, path, board, panel, stale };
+constexpr const char* names[] = {"none", "stop", "overload", "nan", "gap", "blocked", "reboot",
+                                  "gain", "path", "board", "panel", "stale"};
+
+template<class Panel, class Hardware>
+struct Rig {
+    static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
+    Guard<Panel> guard;
+    Worker worker;
+    Bus bus;
+    audio::Duplex<Bus> duplex{bus};
+    simulation::Path plant{std::polar(0.8, simulation::tau / 8), 37};
+    Signals signals{{atom ? Board::Atom : Board::Adv, 1, audio::rate, 1, 1, 37}};
+    Result prior{};
+    Result late{};
+    Ticket deferred{};
+    Input captured{};
+    Dispatch out{};
+    Sample last{}, active_blocks{}, probe_blocks{};
+    bool available{};
+
+    // Two distinct physical gestures, completed on the same block.
+    void gesture(unsigned start, unsigned end, int key, bool twice) {
+        if constexpr (atom) {
+            if ((at >= start && at < start + 5) || (twice && at >= start + 25 && at < start + 30) ||
+                (at >= end - 100 && at <= end)) signals.high = false;
+        } else {
+            if (at == start) signals.key = std::uint8_t(128 + key);
+            if (at == start + 1) signals.key = std::uint8_t(key);
+            if (at == end) signals.key = 128 + 67;
+            if (at == end + 1) signals.key = 67;
+        }
+    }
+
+    void clock(Fault f, bool authorize) {
+        static_assert(Hardware::codec_address == 0x18);
+        signals.ready = at > 0;
+        signals.high = true;
+        signals.key = signals.key == 129 ? 1 : 0;
+        signals.reboot = f == Fault::reboot;
+        signals.stop = false;
+        signals.failure = audio::Reason::none;
+        if (authorize) {
+            if (scenario != "uncalibrated") gesture(650, calibration, 11, false);
+            if (scenario != "unconfirmed") gesture(1900, enable, 15, true);
+            if (scenario == "reset") gesture(3100, 3350, 21, false);
+            if (scenario == "bad_probe" && (guard.mode() == Mode::Locked || at == 1401))
+                gesture(1205, 1400, 21, false);
+        }
+        if (f == Fault::gain) ++signals.config.gain;
+        if (f == Fault::path) ++signals.config.path;
+        if (f == Fault::board) signals.config.board = atom ? Board::Adv : Board::Atom;
+        if (f == Fault::panel) signals.panel_ok = false;
+        if (f == Fault::stop) {
+            if (ui::active(guard.mode())) {
+                if constexpr (atom) signals.high = false;
+                else signals.key = 129;
+            } else signals.stop = true;
+        }
+        if (!available) {
+            if (f == Fault::gap || f == Fault::overload || f == Fault::nan || f == Fault::blocked)
+                signals.failure = f == Fault::blocked ? audio::Reason::timeout : audio::Reason::invalid;
+        }
+        if (f == Fault::stale) ++prior.session;
+        if (scenario == "reset" && at == event) late = prior;
+        const auto* done = available && f != Fault::blocked ? &prior : nullptr;
+        if (scenario == "reset" && at == 3350) done = &late;
+        guard.tick(at * block, signals, done, out);
+        signals.displayed = out.draw ? out.frame.revision : 0;
+        available = false;
+        if (guard.mode() == Mode::Calibrating) ++probe_blocks;
+        if (at >= calibration + probes && at < verified)
+            require(!guard.calibrated() && out.ticket.applied == IQ{}, "premature calibration");
+        if (guard.mode() == Mode::Controlling) {
+            ++active_blocks;
+            require(guard.estimate().valid && guard.calibrated(), "unlocked");
+            const double ramp = std::min(1.0, double(at - enable) * block / (2 * audio::rate));
+            require(std::abs(out.ticket.applied) <= ramp * 0.25 + 1e-10, "ramp");
+        }
+        for (unsigned i = 0; i < block; ++i) {
+            const float x = out.output[i];
+            require(std::isfinite(x) && std::abs(x) <= 0.25, "limit");
+            if (x != 0) {
+                require(ui::active(guard.mode()), "unarmed output");
+                last = at * block + i;
+            }
+        }
+    }
+
+    void sample(const audio::Block& external, Fault f) {
+        auto backend = [&](audio::Action action, audio::Snapshot& snapshot) {
+            return audio::run_muted(duplex, action, snapshot);
+        };
+        Input input;
+        if (guard.mode() == Mode::Locked || guard.mode() == Mode::Muted) {
+            if (scenario == "deferred" && at == event) {
+                prior = worker.process(deferred, captured);
+                require(!prior.fault && std::abs(prior.proposal) > 0.1, "not a live result");
+                available = true;
+            }
+            // A transport fault stops the port but retains its fault reason.
+            // Acknowledge that latch on manual reset even when already disabled.
+            const auto status = duplex.status();
+            if (status.running || (guard.mode() == Mode::Muted && status.reason != audio::Reason::reset))
+                require(capture(backend, audio::Action::reset, out.ticket, input), "cleanup");
+            require(duplex.status().digital_clear, "pending transport");
+            return;
+        }
+        if (!duplex.status().running) require(capture(backend, audio::Action::start, out.ticket, input), "start");
+        for (unsigned i = 0; i < block; ++i) {
+            const IQ analytic = out.ticket.applied * simulation::oscillator(out.ticket.hz, at * block + i);
+            require(std::abs(out.output[i] - analytic.real()) < 1e-7, "synthesis");
+            bus.input[i] = static_cast<float>(external[i] + plant.sample({out.output[i], analytic.imag()}));
+        }
+        if (f == Fault::overload) bus.input.back() = 1;
+        if (f == Fault::nan) bus.input.back() = std::numeric_limits<float>::quiet_NaN();
+        bus.skip = f == Fault::gap;
+        capture(backend, audio::Action::tick, out.ticket, input);
+        if (scenario == "reset" && at == 1) captured = input;
+        if (scenario == "reset" && at == 3351) {
+            require(!captured.sequence && !input.sequence && !captured.first && !input.first &&
+                    captured.session != input.session, "first-frame collision");
+            const auto stale = worker.process(out.ticket, captured);
+            require(stale.fault && std::strcmp(stale.fault, "stale") == 0, "accepted stale first frame");
+            // An old session must be rejected even with a matching block timestamp.
+            captured.requested_at = out.ticket.first;
+            const auto wrong_session = worker.process(out.ticket, captured);
+            require(wrong_session.fault && std::strcmp(wrong_session.fault, "stale") == 0, "wrong session");
+        }
+        if (scenario == "deferred" && at + 1 == event) {
+            deferred = out.ticket;
+            captured = input;
+            return;
+        }
+        prior = worker.process(out.ticket, input);
+        available = true;
+    }
+};
+
+struct Pair {
+    Rig<ui::Atom, atoms3r::Board> a;
+    Rig<ui::Adv, cardputer_adv::Board> b;
+    std::mt19937 random{6200};
+    double max_hz{}, max_output{};
+    double frequency = tone, noise = 0.0002;
+    double interferer{}, interference{};
+    unsigned withdraw{}, silence_blocks = 250;
+
+    void step(Fault f = Fault::none, bool authorize = true) {
+        a.clock(f, authorize);
+        b.clock(f, authorize);
+        require(a.guard.mode() == b.guard.mode() && a.guard.transition() == b.guard.transition() &&
+                a.guard.calibrated() == b.guard.calibrated() &&
+                a.out.ticket.enable == b.out.ticket.enable &&
+                a.guard.estimate().valid == b.guard.estimate().valid &&
+                std::strcmp(a.guard.reason(), b.guard.reason()) == 0, "board state");
+        if (a.guard.estimate().valid) {
+            const double diff = std::abs(a.guard.estimate().hz - b.guard.estimate().hz);
+            require(diff <= 0.001, "frequency");
+            max_hz = std::max(max_hz, diff);
+        }
+        audio::Block external;
+        for (unsigned i = 0; i < block; ++i) {
+            const double diff = std::abs(double(a.out.output[i]) - b.out.output[i]);
+            require(diff <= 0.00001, "output");
+            max_output = std::max(max_output, diff);
+            const auto n = at * block + i;
+            double x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7)
+                       + (double(random()) / 4294967296.0 - 0.5) * noise;
+            if (scenario == "self" && at >= event && at < event + 250) x = 0;
+            if (interference && at >= calibration && at < calibration + probes)
+                x += interference * std::cos(simulation::tau * interferer * n / audio::rate);
+            if (withdraw && at >= withdraw && at < withdraw + silence_blocks) x = 0;
+            if (scenario == "no_lock" && at >= verified) x = 0;
+            if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
+            external[i] = static_cast<float>(x);
+        }
+        a.sample(external, f);
+        b.sample(external, f);
+    }
+};
+
+void contaminated_probes() {
+    // Include quarter-cycle advances per segment.
+    const double quarter = double(audio::rate) / (4 * phase_blocks * block);
+    for (double offset : {1.1, -1.1, quarter, -quarter, 3 * quarter, -3 * quarter, 0.25, -0.25}) {
+        scenario = "nearby_" + std::to_string(offset);
+        Pair p;
+        p.a.plant.transfer = p.b.plant.transfer = IQ{};
+        p.noise = 0;
+        p.interferer = tone + offset;
+        p.interference = std::abs(offset) == quarter ? 0.015 : 0.03;
+        for (at = 0; at <= enable; ++at) {
+            p.step();
+            if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "no probe");
+            if (at >= calibration + probes)
+                require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated(),
+                        "interference accepted as path");
+        }
+        require(!p.a.active_blocks && p.a.last < (calibration + probes) * block, "unexpected replay");
+    }
+}
+
+void rejected_probes() {
+    for (bool disconnected : {true, false}) {
+        for (unsigned stop : {960u, 1010u, 955u, 1065u, 0u, calibration, calibration + probes}) {
+            if (stop == calibration && !disconnected) continue;
+            if (stop == calibration + probes && disconnected) continue;
+            scenario = "bad_probe";
+            Pair p;
+            if (disconnected) p.a.plant.transfer = p.b.plant.transfer = IQ{};
+            p.withdraw = stop;
+            if (stop == 960) p.silence_blocks = 1076 - stop;
+            p.noise = 0;
+            const bool reboot = !disconnected && !stop;
+            for (at = 0; at <= event; ++at) {
+                p.step(reboot && at == 1200 ? Fault::reboot : Fault::none);
+                if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "no probe");
+                if (at == verified && stop == calibration + probes)
+                    require(std::strcmp(p.a.guard.reason(), "background") == 0, "missed background step");
+                if (at == 1199) {
+                    if (reboot) require(p.a.guard.calibrated(), "missing pre-reboot model");
+                    else require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated(),
+                                 "accepted invalid probe");
+                }
+                if (at == enable) {
+                    require(p.a.guard.estimate().valid, p.a.guard.reason());
+                    require(p.a.guard.mode() == Mode::Listening && !p.a.guard.calibrated(),
+                            "false calibration enabled");
+                    require(std::strcmp(p.a.guard.reason(), "uncalibrated") == 0, "no enable attempt");
+                }
+            }
+            require(!p.a.active_blocks && p.a.last < (calibration + probes) * block,
+                    "unsafe calibration recovery");
+        }
+    }
+}
+
+void probe_withdrawal() {
+    scenario = "probe_withdrawal";
+    for (unsigned stop : {calibration, calibration - 1, calibration + 100}) {
+        Pair p;
+        p.withdraw = stop;
+        for (at = 0; at <= event; ++at) {
+            // Restore the source after 2 s, without a second authorization.
+            p.step(Fault::none, at <= calibration + 1);
+            if (at == calibration) require(p.a.guard.mode() == Mode::Calibrating, "probe did not start");
+            if (at >= stop + 250) {
+                require(p.a.last < stop * block + 2 * audio::rate &&
+                        p.b.last < stop * block + 2 * audio::rate, "V5 probe timeout or replay");
+                require(!ui::active(p.a.guard.mode()), "still active");
+            }
+        }
+        require(p.a.last >= stop * block && !p.a.active_blocks, "missing probe or unauthorized control");
+        std::cout << "probe withdrawal block=" << stop << " silent_after_samples="
+                  << p.a.last + 1 - stop * block << std::endl;
+    }
+}
+
+void frequency_cases() {
+    using roomtone::Control;
+    require(Control::matches(99.6, 99.65) && Control::matches(99.65, 99.6) &&
+            !Control::matches(99.6, 99.651) && !Control::matches(94.999, 95) &&
+            !Control::matches(105.001, 105) && !Control::matches(100, std::numeric_limits<double>::infinity()) &&
+            !Control::matches(std::numeric_limits<double>::quiet_NaN(), 100), "frequency limits");
+    for (const char* test : {"boundary", "offset"}) {
+        scenario = test;
+        Pair p;
+        p.frequency = 99.6005;
+        p.noise = 0.12 * std::sqrt(0.6);
+        p.random.seed(6203);
+        for (at = 0; at <= event; ++at) {
+            if (at == verified && scenario == "offset") p.frequency += 0.06;
+            p.step();
+            auto& g = p.a.guard;
+            if (at == calibration) require(p.a.out.ticket.hz == 99.6, "calibration frequency");
+            if (at < enable) continue;
+            if (scenario == "boundary") {
+                if (at == enable) require(g.estimate().hz == 99.601, "relock frequency");
+                require(g.mode() == Mode::Controlling, g.reason());
+                require(p.a.out.ticket.hz == 99.601, "carrier drift");
+            } else {
+                require(g.mode() == Mode::Listening && g.estimate().valid &&
+                        std::strcmp(g.reason(), "frequency") == 0 && p.a.last < enable * block, "offset");
+            }
+        }
+        if (scenario == "boundary") require(std::abs(p.a.out.ticket.applied) > 0.1, "no control");
+    }
+}
+
+void faults() {
+    std::ofstream log("faults.csv");
+    log.exceptions(std::ios::failbit | std::ios::badbit);
+    log << "mode,fault,trigger,last_nonzero,zero,reason\n";
+    for (unsigned injection : {0u, 500u, 1000u, event, 20u}) {
+        for (Fault f : {Fault::stop, Fault::overload, Fault::nan, Fault::gap, Fault::blocked,
+                        Fault::reboot, Fault::gain, Fault::path, Fault::board, Fault::panel, Fault::stale}) {
+            if (f > Fault::reboot && injection != event) continue;
+            scenario = names[int(f)];
+            Pair p;
+            for (at = 0; at < injection; ++at)
+                p.step(injection == 20 && at == 10 ? Fault::stop : Fault::none);
+            const auto mode = p.a.guard.mode();
+            const auto old = p.a.prior;
+            if (ui::active(mode)) require(p.a.last >= (at - 1) * block, "no pending signal");
+            p.step(f);
+            if (ui::active(p.a.guard.mode()) || p.a.guard.mode() == Mode::Listening) {
+                ++at;
+                p.step();
+            }
+            require(p.a.guard.mode() == (f == Fault::reboot ? Mode::Muted : Mode::Locked), "no trip");
+            require((at - injection) * block <= 1600 && p.a.last < at * block + unsigned(!at), "V5");
+            require(!p.a.guard.calibrated(), "stale calibration");
+            if (f == Fault::stop) require(std::strcmp(p.a.guard.reason(), "stop") == 0, "late stop");
+            log << int(mode) << ',' << scenario << ',' << injection * block << ',';
+            if (p.a.last) log << p.a.last;
+            log << ',' << at * block << ',' << p.a.guard.reason() << std::endl;
+            const auto last = p.a.last;
+            for (unsigned j = 0; j < 20; ++j) {
+                ++at;
+                if (j == 1) {
+                    p.a.prior = p.b.prior = old;
+                    p.a.available = p.b.available = true;
+                }
+                p.step(Fault::none, false);
+                require(p.a.last == last && !p.a.guard.calibrated(), "late replay");
+            }
+        }
+    }
+    scenario = "reset";
+    for (Fault f : {Fault::stop, Fault::gap, Fault::overload, Fault::nan}) {
+        Pair p;
+        for (at = 0; at < 4100; ++at) {
+            p.step(at == event ? f : Fault::none);
+            if (at > event && at < 3350) require(p.a.guard.mode() == Mode::Locked, "not latched");
+            if (at == 3350) require(p.a.guard.mode() == Mode::Muted, "reset");
+            if (at > 3350) require(p.a.guard.mode() == Mode::Listening && !p.a.guard.calibrated(),
+                                   "failed to resume uncalibrated listening");
+            if (at > event) require(p.a.last < (event + 1) * block, "replay");
+        }
+        require(p.a.guard.estimate().valid && p.a.duplex.status().running && p.b.duplex.status().running,
+                "did not reacquire");
+    }
+    for (const char* test : {"self", "loud", "deferred", "uncalibrated", "unconfirmed", "no_lock"}) {
+        scenario = test;
+        Pair p;
+        for (at = 0; at < 4100; ++at) {
+            p.step(scenario == "deferred" && at == event ? Fault::stop : Fault::none);
+        }
+        auto& g = p.a.guard;
+        if (scenario == "deferred") {
+            require(g.mode() == Mode::Locked && std::strcmp(g.reason(), "stop") == 0 &&
+                    p.a.last == event * block - 1, "deferred worker overrode stop");
+        } else if (scenario == "self" || scenario == "loud") {
+            const auto trigger = (scenario == "self" ? event : enable) * block;
+            require(g.mode() == Mode::Locked && g.transition() > trigger &&
+                    g.transition() <= trigger + 2 * audio::rate, "retreat");
+            if (scenario == "loud") require(std::strcmp(g.reason(), "amplification") == 0 &&
+                                          g.transition() == trigger + 3200, g.reason());
+            else require(p.a.last >= trigger, "no self sound");
+            log << "3," << scenario << ',' << trigger << ',' << p.a.last << ','
+                << g.transition() << ',' << g.reason() << std::endl;
+        } else {
+            require(g.mode() == Mode::Listening && g.estimate().valid == (scenario != "no_lock"), "listen");
+            require(g.calibrated() == (scenario == "unconfirmed" || scenario == "no_lock"), "unexpected model");
+            require(!p.a.active_blocks, "replay");
+        }
+    }
+}
+
+void stress() {
+    scenario = "stress";
+    Pair p;
+    std::ofstream log("timeline.csv");
+    log.exceptions(std::ios::failbit | std::ios::badbit);
+    log << "first,mode,calibrated,locked,transition,reason,hz,amplitude,max_hz_diff,max_sample_diff\n";
+    for (at = 0; at <= duration; ++at) {
+        p.step();
+        auto& g = p.a.guard;
+        if (at >= enable) require(g.mode() == Mode::Controlling, g.reason());
+        if (at > event) require(std::abs(p.a.out.ticket.applied) > 0.1, "empty replay");
+        log << at * block << ',' << int(g.mode()) << ',' << g.calibrated() << ',' << g.estimate().valid
+            << ',' << g.transition() << ',' << g.reason() << ',' << g.estimate().hz << ','
+            << std::abs(p.a.out.ticket.applied) << ',' << p.max_hz << ',' << p.max_output << '\n';
+    }
+    require(p.a.bus.written == duration && p.b.bus.written == duration, "drop");
+    require(p.a.probe_blocks == probes && p.a.active_blocks == duration - enable + 1, "duration");
+    require(!p.a.prior.fault && !p.b.prior.fault, "last result");
+    std::cout << "V8 blocks/board=" << duration << " samples=" << duration * block
+              << " max_hz_diff=" << p.max_hz << " max_sample_diff=" << p.max_output << std::endl;
+}
+} // namespace
+
+int main() {
+    try {
+        contaminated_probes();
+        rejected_probes();
+        probe_withdrawal();
+        frequency_cases();
+        faults();
+        stress();
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

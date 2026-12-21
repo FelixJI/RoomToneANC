@@ -53,10 +53,14 @@ def memory(firmware, config, link):
                     "I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO"):
         require(setting in transport, "review DMA geometry: " + setting)
     dma = 2 * count * frames * 2 * 4
-    audio_stack = 8192
-    free = capacity - static - stacks - audio_stack - dma
+    # The DSP worker includes Tracker::analyze's window and spectrum.
+    # Keep the independent protection stack available even if DSP stalls.
+    audio_stack = 24 * 1024
+    protection_stack = 8 * 1024
+    free = capacity - static - stacks - audio_stack - protection_stack - dma
     return dict(dram=capacity, static=static, system_stacks=stacks, audio_stack=audio_stack,
-                dma=dma, remaining=free, reserve=MIN_FREE, margin=free - MIN_FREE)
+                protection_stack=protection_stack, dma=dma, remaining=free,
+                reserve=MIN_FREE, margin=free - MIN_FREE)
 
 
 def describe(board, commit):
@@ -77,7 +81,8 @@ def describe(board, commit):
     require(not config.get("SPIRAM") and "CONFIG_SPIRAM=y" not in
             (firmware / "sdkconfig").read_text().splitlines(), "PSRAM enabled")
     link = (build / "roomtone.map").read_text()
-    for symbol in (entry, "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
+    for symbol in (entry, "roomtone_audio", "roomtone_protect", "roomtone_process",
+                   "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
         require(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M), f"missing {symbol}")
     for other, (_, excluded, _) in BOARDS.items():
         if other != board:
