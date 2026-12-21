@@ -7,6 +7,17 @@ namespace {
 constexpr double tau = 6.283185307179586;
 constexpr double center = 100;
 using Complex = std::complex<double>;
+
+// A real sinusoid contributes both frequency signs to each 10 ms sum.
+// Remove the predicted negative-frequency image before measuring amplitude.
+Complex image_ratio(double offset) {
+    Complex positive{}, negative{};
+    for (int i = 0; i < Tracker::rate / 100; ++i) {
+        positive += std::polar(1.0, tau * offset * i / Tracker::rate);
+        negative += std::polar(1.0, -tau * (2 * center + offset) * i / Tracker::rate);
+    }
+    return negative / std::conj(positive);
+}
 }
 
 void Tracker::clear() {
@@ -104,25 +115,52 @@ void Tracker::analyze(Estimate& out) {
         phase *= rotation;
     }
     const double offset = coarse + std::arg(right * std::conj(left)) * 2 * center / (tau * count);
-    out.hz = center + offset;
     Complex fitted{}, recent{};
+    Complex slope{};
     for (int i = 0; i < count; ++i) {
         const auto value = at(i) * std::polar(1.0, -tau * offset * i / center);
         fitted += value;
+        slope += value * (i - (count - 1) * 0.5);
         if (i >= count - 10) recent += value;
     }
     out.confidence = std::min(1.0, std::norm(fitted) / (power * count));
+    // Least-squares phase slope about the window midpoint. Near the
+    // fitted carrier, the imaginary residual is linear in frequency error.
+    const double variance = (count * count - 1) / 12.0;
+    const double correction = out.confidence >= 0.85
+        ? std::imag(slope / fitted) * center / (tau * variance) : 0;
+    out.raw_hz = center + offset + correction;
+    out.hz = std::round(out.raw_hz * 1000) / 1000;
+
+    // Unresolved tones can still fit one frequency near a beat maximum.
+    // Compare variation between half-second means with cycle-to-cycle noise.
+    bool beating = false;
+    if (count >= 500) {
+        const auto ratio = image_ratio(out.raw_hz - center);
+        std::array<double, 10> envelope{};
+        double last = 0, differences = 0, mean = 0;
+        for (int i = 0; i < 500; ++i) {
+            const auto z = at(count - 500 + i);
+            const double amplitude = std::abs(z - ratio * std::conj(z));
+            envelope[i / 50] += amplitude / 50;
+            mean += amplitude / 500;
+            if (i) differences += (amplitude - last) * (amplitude - last);
+            last = amplitude;
+        }
+        double spread = 0;
+        for (double a : envelope) spread += (a - mean) * (a - mean) / 10;
+        beating = spread > differences / (8 * 499) + 1e-8 * mean * mean;
+    }
 
     // Distinct local maxima plus a residual check for unresolved pairs.
     double second = 0;
     for (int j = 1; j < 160; ++j)
         if (j != k && spectrum[j] > spectrum[j-1] && spectrum[j] >= spectrum[j+1])
             second = std::max(second, spectrum[j]);
-    // Account for phase noise at inclusive band edges. Tighter at full length.
-    const double tolerance = 0.00125 * std::pow(double(capacity) / count, 1.5);
-    if (std::abs(offset) > 5 + tolerance) out.reason = "out_of_band";
+    // Require a full five seconds before assessing the inclusive band.
+    if (count >= 500 && (out.hz < 95 || out.hz > 105)) out.reason = "out_of_band";
     else if (out.prominence_db < 10) out.reason = "low_prominence";
-    else if (second > 0.25118864 * *peak || out.confidence < 0.85) out.reason = "ambiguous";
+    else if (beating || second > 0.25118864 * *peak || out.confidence < 0.85) out.reason = "ambiguous";
     else if ((stable && std::abs(previous - out.hz) > 0.1) ||
              std::abs(recent / 10.0 - fitted / double(count)) > 0.45 * std::abs(fitted) / count)
         out.reason = "unstable";

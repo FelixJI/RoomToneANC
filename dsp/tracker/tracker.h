@@ -7,6 +7,7 @@ namespace roomtone {
 struct Estimate {
     std::uint64_t end_sample;  // exclusive
     double hz = 0;
+    double raw_hz = 0;
     double prominence_db = 0;
     double confidence = 0;
     bool valid = false;
@@ -24,7 +25,7 @@ public:
 private:
     using Phasor = std::complex<double>;
     static constexpr int cycle = rate / 100;
-    static constexpr int capacity = 400;
+    static constexpr int capacity = 600;
     std::array<Phasor, capacity> history{};
     std::uint64_t next = 0;
     Phasor sum{};

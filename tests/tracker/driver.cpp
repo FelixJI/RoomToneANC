@@ -17,7 +17,8 @@ int main(int argc, char** argv) {
     const auto bytes = block.size() * sizeof(float);
     while (file.read(reinterpret_cast<char*>(block.data()), bytes)) {
         if (sample != skip && tracker.push(sample, block, result))
-            std::cout << result.end_sample << ',' << result.hz << ',' << result.prominence_db
+            std::cout << result.end_sample << ',' << result.hz << ',' << result.raw_hz
+                      << ',' << result.prominence_db
                       << ',' << result.confidence << ',' << result.valid << ',' << result.reason << '\n';
         sample += block.size();
     }

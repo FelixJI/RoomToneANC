@@ -14,7 +14,7 @@ from tones import BLOCK, RATE, SECONDS, generate
 
 BUILD = ROOT / "build" / "tracker"
 EXE = BUILD / ("driver.exe" if os.name == "nt" else "driver")
-FIELDS = ["end_sample", "hz", "prominence_db", "confidence", "valid", "reason"]
+FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason"]
 
 
 def compile_driver():
@@ -49,7 +49,14 @@ def cases():
 
 
 def seeded_cases():
-    return {name: dict(params, seed=4200+i) for i, (name, params) in enumerate(cases())}
+    result = {name: dict(params, seed=4200+i) for i, (name, params) in enumerate(cases())}
+    for hz in [94.999, 105.001]:
+        for snr in [10, 20]:
+            result[f"outside_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in [99.9, 99.95, 99.99, 99.995]:
+        result[f"pair_{hz}_100"] = dict(hz=hz, second=100, ratio=1, seed=1)
+    result["single_close"] = dict(hz=99.95, seed=1)
+    return result
 
 
 def beat_intervals(data):
@@ -75,6 +82,7 @@ def evaluate(name, params, lines, writer):
     rows = list(csv.DictReader(lines.splitlines(), fieldnames=FIELDS))
     failures = []
     errors = []
+    raw_errors = []
     valid_after = 0
     unlocked = []
     locks = []
@@ -91,7 +99,10 @@ def evaluate(name, params, lines, writer):
     for row in rows:
         t = int(row["end_sample"]) / RATE
         hz = float(row["hz"])
+        raw = float(row["raw_hz"])
         valid = row["valid"] == "1"
+        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 95 <= hz <= 105):
+            failures.append(f"frequency reporting or band at {t}")
         target = truth(name, params, t)
         error = abs(hz - target) if target is not None and valid else None
         if (valid != (row["reason"] == "ok") or not 0 <= float(row["confidence"]) <= 1
@@ -102,6 +113,7 @@ def evaluate(name, params, lines, writer):
             valid_after += valid
             if error is not None:
                 errors.append(error)
+                raw_errors.append(abs(raw - target))
         if valid:
             locks.append(t)
             if target is None or error > 0.05:
@@ -114,7 +126,8 @@ def evaluate(name, params, lines, writer):
 
     fraction = valid_after / evaluated if evaluated else 0
     p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
-    stats = dict(windows=len(rows), reasons=dict(Counter(r["reason"] for r in rows)),
+    raw_p95 = sorted(raw_errors)[math.ceil(0.95 * len(raw_errors))-1] if raw_errors else None
+    stats = dict(windows=len(rows), raw_p95_hz=raw_p95, reasons=dict(Counter(r["reason"] for r in rows)),
                  valid=len(locks), false_locks=false_locks, post_warmup_windows=evaluated,
                  post_warmup_valid=valid_after, valid_fraction=fraction, p95_hz=p95)
     if any(t < 5 for t in locks):
@@ -160,12 +173,13 @@ def main():
                          same_input=data.tobytes() == again.tobytes(), same_results=outputs[0] == outputs[1])
             if not (stats["same_seed"] and stats["same_input"] and stats["same_results"]):
                 failures.append("non-repeatable input or output")
-            if name.startswith("pair"):
+            if name.startswith("pair") and abs(params["hz"] - params["second"]) >= 0.09:
                 intervals = beat_intervals(data)
                 stats["beat_intervals_s"] = intervals
                 expected = 1 / abs(params["hz"] - params["second"])
                 stats["theory_s"] = expected
-                if not math.isclose(expected, 2.5) or len(intervals) < 9 or any(abs(x-expected) > 0.05 for x in intervals):
+                minimum = math.floor(SECONDS / expected + 1e-9) - 2
+                if len(intervals) < minimum or any(abs(x-expected) > 0.05 for x in intervals):
                     failures.append("beat interval")
             report[name] = dict(params=params, rate=RATE, block=BLOCK, seconds=SECONDS, failures=failures, **stats)
             print(name, stats, failures, flush=True)
