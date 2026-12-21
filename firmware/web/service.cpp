@@ -118,8 +118,13 @@ void Service::handle(const Request& r, Clock now, Response& out) {
     if (!post || r.path != "/command") return;
     char next[12];
     std::snprintf(next, sizeof next, "%u", seq_+1);
-    if (r.sequence != next || seq_ >= 10000) { out.code = 409; return; }
-    ++seq_;
+    // At most one ordinary command may be in flight. An authenticated
+    // stop fences it out even if a second TLS socket wins the race.
+    char fence[12];
+    std::snprintf(fence, sizeof fence, "%u", seq_+2);
+    const bool overtake = r.body == "stop" && r.sequence == fence;
+    if ((!overtake && r.sequence != next) || seq_ >= 10000) { out.code = 409; return; }
+    seq_ += overtake ? 2 : 1;
     if (r.body == "stop") port_.revoke(true);
     else if (r.body == "listen" || r.body == "cancel") port_.revoke(false);
     else if (r.body == "single" || r.body == "continuous") {

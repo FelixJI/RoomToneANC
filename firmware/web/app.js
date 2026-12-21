@@ -3,7 +3,7 @@ const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
-let token = '', seq = 0, report, busy = false, timer, epoch = 0, writing = 0;
+let token = '', seq = 0, report, busy = false, timer, epoch = 0, writing = 0, stopping = false;
 
 function graph(id, history, axis, low, high) {
   const svg = el(id);
@@ -90,16 +90,17 @@ el('pair').onsubmit = async event => {
 for (const button of document.querySelectorAll('[data-cmd]')) {
   button.onclick = async () => {
     const cmd = button.dataset.cmd;
-    if (!token || (writing && cmd !== 'stop') || (!el('stale').hidden && cmd !== 'stop')) return;
+    if (!token || stopping || (writing && cmd !== 'stop') || (!el('stale').hidden && cmd !== 'stop')) return;
     ++epoch;
     ++writing;
+    if (cmd === 'stop') stopping=true;
     try {
       const res = await request('/command',cmd,{'X-Sequence':String(++seq)});
       if (!res.ok) throw Error();
       show('notice',button.classList.contains('needs')?'请在 15 秒内在本机确认':'请求已送达，请查看本机状态');
     } catch {
       show('notice','执行结果未知，请在设备上核对。需要停机时请用实体按键');
-    } finally { --writing; ++epoch; }
+    } finally { --writing; ++epoch; if (cmd==='stop') stopping=false; }
   };
 }
 el('export').onclick=()=>{

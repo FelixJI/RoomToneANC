@@ -1,4 +1,5 @@
 #include "service.h"
+#ifdef ESP_PLATFORM
 #include "esp_https_server.h"
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
@@ -7,6 +8,9 @@
 
 extern const char page[] asm("_binary_index_html_start");
 extern const char script[] asm("_binary_app_js_start");
+#else
+#include "../../tests/web/http_fixture.h"
+#endif
 
 namespace web {
 Port port;
@@ -30,7 +34,10 @@ template<size_t N> bool header(httpd_req_t* r, const char* key, char (&value)[N]
 
 esp_err_t handler(httpd_req_t* r) {
     if (remaining() < 128*1024) port.shutdown();
-    if (!port.enabled) return ESP_FAIL;
+    if (!port.enabled) {
+        httpd_resp_set_status(r,"403 Forbidden");
+        return httpd_resp_sendstr(r,"");
+    }
     httpd_resp_set_hdr(r,"Cache-Control","no-store");
     httpd_resp_set_hdr(r,"X-Frame-Options","DENY");
     httpd_resp_set_hdr(r,"X-Content-Type-Options","nosniff");
