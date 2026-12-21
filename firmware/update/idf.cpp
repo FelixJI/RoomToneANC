@@ -17,7 +17,11 @@ extern "C" bool roomtone_release_audio();
 
 namespace update {
 namespace {
-#if ROOMTONE_cardputer_adv
+#if ROOMTONE_INTEGRATED && ROOMTONE_cardputer_adv
+constexpr Str prefix="ADV-";
+#elif ROOMTONE_INTEGRATED
+constexpr Str prefix="A16-";
+#elif ROOMTONE_cardputer_adv
 constexpr Str prefix="adv-";
 #else
 constexpr Str prefix="a16-";

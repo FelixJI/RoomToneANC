@@ -95,7 +95,8 @@ public:
         const bool invalid = got != pending || (got &&
             (reply.deadline != due || reply.finished >= due ||
              reply.result.session != expected.session || reply.result.first != expected.first));
-        if (late || invalid || overflow.exchange(false) || requests->full() ||
+        const bool lost = overflow.exchange(false);
+        if (late || invalid || lost || requests->full() ||
             (pending && !signals.ready)) {
             signals.stop = true;
             got = false;

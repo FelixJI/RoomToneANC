@@ -218,7 +218,11 @@ void IdFPort::run(void* arg) {
 }
 }
 extern "C" __attribute__((noinline)) void roomtone_start_integrated() {
+#if ROOMTONE_LAUNCHER
+    if (!scheduler.start()) __builtin_trap();
+#else
     scheduler.start();
+#endif
 }
 #endif
 

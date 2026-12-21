@@ -106,6 +106,22 @@ int main() {
             in.ready = true;
             p.us += period;
             assert(s.tick(in, out) && out.ticket.mode == Mode::Locked && !s.process());
+            // A physical reset requires the current menu's display receipt.
+            in.key = 128 + 21;
+            p.us += period;
+            assert(s.tick(in, out));
+            in.key = 21;
+            for (unsigned i = 0; i < 64 && !out.draw; ++i) {
+                p.us += period;
+                assert(s.tick(in, out) && out.ticket.mode == Mode::Locked);
+            }
+            assert(out.draw);
+            in.displayed = out.frame.revision;
+            in.key = 128 + 67;
+            p.us += period;
+            assert(s.tick(in, out) && out.ticket.mode == Mode::Muted);
+            in.key = 67;
+            in.displayed = 0;
         }
         s.stop();
         s.stop();
