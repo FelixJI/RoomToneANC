@@ -12,6 +12,8 @@ Result Worker::process(const Ticket& t, const Input& in) {
     Result out{};
     out.session = t.session;
     out.first = t.first;
+    out.output_denied = in.output_denied;
+    out.applied_blocks = in.applied_blocks;
     auto fail = [&](const char* why) {
         out.fault = why;
         return out;

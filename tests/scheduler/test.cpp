@@ -42,7 +42,10 @@ struct Virtual {
     void protect(Sample n, const Signals& s, const Result* r, Dispatch& d) {
         guard.tick(n, s, r, d);
     }
-    void compute(const Ticket& t, Result& r) {
+    void compute(const Ticket& t, Result& r, const Request* job) {
+        assert(job && job->permit.first == t.first && job->permit.session == t.session);
+        assert(job->permit.deadline == job->deadline);
+        assert(!job->permit.active && job->output == audio::Block{});
         Input in{};
         in.session = t.session;
         in.requested_at = t.first;
@@ -68,7 +71,7 @@ int main() {
     }
     Slot<Request> queue;
     Request copy{};
-    assert(queue.send({{}, 1}) && !queue.send({{}, 2}));
+    assert(queue.send({{}, 1, {}, {}}) && !queue.send({{}, 2, {}, {}}));
     assert(queue.receive(copy) && copy.deadline == 1 && !queue.receive(copy));
 
     for (int fault = 0; fault <= 9; ++fault) {

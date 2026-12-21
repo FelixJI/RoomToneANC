@@ -22,4 +22,21 @@ bool run_muted(Duplex<Bus>& port, Action action, Snapshot& result) {
     result = {port.status(), &port.frame()};
     return ok;
 }
+
+// Integrated path only. `permit` and `offer` are the protection owner's value
+// copies for the ticket being served. start() binds permit.session; tick()
+// re-checks session, time, epoch and deadline against the frame read in the
+// same call and writes zero or locks on any mismatch.
+template<class Bus>
+bool run_output(Duplex<Bus>& port, Action action, const Permit& permit, const Block& offer,
+                Snapshot& result) {
+    bool ok = false;
+    switch (action) {
+        case Action::start: ok = port.start(permit.session); break;
+        case Action::tick:  ok = port.tick(permit, offer); break;
+        case Action::reset: ok = port.reset(); break;
+    }
+    result = {port.status(), &port.frame()};
+    return ok;
+}
 }  // namespace audio

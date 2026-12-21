@@ -51,6 +51,18 @@ enum class Fault { none, stop, overload, nan, gap, blocked, reboot, gain, path, 
 constexpr const char* names[] = {"none", "stop", "overload", "nan", "gap", "blocked", "reboot",
                                   "gain", "path", "board", "panel", "stale"};
 
+// Compare the muted backend with an independent, in-memory integrated TX.
+struct OutputBus : Bus {
+    audio::Block applied{};
+    Sample now() const { return Sample(at) * 8000; }
+    audio::Reason write(const audio::Block& tx) {
+        applied = tx;
+        ++written;
+        return audio::Reason::none;
+    }
+    bool clear() { applied = {}; return Bus::clear(); }
+};
+
 template<class Panel, class Hardware>
 struct Rig {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
@@ -63,6 +75,8 @@ struct Rig {
     Worker worker;
     Bus bus;
     audio::Duplex<Bus> duplex{bus};
+    OutputBus sink;
+    audio::Duplex<OutputBus> output_port{sink};
     simulation::Path plant{std::polar(0.8, simulation::tau / 8), 37};
     Signals signals{{atom ? Board::Atom : Board::Adv, 1, audio::rate, 1, 1, 37}};
     Result prior{};
@@ -205,6 +219,8 @@ struct Rig {
             if (status.running || (guard.mode() == Mode::Muted && status.reason != audio::Reason::reset))
                 require(capture(backend, audio::Action::reset, out.ticket, input), "cleanup");
             require(duplex.status().digital_clear, "pending transport");
+            require(output_port.reset() && output_port.status().digital_clear &&
+                    sink.applied == audio::Block{}, "integrated cleanup");
             return;
         }
         if (!duplex.status().running) require(capture(backend, audio::Action::start, out.ticket, input), "start");
@@ -216,7 +232,28 @@ struct Rig {
         if (f == Fault::overload) bus.input.back() = 1;
         if (f == Fault::nan) bus.input.back() = std::numeric_limits<float>::quiet_NaN();
         bus.skip = f == Fault::gap;
+        sink.input = bus.input;
+        sink.skip = bus.skip;
         capture(backend, audio::Action::tick, out.ticket, input);
+        const audio::Permit permit{out.ticket.session, out.ticket.first, sink.now() + 8000,
+                                   ui::active(out.ticket.mode), output_port.epoch()};
+        auto integrated = [&](audio::Action action, const audio::Permit& p,
+                              const audio::Block& data, audio::Snapshot& snapshot) {
+            return audio::run_output(output_port, action, p, data, snapshot);
+        };
+        Input feedback{};
+        if (!output_port.status().running)
+            require(capture_output(integrated, audio::Action::start, out.ticket, permit, {}, feedback),
+                    "integrated start");
+        const auto writes = sink.written;
+        const auto applied = output_port.status().applied_blocks;
+        const bool sent = capture_output(integrated, audio::Action::tick, out.ticket, permit,
+                                         out.output, feedback);
+        require(feedback.applied_blocks == applied + unsigned(sent && out.output != audio::Block{}),
+                "incorrect digital feedback");
+        require(sent == (input.error == audio::Reason::none), "transport mismatch");
+        require(sink.written == writes + unsigned(sent), "stale or missing TX");
+        require(sink.applied == (sent ? out.output : audio::Block{}), "integrated TX mismatch");
         if (scenario == "reset" && at == 1) captured = input;
         if (scenario == "reset" && at == 3351) {
             require(!captured.sequence && !input.sequence && !captured.first && !input.first &&

@@ -18,11 +18,25 @@ namespace web { extern Port port; }
 #include "cardputer_adv/board.h"
 using Panel = ui::Adv;
 constexpr auto backend = cardputer_adv::cardputer_adv_run_muted;
+extern "C" bool cardputer_adv_run_output(audio::Action, const audio::Permit&, const audio::Block&,
+                                         audio::Snapshot&);
+[[maybe_unused]] constexpr auto backend_output = cardputer_adv_run_output;
+extern "C" void cardputer_adv_revoke_output();
+[[maybe_unused]] constexpr auto backend_revoke = cardputer_adv_revoke_output;
+extern "C" std::uint64_t cardputer_adv_output_epoch();
+[[maybe_unused]] constexpr auto backend_epoch = cardputer_adv_output_epoch;
 constexpr auto board = runtime::Board::Adv;
 #elif ROOMTONE_a166
 #include "a166.h"
 using Panel = ui::Atom;
 constexpr auto backend = atoms3r::a166_run_muted;
+extern "C" bool a166_run_output(audio::Action, const audio::Permit&, const audio::Block&,
+                               audio::Snapshot&);
+[[maybe_unused]] constexpr auto backend_output = a166_run_output;
+extern "C" void a166_revoke_output();
+[[maybe_unused]] constexpr auto backend_revoke = a166_revoke_output;
+extern "C" std::uint64_t a166_output_epoch();
+[[maybe_unused]] constexpr auto backend_epoch = a166_output_epoch;
 constexpr auto board = runtime::Board::Atom;
 #else
 #error "Select a board"
@@ -66,6 +80,29 @@ extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& tick
     return runtime::capture(backend, action, ticket, input);
 }
 
+// #45 integration point. Same single owner and lease checks as roomtone_audio.
+// The permit is only honored for the frame read in this call; the transport
+// writes zero for a stale, revoked or mismatched permit. Nothing is started
+// here: Action::start still requires an explicit authorization path (#46).
+extern "C" bool roomtone_audio_output(audio::Action action, const runtime::Ticket& ticket,
+                                     const audio::Permit& permit, const audio::Block& output,
+                                     runtime::Input& input) {
+#if ROOMTONE_LAUNCHER
+    launcher::Lifecycle::Lease lease(lifecycle);
+    if (!lifecycle.view().accept_commands) {
+        input = {};
+        input.error = audio::Reason::reset;
+        return false;
+    }
+#endif
+#if ROOMTONE_STANDALONE
+    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
+    web::Port::Lease active(web::port);
+    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
+#endif
+    return runtime::capture_output(backend_output, action, ticket, permit, output, input);
+}
+
 extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::Input& input,
                                 runtime::Result& result) {
 #if ROOMTONE_LAUNCHER
@@ -92,6 +129,9 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
 #if ROOMTONE_STANDALONE
     static bool atom_released=false;
     if (web::port.exclusive) {
+#if ROOMTONE_INTEGRATED
+        backend_revoke();
+#endif
         guard.maintenance_frame(now,web::port.notice(),out);
         if (signals.high) atom_released=true;
         if (signals.stop || signals.reboot || signals.command==runtime::Command::Stop ||
@@ -108,6 +148,12 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
     if (lifecycle.view().revoke) web::port.shutdown();
 #else
     guard.tick(now, incoming, completed, out);
+#endif
+    // Atomic revocation: any permit tied to a frame still being read is withdrawn
+    // before the serial owner can commit it. Only protection states revoke; a
+    // normal zero-output transition keeps the port running.
+#if ROOMTONE_INTEGRATED
+    if (out.ticket.mode == ui::Mode::Locked || out.ticket.mode == ui::Mode::Muted) backend_revoke();
 #endif
     web::port.publish(now, guard, out);
 }
@@ -175,7 +221,7 @@ struct IdFPort {
         new (&guard) runtime::Guard<Panel>{};
         return ok;
     }
-    void revoke() { web::port.shutdown(); local::stop(); }
+    void revoke() { backend_revoke(); web::port.shutdown(); local::stop(); }
     void clear() {
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
@@ -185,15 +231,22 @@ struct IdFPort {
 #endif
     }
     ui::Sample now() { return esp_timer_get_time(); }
+    // Authorization generation stamped into every permit this task issues.
+    std::uint64_t epoch() const { return backend_epoch(); }
     void protect(ui::Sample sample, runtime::Signals signals, const runtime::Result* result,
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
         roomtone_protect(sample, signals, result, out);
         local::publish(out);
     }
-    void compute(const runtime::Ticket& t, runtime::Result& result) {
+    // The serial owner passes the protection owner's permit and output value
+    // copies straight into the same transport call that reads the frame.
+    void compute(const runtime::Ticket& t, runtime::Result& result,
+                 const runtime::sched::Request* job = nullptr) {
         runtime::Input in{};
-        if (!roomtone_audio(audio::Action::tick, t, in)) in.error = audio::Reason::reset;
+        const bool ok = job ? roomtone_audio_output(audio::Action::tick, t, job->permit, job->output, in)
+                            : roomtone_audio(audio::Action::tick, t, in);
+        if (!ok) in.error = audio::Reason::reset;
         roomtone_process(t, in, result);
     }
 };

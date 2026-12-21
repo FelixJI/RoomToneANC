@@ -73,6 +73,8 @@ struct Input {
     audio::Block mic{};
     audio::Reason error{};
     Sample session{}, requested_at{}, sequence{}, first{};
+    std::uint64_t applied_blocks{};  // transport counter after this tick
+    bool output_denied{};            // non-zero offer refused by the permit check
 };
 template<class Backend>
 bool capture(Backend backend, audio::Action action, const Ticket& ticket, Input& in) {
@@ -82,6 +84,36 @@ bool capture(Backend backend, audio::Action action, const Ticket& ticket, Input&
     in.session = ticket.session;
     in.requested_at = ticket.first;
     const bool ok = backend(action, snap);
+    if (!ok || action != audio::Action::tick || !snap.frame || !snap.status.running) {
+        in.error = snap.status.reason == audio::Reason::none ? audio::Reason::reset : snap.status.reason;
+        return ok && action != audio::Action::tick;
+    }
+    in.mic = snap.frame->input;
+    in.sequence = snap.frame->sequence;
+    in.first = snap.frame->first_sample;
+    return true;
+}
+
+// Integrated path. `permit` and `output` are the protection owner's value
+// copies for `ticket`. The serial owner passes them straight to the transport
+// in the same call that reads the frame; nothing is retained for a later block.
+template<class Backend>
+bool capture_output(Backend backend, audio::Action action, const Ticket& ticket,
+                    const audio::Permit& permit, const audio::Block& output, Input& in) {
+    audio::Snapshot snap{};
+    in = {};
+    in.session = ticket.session;
+    in.requested_at = ticket.first;
+    if (action != audio::Action::reset &&
+        (!ticket.session || ticket.session != permit.session || ticket.first != permit.first ||
+         permit.active != ui::active(ticket.mode) ||
+         (ticket.mode == Mode::Calibrating && ticket.probe_index >= probes))) {
+        in.error = audio::Reason::invalid;
+        return false;
+    }
+    const bool ok = backend(action, permit, output, snap);
+    in.applied_blocks = snap.status.applied_blocks;
+    in.output_denied = snap.status.denied;
     if (!ok || action != audio::Action::tick || !snap.frame || !snap.status.running) {
         in.error = snap.status.reason == audio::Reason::none ? audio::Reason::reset : snap.status.reason;
         return ok && action != audio::Action::tick;
@@ -104,6 +136,8 @@ struct Result {
     bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
     Sample missing{};     // first sample of the first consecutive low reconstruction block
     double power{};
+    bool output_denied{}; // transport refused a non-zero offer: lock out
+    std::uint64_t applied_blocks{}; // digital feedback only, never acoustic evidence
 };
 
 class Worker {
@@ -123,7 +157,7 @@ private:
 
 struct Dispatch {
     Ticket ticket{};
-    audio::Block output{}; // Offline sink only. Never passed to the hardware TX.
+    audio::Block output{}; // Value copy. Reaches TX only via an explicit permit (#45), else offline sink.
     ui::Frame frame{};
     bool draw{};
     unsigned maintenance{};
@@ -310,6 +344,9 @@ public:
         } else if (result->fault) {
             ++drops_;
             enter(Mode::Locked, now, result->fault);
+        } else if (result->output_denied) {
+            ++drops_;
+            enter(Mode::Locked, now, "output");
         } else if (mode_ == Mode::Listening && request == ui::Request::Maintain && remote) {
             enter(Mode::Muted, now, "maintenance");
             out.maintenance = displayed_offer_;
