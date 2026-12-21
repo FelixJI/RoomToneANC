@@ -42,7 +42,7 @@ inline ui::local::Exchange exchange;
 inline ui::local::Screen screen;
 inline std::atomic<unsigned> current_sample{0};
 inline ui::local::Input input{exchange, !Keys::button};
-inline std::atomic<bool> running{false};
+inline std::atomic<bool> running{false}, display_failed{false};
 inline TaskHandle_t keys_task{}, display_task{};
 inline std::atomic<bool> keys_parked{true}, display_parked{true};
 
@@ -77,15 +77,15 @@ inline void keys_loop(void*) {
 inline void display_loop(void*) {
     Lcd lcd;
     bool ok = lcd.start();
-    if (!ok) exchange.fail();
+    if (!ok) display_failed = true;
     while (running && ok) {
         vTaskDelay(1);
         ui::Frame frame{};
         if (!screen.take(frame)) continue;
         if (current_sample.load() - unsigned(frame.sampled) >= 16000) continue;
         const ui::Text text = ui::render(frame);
-        if (!lcd.paint(text.lines)) { exchange.fail(); break; }  // incomplete draw: no receipt
-        if (!lcd.backlight(frame.lit)) { exchange.fail(); break; }
+        if (!lcd.paint(text.lines)) { display_failed = true; break; }  // incomplete draw: no receipt
+        if (!lcd.backlight(frame.lit)) { display_failed = true; break; }
         if (frame.lit && current_sample.load() - unsigned(frame.sampled) < 16000)
             screen.displayed(frame.revision, stamp());
     }
@@ -99,7 +99,7 @@ inline void signals(ui::Sample now, runtime::Signals& s) {
     if constexpr (keyboard_on || display_on) {
         current_sample = unsigned(now);
         const auto t = input.take(now, screen);
-        s.panel_ok = t.panel_ok; s.key = t.key; s.high = t.high; s.displayed = t.displayed;
+        s.panel_ok = t.panel_ok && !display_failed; s.key = t.key; s.high = t.high; s.displayed = t.displayed;
     }
 }
 // Protection task, after every scheduler tick that produced a frame.
@@ -117,6 +117,7 @@ inline bool start() {
     input.~Input();
     new (&input) ui::local::Input(exchange, !Keys::button);
     keys_parked = display_parked = false;
+    display_failed = false;
     running = true;
     if (keyboard_on && xTaskCreatePinnedToCore(keys_loop, "panel keys", 4096, nullptr, 5, &keys_task, 0) != pdPASS) {
         exchange.fail();

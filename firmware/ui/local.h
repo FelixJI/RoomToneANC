@@ -173,7 +173,9 @@ public:
             dropping_ = true; trusted_ = false; releasing_ = 0;
         }
         generation_ = generation;
-        screen.receipt(acked_, acked_at_);
+        // Atom only publishes a new receipt to the guard on idle. A low
+        // already observed in this tick must not confirm a concurrent draw.
+        if (keyboard_ || t.high) screen.receipt(acked_, acked_at_);
         t.displayed = acked_;
         if (keyboard_) {
             if (acked_ && acked_ == revision_) { shown_ = true; shown_at_ = acked_at_; }

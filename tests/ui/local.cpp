@@ -181,7 +181,9 @@ int main() {
     ax.beat(true);
     poll(1152);
     assert(asig.panel_ok);
+    as.displayed(9, 1);
     ax.beat(false);
+    assert(!atom.take(1280, as).displayed);  // press preceded draw receipt
     poll(1280);
     for (Sample n = 1408; n <= 1920; n += 128) { poll(n); assert(asig.panel_ok); }
     poll(2048);
@@ -191,6 +193,7 @@ int main() {
     assert(!asig.panel_ok);
     ax.beat(true);
     poll(2944);
+    assert(atom.take(2944, as).displayed == 9);
     assert(asig.panel_ok && ag.mode() == Mode::Locked);
     std::cout << "Atom held at boot and frozen low: Locked@2048, trusted again only after a high level\n";
 }
