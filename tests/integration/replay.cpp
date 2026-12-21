@@ -4,6 +4,7 @@
 #include "atoms3r.h"
 #include "cardputer_adv/board.h"
 #include "trends.h"
+#include "../../firmware/web/service.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -53,6 +54,7 @@ struct Rig {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
     Guard<Panel> guard;
     Guard<Panel, false> baseline;
+    web::Port slow_client;
     Worker worker;
     Bus bus;
     audio::Duplex<Bus> duplex{bus};
@@ -121,7 +123,10 @@ struct Rig {
         if (scenario == "reset" && at == 3350) done = &late;
         Dispatch plain{};
         baseline.tick(at * block, signals, done, plain);
+        slow_client.enabled = true; // report slot is never drained
+        slow_client.receive(at * block, signals);
         guard.tick(at * block, signals, done, out);
+        slow_client.publish(at * block, guard, out);
         require(baseline.mode() == guard.mode() && baseline.transition() == guard.transition() &&
                 baseline.calibrated() == guard.calibrated() && plain.ticket.session == out.ticket.session &&
                 plain.ticket.enable == out.ticket.enable && plain.draw == out.draw && plain.output == out.output &&

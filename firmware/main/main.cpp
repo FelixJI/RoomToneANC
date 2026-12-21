@@ -5,6 +5,8 @@
 #endif
 
 #include "../runtime/runtime.h"
+#include "../web/service.h"
+namespace web { extern Port port; }
 #if ROOMTONE_LAUNCHER
 #if !ROOMTONE_cardputer_adv || CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
 #error "Launcher apps cannot manage standalone boot state"
@@ -62,10 +64,17 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
 extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals,
                                 const runtime::Result* completed, runtime::Dispatch& out) {
 #if ROOMTONE_LAUNCHER
-    lifecycle.tick(guard, now, signals, completed, out);
-#else
-    guard.tick(now, signals, completed, out);
+    if (lifecycle.view().revoke) web::port.shutdown();
 #endif
+    auto incoming = signals;
+    web::port.receive(now, incoming);
+#if ROOMTONE_LAUNCHER
+    lifecycle.tick(guard, now, incoming, completed, out);
+    if (lifecycle.view().revoke) web::port.shutdown();
+#else
+    guard.tick(now, incoming, completed, out);
+#endif
+    web::port.publish(now, guard, out);
 }
 
 #if ROOMTONE_LAUNCHER

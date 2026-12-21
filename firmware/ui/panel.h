@@ -7,7 +7,7 @@
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
 enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
-enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit, WebOnce, WebRepeat };
 enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit };
 
 struct Event {
@@ -67,6 +67,8 @@ inline Text render(const Frame& frame) {
     const char* action = "Status";
     switch (frame.choice) {
     case Choice::Status: break;
+    case Choice::WebOnce: action = "Web: Single?"; break;
+    case Choice::WebRepeat: action = "Web: Repeat?"; break;
     case Choice::Calibrate: action = "Calibrate"; break;
     case Choice::Enable: action = "Single"; break;
     case Choice::Continuous: action = "Continuous"; break;
@@ -143,6 +145,12 @@ public:
         return true;
     }
 
+    bool offered() const { return choice_ == Choice::WebOnce || choice_ == Choice::WebRepeat; }
+    bool offer(bool single) {
+        if (!lit_ || choice_ != Choice::Status || mode_ != Mode::Listening) return false;
+        select(single ? Choice::WebOnce : Choice::WebRepeat);
+        return true;
+    }
     void invalidate() { select(Choice::Status, lit_); }
     void displayed(Sample revision) {
         if (revision == revision_) visible_ = lit_;
@@ -184,9 +192,9 @@ protected:
         if (visible_) {
             if (mode_ == Mode::Listening && choice_ == Choice::Calibrate)
                 result = Request::Calibrate;
-            if (mode_ == Mode::Listening && choice_ == Choice::Enable)
+            if (mode_ == Mode::Listening && (choice_ == Choice::Enable || choice_ == Choice::WebOnce))
                 result = Request::Enable;
-            if (mode_ == Mode::Listening && choice_ == Choice::Continuous)
+            if (mode_ == Mode::Listening && (choice_ == Choice::Continuous || choice_ == Choice::WebRepeat))
                 result = Request::Continuous;
             if (mode_ == Mode::Listening && choice_ == Choice::Clear)
                 result = Request::Clear;

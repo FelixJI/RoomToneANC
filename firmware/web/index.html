@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; object-src 'none'">
+<title>RoomTone · 局域网</title>
+<style>
+:root{--bg:#0a1424;--panel:#0f1d33;--panel2:#14284a;--line:#1f3a5f;--text:#dce8f5;--muted:#8ea4bd;--mint:#6fe3c2;--amber:#f3b64b;--red:#ff5c5c;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{color-scheme:dark;-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100vh;background:radial-gradient(900px 500px at 50% -15%,var(--panel2) 0%,var(--bg) 65%) var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:rgba(10,20,36,.85)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand h1{margin:0;font-size:1.05rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand svg{flex:none;width:60px;height:22px;color:var(--mint)}
+.tag{flex:none;font:600 .7rem var(--mono);letter-spacing:.16em;color:var(--mint);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
+main{max-width:880px;margin:0 auto;padding:16px;display:grid;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.25);min-width:0}
+#notice{margin:0;padding:10px 14px;min-height:1.6em;border:1px solid var(--line);border-left:3px solid var(--mint);border-radius:8px;background:var(--panel);overflow-wrap:anywhere}
+h2{margin:0 0 10px;font-size:.78rem;font-weight:600;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.mt{margin-top:14px}
+label{display:block;margin-bottom:6px;font-size:.9rem}
+input{width:100%;min-width:0;padding:10px 12px;font:600 1.25rem var(--mono);letter-spacing:.3em;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+input:focus{outline:2px solid var(--mint);outline-offset:1px;border-color:var(--mint)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row input{flex:1 1 160px}
+button{cursor:pointer;min-height:44px;padding:10px 14px;font:600 .95rem/1.2 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;transition:background .15s,border-color .15s}
+button:hover{border-color:var(--mint)}
+button:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.needs::after{content:"需设备确认";margin-left:6px;font-size:.65rem;font-weight:600;color:var(--amber)}
+button.stop{background:var(--red);border-color:var(--red);color:#1a0808;font-size:1.05rem}
+button.stop:hover{background:#ff7a7a;border-color:#ff7a7a}
+dl{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:8px}
+dl>div{min-width:0;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+dt{font-size:.7rem;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+dd{margin:0;font:600 1rem var(--mono);overflow-wrap:anywhere}
+.charts{display:grid;grid-template-columns:1fr;gap:10px;margin-top:12px}
+@media(min-width:640px){.charts{grid-template-columns:1fr 1fr}}
+figure{margin:0;min-width:0}
+figcaption{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:.8rem;color:var(--muted)}
+figcaption output{font:600 .95rem var(--mono);color:var(--mint)}
+svg.trend{display:block;width:100%;height:auto;aspect-ratio:4/1;color:var(--mint);border:1px solid var(--line);border-radius:8px;background:var(--bg) linear-gradient(rgba(31,58,95,.6) 1px,transparent 1px) 0 0/100% 25%,linear-gradient(90deg,rgba(31,58,95,.6) 1px,transparent 1px) 0 0/25% 100%}
+.cmds{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media(min-width:520px){.cmds{grid-template-columns:repeat(4,1fr)}}
+.cmds .stop,dl>div:last-child{grid-column:1/-1}
+#version{font-size:.76rem}
+@media(max-width:500px){dl>div:nth-child(3){grid-column:1/-1}}
+.note{margin:10px 0 0;padding:10px 12px;font-size:.85rem;color:var(--muted);background:var(--bg);border-left:3px solid var(--line);border-radius:6px;overflow-wrap:anywhere}
+.note strong{color:var(--text)}
+.confirm{border-left-color:var(--amber)}.confirm strong{color:var(--amber)}
+.warn{border-left-color:var(--red)}.warn strong{color:var(--red)}
+.stale{margin:0 0 10px;padding:8px 12px;font-size:.85rem;color:var(--amber);border:1px dashed rgba(243,182,75,.6);border-radius:8px;background:rgba(243,182,75,.08)}
+#desk[data-stale] dl,#desk[data-stale] .charts{opacity:.55}
+footer{padding:8px 16px 20px;font-size:.75rem;color:var(--muted);text-align:center}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 60 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11h5l3-5 3 10 3-15 3 18 3-14 3 9 3-6 3 3h20"/></svg>
+    <h1>RoomTone</h1>
+  </div>
+  <span class="tag">局域网</span>
+</header>
+<main>
+  <p id="notice" role="status" aria-live="polite">确认浏览器信任设备证书后，在设备上开启限时配对。</p>
+
+  <form method="post" id="pair" class="panel" autocomplete="off">
+    <h2>配对</h2>
+    <label for="code">设备屏幕上显示的 8 位一次性配对码</label>
+    <div class="row">
+      <input id="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" spellcheck="false" placeholder="8 位配对码">
+      <button type="submit">配对</button>
+    </div>
+    <p class="note">配对码仅在设备上开启限时配对后短暂显示，一次性使用。配对后本页只读取限长摘要并提交受控事件，可在设备上随时撤销访问或关闭服务，旧会话随之失效。</p>
+  </form>
+
+  <section id="desk" class="panel" hidden aria-label="设备状态与控制">
+    <h2>设备状态</h2>
+    <p id="stale" class="stale" hidden>数据陈旧　连接已断开，以下为最后一次读数。重连后仅重读状态，不会自动重试开声。</p>
+    <dl>
+      <div><dt>板型</dt><dd id="board">—</dd></div>
+      <div><dt>形态</dt><dd id="variant">—</dd></div>
+      <div><dt>版本</dt><dd id="version">—</dd></div>
+      <div><dt>当前模式</dt><dd id="mode">—</dd></div>
+      <div><dt>正在输出</dt><dd id="output">—</dd></div>
+      <div><dt>校准有效性</dt><dd id="cal">—</dd></div>
+      <div><dt>置信度</dt><dd id="confidence">—</dd></div>
+      <div><dt>事件次数</dt><dd id="events">—</dd></div>
+      <div><dt>事件时长</dt><dd id="duration">—</dd></div>
+      <div><dt>掉块</dt><dd id="drops">—</dd></div>
+      <div><dt>输出占限幅</dt><dd id="limit">—</dd></div>
+      <div><dt>停止原因</dt><dd id="reason">—</dd></div>
+      <div><dt>固件更新</dt><dd id="update">—</dd></div>
+    </dl>
+    <div class="charts">
+      <figure><figcaption>主频走势<output id="hz">—</output></figcaption><svg id="freq" class="trend" viewBox="0 0 320 80" role="img" aria-label="主频趋势图"></svg></figure>
+      <figure><figcaption>相对电平走势<output id="db">—</output></figcaption><svg id="level" class="trend" viewBox="0 0 320 80" role="img" aria-label="相对电平趋势图"></svg></figure>
+    </div>
+    <h2 class="mt">控制</h2>
+    <div class="cmds" role="group" aria-label="控制命令">
+      <button type="button" data-cmd="listen">仅监听</button>
+      <button type="button" data-cmd="single" class="needs">单次</button>
+      <button type="button" data-cmd="continuous" class="needs">持续</button>
+      <button type="button" data-cmd="cancel">取消</button>
+      <button type="button" data-cmd="stop" class="stop">停止</button>
+    </div>
+    <p class="note confirm"><strong>设备确认　</strong>单次、持续等可能发声的操作须在设备上限时确认，设备屏幕会显示即将执行的动作，超时、重复、旧会话或乱序的请求均无效。</p>
+    <p class="note warn"><strong>停止</strong>立即撤权，无需二次确认，但网页停止不能代替本机急停，设备按键与保护始终优先，本页不承诺网络急停时延。断网不影响本机已确认的安全逻辑。</p>
+    <div class="row mt"><button type="button" id="export">导出本次摘要</button></div>
+    <p class="note">只导出本次匿名摘要，不含原始声音、设备标识或精确时间。</p>
+  </section>
+</main>
+<footer>RoomTone · 局域网 · 静态页面可离线加载 · Launcher 版请返回启动器换版，仅限配对设备</footer>
+<script src="/app.js" defer></script>
+</body>
+</html>

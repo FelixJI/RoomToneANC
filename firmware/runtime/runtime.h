@@ -3,6 +3,7 @@
 #include "../ui/panel.h"
 #include "../../dsp/control/control.h"
 #include <type_traits>
+#include <atomic>
 
 namespace runtime {
 using ui::Mode;
@@ -47,6 +48,9 @@ struct Signals {
     Sample displayed = 0;
     audio::Reason failure = audio::Reason::none;
     Command command = Command::None;
+    // Borrowed only for this tick. The producer can withdraw, never confirm.
+    std::atomic<unsigned>* offer{};
+    unsigned offer_id{};
 #if ROOMTONE_LAUNCHER
     bool keys_released{}; // full matrix idle and FIFO drained
     bool path_verified{};
@@ -146,6 +150,7 @@ class Guard {
     static constexpr bool atom = std::is_same_v<Panel, ui::Atom>;
     static constexpr Board board = atom ? Board::Atom : Board::Adv;
     Panel panel_;
+    unsigned displayed_offer_{};
     ui::Trends trends_{};
     Mode mode_ = Mode::Muted;
     Config config_{};
@@ -246,7 +251,24 @@ public:
             grants_ = events_ = 0;
         }
 #endif
+        if (panel_.offered() && (!s.offer || displayed_offer_ != s.offer_id || s.command != Command::None))
+            panel_.invalidate();
+        const bool remote = panel_.offered();
         auto request = read(now, s).request;
+        if (remote && !panel_.offered()) {
+            auto expected = displayed_offer_;
+            if (!s.offer->compare_exchange_strong(expected, 0) &&
+                (request == ui::Request::Enable || request == ui::Request::Continuous))
+                request = ui::Request::None;
+        }
+        if (s.offer && s.offer_id && !remote && displayed_offer_ != s.offer_id) {
+            displayed_offer_ = s.offer_id;
+            if (mode_ != Mode::Listening || !calibrated_ || request != ui::Request::None ||
+                s.command != Command::None || s.key || !s.high || !panel_.offer(s.offer_id & 1)) {
+                auto expected = s.offer_id;
+                s.offer->compare_exchange_strong(expected, 0);
+            }
+        }
 #if ROOMTONE_LAUNCHER
         if (s.stop || !s.panel_ok || s.command == Command::Stop) panel_.invalidate();
 #endif
@@ -382,6 +404,10 @@ public:
             } else if (!start_control) listen_steady_ = 0;
         }
 
+        if (mode_ != Mode::Listening && s.offer && s.offer_id) {
+            auto expected = s.offer_id;
+            s.offer->compare_exchange_strong(expected, 0);
+        }
         pending_ = mode_ != Mode::Locked && mode_ != Mode::Muted;
         if (mode_ == Mode::Calibrating) u = polarity[probe_ / phase_blocks] * level;
         if (!ui::active(mode_)) u = {};

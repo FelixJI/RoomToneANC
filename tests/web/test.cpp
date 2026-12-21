@@ -1,0 +1,126 @@
+#include "../../firmware/web/service.h"
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <string>
+
+using namespace web;
+using namespace runtime;
+namespace {
+const Str origin = "https://room.local";
+unsigned seed = 1;
+Network fake{[](Str s, Str p) { return s == "fixture" && p.size()==9; }, [](){},
+             [](void* buf,unsigned n) { std::memset(buf, ++seed, n); return true; }};
+
+template<class Panel>
+void exercise(bool launcher) {
+    Port port;
+    Service web(port, {"fixture","test",launcher}, fake);
+    Response res{};
+    Str auth;
+    Clock now{};
+    auto hit = [&](Str method, Str path, Str data="", Str seq="", Str from=origin, bool tls=true) {
+        web.handle({method,path,from,auth,seq,data,tls}, now, res);
+        return res.code;
+    };
+    assert(!web.pair(now) && hit("GET","/state")==403);
+    assert(!web.configure("", "simulated") && web.configure("fixture","simulated"));
+    assert(!web.online(origin,false,200000) && !web.online(origin,true,1000));
+    assert(web.online(origin,true,200000) && web.address()==origin);
+    std::string code = web.pair(now);
+    now += 60*second;
+    assert(hit("POST","/pair",code)==403);
+    code=web.pair(now);
+    for (int i=0;i<5;++i) assert(hit("POST","/pair","bad")==403);
+    assert(hit("POST","/pair",code)==403);
+    code=web.pair(now);
+    assert(hit("POST","/pair",code,"","https://wrong")==403);
+    assert(hit("POST","/pair",code,"",origin,false)==403);
+    assert(hit("POST","/pair",code)==200);
+    std::string secret(res.body);
+    assert(secret.size()==48 && hit("POST","/pair",code)==403 && hit("POST","/command","stop","1")==403);
+    auth=secret;
+    assert(hit("POST","/update","image","1")==403 && hit("GET","/command","single","1")==403);
+    assert(hit("POST","/command","single","1","https://wrong")==403);
+    assert(hit("POST","/command",std::string(33,'a'),"1")==403);
+    assert(hit("POST","/command","single","2")==409);
+    Guard<Panel> guard;
+    constexpr bool atom = std::is_same_v<Panel,ui::Atom>;
+    Signals s{{atom?Board::Atom:Board::Adv,1,audio::rate,1,1,37}};
+    s.ready=true;
+    Dispatch d{};
+    Result r{};
+    auto tick = [&](bool down=false) {
+        s.high=!down;
+        s.key = atom?0:down?195:s.key==195?67:0;
+        s.command=Command::None;
+        port.receive(now,s);
+        guard.tick(now-60*second,s,&r,d);
+        port.publish(now,guard,d);
+        s.displayed=d.draw?d.frame.revision:0;
+        r.first=now-60*second;
+        r.session=d.ticket.session;
+        r.calibrated=true;
+        assert(d.output == audio::Block{});
+        now+=block;
+    };
+    for (int i=0;i<65;++i) tick();
+    assert(hit("GET","/state")==200 && !std::strstr(res.body,secret.c_str()));
+    assert(hit("GET","/state")==429);
+    assert(hit("POST","/command","single","1")==204);
+    assert(hit("POST","/command","single","1")==409);
+    assert(hit("POST","/command","continuous","2")==409);
+    // No local approval, then disconnect while the prompt is visible.
+    for (int i=0;i<65;++i) tick();
+    const auto expired_connection = port.pending();
+    assert(expired_connection);
+    port.lost(expired_connection);
+    for (int i=0;i<110;++i) tick(true);
+    assert(guard.mode()==Mode::Listening && !guard.snapshot().grants);
+    for (int i=0;i<10;++i) tick();
+    assert(hit("POST","/command","continuous","3")==204);
+    for (unsigned i=0;i<16*second/block;++i) tick();
+    assert(!port.pending() && !guard.snapshot().grants);
+    assert(hit("POST","/command","continuous","4")==204);
+    port.lost(expired_connection);
+    assert(port.pending());
+    do { tick(); } while (!d.draw);
+    assert(d.frame.choice==ui::Choice::WebRepeat && std::strstr(ui::render(d.frame).lines,"Web: Repeat?"));
+    tick();
+    for (int i=0;i<(atom?101:1);++i) tick(true);
+    assert(guard.mode()==Mode::Waiting && guard.snapshot().grants==1 && !port.pending());
+    web.disconnected();
+    tick();
+    assert(guard.mode()==Mode::Waiting);
+    assert(hit("POST","/command","cancel","5")==204);
+    tick();
+    assert(guard.mode()==Mode::Listening);
+    assert(hit("POST","/command","single","6")==204);
+    assert(hit("POST","/command","stop","7")==204);
+    tick(true);
+    assert(guard.mode()==Mode::Locked && !port.pending() && guard.snapshot().grants==1);
+    now += 300*second;
+    assert(hit("POST","/command","single","8")==403);
+    web.revoke();
+    assert(hit("GET","/state")==403);
+    code=web.pair(now);
+    assert(hit("POST","/pair",code)==200);
+    assert(hit("GET","/state")==403);
+    auth=std::string_view(secret);
+    s.reboot=true;
+    port.receive(now,s);
+    assert(!port.enabled && hit("GET","/state")==403);
+    web.close();
+    assert(!port.enabled && !web.address()[0] && !web.pair(now));
+}
+}
+int main() {
+    const auto start = std::chrono::steady_clock::now();
+    exercise<ui::Adv>(false);
+    exercise<ui::Adv>(true);
+    exercise<ui::Atom>(false);
+    std::printf("3 simulated session flows elapsed_us=%lld\n", (long long)
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+    std::printf("V14/V15 port=%zu response=%zu pairing, session, local confirmation, stop and teardown passed\n",
+                sizeof(Port),sizeof(Response));
+}

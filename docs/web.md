@@ -1,0 +1,18 @@
+# 局域网面板的离线接入
+
+三形态[内嵌网页](../firmware/web/index.html)无需 CDN。网络默认关闭，应用启动只执行内存自检。仅在主机模拟下验证，尚无实体配网界面、无线驱动调度、真实证书或现场时延证据。不要连接或更新设备。
+
+## 所有权与信任
+
+[本机接口](../firmware/web/service.h)由唯一低优先级本机配置任务使用。只有本机能选择 Start，传入本轮 SSID、口令、受信 HTTPS 地址、临时证书、私钥、与保护任务同源的 16 kHz 时钟和站点适配。join 必须以 RAM 存储接入指定的受保护局域网、禁用共享 NVS 和自动恢复凭据，成功须保持无线电可用，leave 断开并清除瞬态凭据。当前仅注入模拟站点。配置任务须先验证证书链、名称与本机地址一致才置 verified，双方只信任预置的独立信任来源，禁止跳过浏览器证书告警。地址、权限或身份无法验证时不开放服务。私钥与配置只借用至关闭完成，配置任务负责销毁。禁止记录请求体、身份和请求头。
+
+- 本机 Address 查看地址，Pair 获取仅本机显示的一次性 8 位码，60 秒或 5 次尝试后失效。浏览器同源 POST /pair 获取 192 位随机会话令牌，仅存页面内存，5 分钟后失效。新配对废止旧授权。Revoke 立即撤销访问，Close 或 Disconnect 停止服务，忙时必须重试到 off。退出、复位或内存门禁触发的端口禁用也要求所有者执行 Close。Launcher 版[退出](launcher.md)先关端口，quiesce 必须等服务停止。
+- 每次读写用 X-Session，请求体最多 32 字节。GET /state 不执行操作。POST /command 严格匹配 Origin 和递增 X-Sequence。每次只接受一个配对会话和一个待确认动作，冲突后重读状态，不重发命令。没有跨域授权。静态代码和服务端均不把凭据放入 URL。参照 [OWASP 会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)和[来源校验](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
+- 仅监听或取消撤销等待，活动中走停止保护。停止无需确认。单次和持续只在已校准的监听状态显示 Web: Single? 或 Web: Repeat?，等显示回执后 ADV 另按 Enter 或 Atom 另长按 800 ms。15 秒或会话到期失效。撤销、连接释放、设备按键或故障优先，断网不撤销已由人确认的本机控制。网页停止不承诺急停时延。
+- 数值口径见[双板界面](ui.md)。限幅显示当前输出占上限比例，麦克风相对电平单位 dBFS。仅主动导出次数、取整时长、掉块、故障与至多 16 个趋势点，不含时刻、身份、版本或音频。Launcher 只提示回启动器，独立更新在 #29 接入前关闭。
+
+## 资源与复现
+
+[HTTPS 适配](../firmware/web/https.cpp)使用 [IDF 5.4.3 HTTPS server](https://docs.espressif.com/projects/esp-idf/en/v5.4.3/esp32s3/api-reference/protocols/esp_https_server.html)。两个套接字、2 s 收发超时、12 KiB 任务栈，启动及处理请求时低于 128 KiB 内部堆则禁用。动态 TLS、Wi-Fi 峰值和握手期间的资源竞争仍须在台架验证。保护端只读原子事件和非阻塞写入单份标量报告，慢读时覆盖或跳过。每秒最多两次状态读取，过期 1 s 拒绝返回快照。
+
+仓库根按 [CI](../.github/workflows/ci.yml) 的 C++17 Web 步骤和 python3 tests/integration/run.py 检验三形态、慢读、冲突、时效及退出。主机端口常驻 392 B，响应区 2052 B，关闭不分配额外状态。浏览器测试以本机 Chromium 和 playwright-core 执行 node tests/web/browser.cjs，临时测试密钥只留内存。回环 HTTPS 单独检查受信和不受信，两个视口拦截所有浏览器请求并使用合成响应，C++ 另测实际 Guard 与配对服务。均不代表板上 TLS 已联调。
