@@ -65,8 +65,9 @@ def memory(board, firmware, config, link):
     protection_stack = 8 * 1024
     # ADV display and SD consumers must be able to stall independently.
     diagnostic_stacks = 2 * 4096 if board == "cardputer_adv" else 0
-    free = capacity - static - stacks - audio_stack - protection_stack - diagnostic_stacks - dma
-    return dict(dram=capacity, static=static, system_stacks=stacks, audio_stack=audio_stack,
+    web_stack = 12288
+    free = capacity - web_stack - static - stacks - audio_stack - protection_stack - diagnostic_stacks - dma
+    return dict(dram=capacity, web_stack=web_stack, static=static, system_stacks=stacks, audio_stack=audio_stack,
                 protection_stack=protection_stack, diagnostic_stacks=diagnostic_stacks,
                 dma=dma, remaining=free,
                 reserve=MIN_FREE, margin=free - MIN_FREE)
@@ -130,7 +131,7 @@ def describe(board, commit):
     if board == LAUNCHER:
         require(not re.search(r"^ +0x[0-9a-f]+ +(esp_ota_(begin|write|end|set_boot_partition|mark_app_valid_cancel_rollback)|roomtone_update)$", link, re.M),
                 "Launcher must not self-update")
-    for symbol in (entry, "roomtone_audio", "roomtone_protect", "roomtone_process",
+    for symbol in (entry, "roomtone_web", "httpd_ssl_start", "roomtone_audio", "roomtone_protect", "roomtone_process",
                    "i2s_channel_read", "i2s_channel_write", "i2c_master_transmit_receive"):
         require(re.search(rf"^ +0x[0-9a-f]+ +{symbol}$", link, re.M), f"missing {symbol}")
     for other, (_, excluded, _) in BOARDS.items():
