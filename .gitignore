@@ -1,0 +1,27 @@
+# 本地采样、配置、设备与构建产物
+*.wav
+*.flac
+*.pcm
+*.m4a
+*.mp3
+*.ogg
+*.aac
+*.raw
+recordings/
+captures/
+private/
+.local/
+.env
+.env.*
+*.pem
+*.key
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+.venv/
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.DS_Store
