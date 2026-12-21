@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -48,7 +49,11 @@ struct FakeBus {
     std::uint64_t generation{};
     Completion next{};
     Reason write_error{};
-    unsigned acquired{}, released{};
+    unsigned acquired{}, released{}, nonzero_writes{};
+    Block written{};  // final values handed to TX, for timeline checks
+    bool short_write{};
+    std::uint64_t us{};                 // Guard clock for deadline checks
+    std::function<void()> on_read;       // inject revocation while read blocks
 
     bool open(std::uint64_t id) {
         assert(!active && !leased && !rx.enabled && !tx.enabled);
@@ -60,15 +65,20 @@ struct FakeBus {
     Completion read() {
         assert(active && !leased);
         trace += 'R';
+        if (on_read) on_read();
         leased = next.input != nullptr;
         if (leased) ++acquired;
         return next;
     }
+    std::uint64_t now() const { return us; }
     Reason write(const Block& block) {
         assert(active && leased);
         trace += 'W';
-        zero(block);
-        return write_error;
+        written = block;
+        const Reason error = short_write ? Reason::disconnected : write_error;
+        // Count only blocks the bus actually accepted.
+        if (error == Reason::none && block != Block{}) ++nonzero_writes;
+        return error;
     }
     void release(const Block* block) {
         assert(leased && block == next.input);
@@ -228,11 +238,172 @@ void regression() {
     assert(port.reset() && bus.released == bus.acquired);
 }
 
+// #45: only the current block's authorized Dispatch output may reach TX, and
+// only after session, absolute-time, epoch and deadline re-checks.
+// A bus without a clock can never confirm a deadline: zero, refused, running.
+struct NoClockBus {
+    Block in{};
+    std::uint64_t count{};
+    bool open(std::uint64_t) { return true; }
+    Completion read() { return {1, count++, &in, Reason::none, 0}; }
+    Reason write(const Block&) { return Reason::none; }
+    void release(const Block*) {}
+    bool disable() { return true; }
+    bool clear() { return true; }
+};
+static_assert(!has_clock<NoClockBus>::value && has_clock<FakeBus<atoms3r::Board>>::value);
+void no_clock() {
+    NoClockBus bus;
+    Duplex<NoClockBus> port(bus);
+    Block offer{};
+    offer.fill(0.5f);
+    assert(port.start(3) && port.tick(Permit{3, 0, ~0ULL, true, 0}, offer));
+    assert(port.status().running && port.status().denied && port.status().refusal == Refusal::late);
+    assert(port.status().applied_blocks == 0 && port.frame().output == Block{});
+    assert(port.tick(Permit{3, 128, 0, false, 0}, Block{}) && !port.status().denied);
+    assert(port.reset() && port.status().digital_clear);
+}
+template<class Board>
+void authorized() {
+    static_assert(to_i32(0.5f) == 0x40000000 && to_i32(-0.5f) == -0x40000000);
+    static_assert(to_i32(2) == full_scale && to_i32(-2) == -full_scale);
+    Block wave{};
+    std::array<std::int32_t, 256> slots{};
+    for (int i = 0; i < 128; ++i) wave[i] = (i - 64) / 128.0f;
+    stereo(wave, slots);
+    for (int i = 0; i < 128; ++i) {
+        assert(slots[2*i] == (i - 64) * (1 << 24));
+        assert(slots[2*i+1] == slots[2*i]);
+    }
+    assert(to_i32(std::numeric_limits<float>::quiet_NaN()) == 0);
+    assert(to_i32(std::numeric_limits<float>::infinity()) == 0);
+    assert(to_i32(-0.0f) == 0 && to_i32(1.0f - 1e-5f) < full_scale);
+    FakeBus<Board> bus;
+    Duplex<FakeBus<Board>> port(bus);
+    Block offer{};
+    for (unsigned i = 0; i < offer.size(); ++i) offer[i] = 0.25f * float(int(i % 7) - 3);
+    const Block zero_block{};
+    const auto granted = [&](std::uint64_t session, std::uint64_t first, bool active = true) {
+        return Permit{session, first, bus.us + 8000, active, port.epoch()};
+    };
+    auto tick = [&](const Permit& p, const Block& o, std::uint64_t seq) {
+        bus.next = {bus.generation, seq, &offer, Reason::none, 0};
+        bus.trace.clear();
+        return port.tick(p, o);
+    };
+    auto locked = [&](Reason reason, Refusal refusal) {
+        assert(!port.status().running && port.status().reason == reason);
+        assert(port.status().digital_clear && port.status().denied && port.status().refusal == refusal);
+        assert(!port.bound() && bus.acquired == bus.released);
+        zero(port.frame().output);
+    };
+    // Default start: session 0 can never carry a non-zero block, whatever the permit.
+    assert(port.reset() && port.start() && !port.start(1));
+    assert(tick(granted(0, 0), offer, 0) && bus.written == zero_block);
+    assert(tick(granted(1, 128), offer, 1) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::session && port.status().applied_blocks == 0 && !port.bound());
+    assert(port.reset());
+    // Authorized open. Listening begins at absolute sample 1000, not zero.
+    assert(port.start(7) && port.status().session == 7 && !port.bound());
+    assert(tick(Permit{7, 1000, 8000, false, 0}, offer, 0) && bus.trace == "RWF");
+    assert(bus.written == zero_block && port.bound() && port.origin() == 1000);
+    assert(port.status().refusal == Refusal::inactive);
+    // Relative frame 1 is absolute 1128. This is the only permit that fits.
+    assert(tick(granted(7, 1128), offer, 1) && bus.written == offer && bus.trace == "RWF");
+    assert(!port.status().denied && port.status().applied_blocks == 1 && port.status().applied_first == 128);
+    assert(port.frame().output == offer && port.status().applied_peak == 0.75f);
+    // Stale (previous block), other session, and naive relative==absolute all write zero.
+    assert(tick(granted(7, 1000), offer, 2) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::time && port.status().applied_blocks == 1);
+    assert(tick(granted(8, 1384), offer, 3) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::session);
+    assert(tick(granted(7, 512), offer, 4) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::time);
+    assert(tick(granted(7, 0), offer, 5) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::time);
+    // Zero offers are never "denied" and never check the deadline.
+    bus.us = 1'000'000;
+    assert(tick(Permit{7, 777, 0, false, 0}, zero_block, 6) && bus.written == zero_block);
+    assert(!port.status().denied && port.status().refusal == Refusal::none);
+    bus.us = 0;
+    // Non-finite offer never reaches TX and does not stop the port.
+    Block bad = offer;
+    bad[5] = std::numeric_limits<float>::quiet_NaN();
+    assert(tick(granted(7, 1000 + 7 * 128), bad, 7) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::value && port.status().running);
+    bad[5] = std::numeric_limits<float>::infinity();
+    assert(tick(granted(7, 1000 + 8 * 128), bad, 8) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::value && port.status().applied_blocks == 1);
+    // Late non-zero block: the read returned after the deadline. Lock, never write.
+    bus.us = 8000;
+    assert(!tick(Permit{7, 1000 + 9 * 128, 8000, true, port.epoch()}, offer, 9) && bus.trace == "RDFC");
+    locked(Reason::timeout, Refusal::late);
+    bus.us = 0;
+    assert(bus.nonzero_writes == 1);
+    // Revocation while the read blocks (protection locked after compute, before
+    // commit): epoch changed, the old block is never written, port locks.
+    assert(port.reset() && port.start(7));
+    assert(tick(Permit{7, 3000, 8000, false, 0}, offer, 0) && port.origin() == 3000);
+    bus.on_read = [&] { port.revoke(); };
+    assert(!tick(granted(7, 3128), offer, 1) && bus.trace == "RDFC");
+    locked(Reason::gap, Refusal::revoked);
+    bus.on_read = nullptr;
+    // Revocation landed before this tick began: the queued request's permit was
+    // issued under the previous epoch. Lock, never write.
+    const auto previous = port.epoch();
+    assert(port.reset() && port.start(7) && port.epoch() != previous);
+    assert(tick(Permit{7, 5000, 8000, false, port.epoch()}, offer, 0) && port.origin() == 5000);
+    port.revoke();  // protection locked while the request sat in the slot
+    assert(!tick(Permit{7, 5128, 8000, true, port.epoch() - 1}, offer, 1) && bus.trace == "RDFC");
+    locked(Reason::gap, Refusal::revoked);
+    // A revoke between ticks with no read in flight is harmless: the next
+    // reset invalidates the epoch and a fresh binding is required.
+    assert(bus.nonzero_writes == 1);
+    // Submit failure after a valid permit: reported as not applied.
+    assert(port.reset() && port.start(7));
+    bus.write_error = Reason::disconnected;
+    assert(!tick(granted(7, 0), offer, 0) && bus.trace == "RWDFC");
+    locked(Reason::disconnected, Refusal::written);
+    assert(port.status().applied_blocks == 0 && port.status().applied_first == 0);
+    bus.write_error = Reason::none;
+    // Short write (fewer bytes than one block) is a transport fault, not a partial frame.
+    assert(port.reset() && port.start(7));
+    bus.short_write = true;
+    assert(!tick(granted(7, 0), offer, 0) && bus.trace == "RWDFC");
+    assert(port.status().reason == Reason::disconnected && bus.acquired == bus.released);
+    bus.short_write = false;
+    // No pre-play: an offer is consumed in its own tick only, and a denied
+    // offer leaves nothing behind for the next granted one to replay.
+    assert(port.reset() && port.start(7));
+    assert(tick(granted(7, 40, false), offer, 0) && bus.written == zero_block);
+    assert(tick(revoked, offer, 1) && bus.written == zero_block);
+    assert(port.status().refusal == Refusal::inactive);
+    assert(tick(granted(7, 40 + 256), zero_block, 2) && bus.written == zero_block);
+    assert(tick(granted(7, 40 + 384), offer, 3) && bus.written == offer);
+    assert(port.status().applied_blocks == 1 && port.status().applied_first == 384);
+    assert(bus.nonzero_writes == 2);
+    assert(port.reset() && bus.released == bus.acquired);
+    // run_output binds the session on start and feeds the same checks.
+    Snapshot s{};
+    assert(run_output(port, Action::start, Permit{9, 0, 0, true, port.epoch()}, offer, s) && s.status.running);
+    bus.next = {bus.generation, 0, &offer, Reason::none, 0};
+    assert(run_output(port, Action::tick, granted(9, 0), offer, s) && bus.written == offer);
+    assert(s.status.applied_blocks == 1 && s.frame->output == offer && s.status.session == 9);
+    bus.next.sequence = 1;
+    assert(run_output(port, Action::tick, granted(9, 999), offer, s) && bus.written == zero_block);
+    assert(s.status.denied && s.status.refusal == Refusal::time);
+    assert(run_output(port, Action::reset, revoked, offer, s) && s.status.digital_clear);
+    zero(s.frame->output);
+}
+
 int main() {
+    no_clock();
     codec<atoms3r::Board>();
     regression<atoms3r::Board>();
-    std::puts("atoms3r_v1b_a166: 7500 silent blocks, codec, clock, stale DMA, gaps and cleanup OK");
+    authorized<atoms3r::Board>();
+    std::puts("atoms3r_v1b_a166: 7500 silent blocks, codec, clock, stale DMA, gaps, cleanup and permitted output OK");
     codec<cardputer_adv::Board>();
     regression<cardputer_adv::Board>();
-    std::puts("cardputer_adv: 7500 silent blocks, codec, clock, stale DMA, gaps and cleanup OK");
+    authorized<cardputer_adv::Board>();
+    std::puts("cardputer_adv: 7500 silent blocks, codec, clock, stale DMA, gaps, cleanup and permitted output OK");
 }

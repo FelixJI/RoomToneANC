@@ -27,7 +27,7 @@ docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5
 [Atom 入口](../firmware/board/a166.h) `atoms3r::a166_run_muted` 与 [ADV 入口](../firmware/board/cardputer_adv/board.h) `cardputer_adv::cardputer_adv_run_muted` 均接收 [audio::Action 和 audio::Snapshot&](../firmware/audio/port.h)，每次执行一个动作，返回本次操作是否成功，交付状态副本与借用至下次调用的只读帧。
 
 1. 明确授权后才可调用 `Action::start`。后端初始化时分配每方向 3 个 1024 字节 DMA 块，实时阶段使用固定缓冲。初始化失败同样撤出。
-2. `Action::tick` 同步读取一块，检查代号、序号和输入，再写一块数字零，最后释放借用。每方向单声道 16 kHz，每块 128 点、8 ms。首块序号和首采样计数均为零，仅完整成功才递增。读写超时各 16 ms，短传输或队列溢出锁止。真实序号由本代同步读计数产生，溢出中断只置标志，不移交帧。
+2. `Action::tick` 同步读取一块，检查代号、序号和输入，再写一块数字零，最后释放借用。每方向单声道 16 kHz，每块 128 点、8 ms。首块序号和首采样计数均为零，仅完整成功才递增。`open` 在启动时钟后预热一个周期，之后读写超时各 2 ms（FreeRTOS 1 kHz），均短于一个保护周期；短传输、超时或队列溢出锁止。真实序号由本代同步读计数产生，溢出中断只置标志，不移交帧。
 3. `Action::reset` 停止 TX 后停止 RX，归还已借块、清空公共帧和暂存，销毁 DMA 通道及队列。故障自动走相同撤出路径，保留完成计数，拒绝 tick 和 start，人工复位才清除锁止与计数。禁用或清理失败报告 cleanup，复位重试成功前不能重开。重复复位不会重复释放。
 
 `digital_clear` 仅确认没有在途 DMA 和可复播的帧。运行中即使提交零块也为假。[IDF 驱动](https://github.com/espressif/esp-idf/blob/v5.4.3/components/esp_driver_i2s/i2s_common.c)重新分配零初始化的 DMA 环，TX 启用发送后清零。旧环销毁不承诺释放后的 RAM 已安全擦除。物理静音和声学尾音须独立验证。
@@ -37,3 +37,16 @@ docker run --pull never --rm --network none -v "${PWD}:/src:ro" espressif/idf:v5
 [假总线测试](../tests/audio/test.cpp)对每种板级配置注入编解码器逐次写失败与 RX 已就绪但 TX 时钟启动失败，检查禁用、清空和故障锁止。每板各连续 7500 块不读取状态，逐块比对输入、零输出、序号与采样计数。轨迹中 O/R/W/F/D/C 分别代表初始化、读、写、释放、禁用、清空。正常块 RWF，初始化失败 ODC，旧代首块 RDFC，断流 RDC，写失败 RWDFC。清理失败时还检查再次复位和禁止重启。
 
 主机注入的处理耗时超过 8000 µs 会锁止。真实后端只检测传输错误、超时和溢出，尚无板上处理耗时、任务挂起独立保护、DMA 时序、物理静音或现场证据。
+
+## 授权输出接入点（#45）
+
+默认后端不变：`run_muted` 以 `session = 0` 打开端口，任何非零块都不会写入 TX。集成路径新增 [output.h](../firmware/audio/output.h) 的 `Permit` 与 `run_output`，串行所有者在**同一次** `tick(permit, offer)` 里读帧、复核并写块，不排队、不预播：
+
+- `Permit{session, first, deadline, active, epoch}` 由保护所有者从当前块 Ticket 派生（[scheduler.h](../firmware/runtime/scheduler.h)），随 Request 值拷贝。`start(session)` 绑定授权会话；相对帧 0 由该请求的绝对 `first` 绑定一次，之后只接受 `first == origin + frame.first_sample`，首次监听不从零开始也能对齐。
+- 读返回后、提交前重新核对：保护任务在任何 Locked/Muted 刻度调用 `*_revoke_output()` 原子递增代次，签发时读入 `epoch`；阻塞读期间被撤权、或请求在槽内期间已撤权（签发代次落后）都锁止（gap），旧块绝不写入。非零块达到或超过 `deadline` 锁止（timeout）；无时钟的总线一律拒绝非零块。会话、时间、NaN/饱和外或未激活的 offer 写零并记 `refusal`。
+- TX 写入前按板型转为 32 位立体声，两槽同一样本，±1 以外饱和不回绕，非有限值拒绝，转换兜底为零。
+- 反馈：`Status` 的 `applied_blocks`、`applied_peak`、`applied_first` 只在总线确认成功后更新，`denied/refusal` 覆盖拒绝、撤权、迟到与提交失败（`written`）；Guard 收到 `output_denied` 即锁止。均为数字证据，不代表声学输出。
+
+硬件仍禁用：`IdFPort::compute` 只在 Scheduler 产生请求时调用 `roomtone_audio_output`，而 `Signals.ready` 没有已核实的适配器，Guard 停留在 Muted，不会发出请求也不会调用 `Action::start`。#46 需提供已核实的路径/面板就绪信号与显式启动授权，接线点为 `roomtone_audio_output`、`*_run_output` 与 `*_revoke_output`，均已在固件入口中定义。
+
+主机反例见 [假总线测试](../tests/audio/test.cpp) 的 `authorized` 与 `no_clock`：旧块、他会话、相对当绝对、读中撤权、迟到、NaN、提交失败、短写、跨代重开与默认 session 0 均写零或锁止，并检查最终写入值、轨迹与计数。

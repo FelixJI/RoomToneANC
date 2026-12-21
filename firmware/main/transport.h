@@ -3,6 +3,7 @@
 #include "es8311.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <atomic>
@@ -67,9 +68,11 @@ struct Channel {
 template<class Board>
 class I2s {
     static constexpr unsigned descriptors = 3;
+    // FreeRTOS runs at 1 kHz. Every blocking transfer must stay well inside
+    // one 8 ms protection period so a stall is detected, not waited out.
+    static constexpr unsigned transfer_ms = 2;
     using Stereo = std::array<int32_t, audio::Block{}.size() * 2>;
-    static constexpr Stereo silence{};
-    Stereo raw_{};
+    Stereo raw_{}, play_{};
     audio::Block input_{};
     Channel tx_, rx_;
     i2c_master_bus_handle_t bus_{};
@@ -132,12 +135,16 @@ public:
         generation_ = generation;
         sequence_ = 0;
         overflow_.store(false);
-        return es8311::start(rx_, tx_, codec_);
+        if (!es8311::start(rx_, tx_, codec_)) return false;
+        // Prime the RX ring with one block so every later read can use the
+        // short timeout. The TX ring is zero-filled and stays silent meanwhile.
+        vTaskDelay(pdMS_TO_TICKS(audio::period_us / 1000) + 1);
+        return true;
     }
 
     audio::Completion read() {
         size_t bytes{};
-        const auto result = i2s_channel_read(rx_.handle, raw_.data(), sizeof(raw_), &bytes, 16);
+        const auto result = i2s_channel_read(rx_.handle, raw_.data(), sizeof(raw_), &bytes, transfer_ms);
         const auto error = transfer(result, bytes);
         if (error != Reason::none) return {generation_, sequence_, nullptr, error};
         for (size_t i = 0; i < input_.size(); ++i)
@@ -145,13 +152,22 @@ public:
         return {generation_, sequence_++, &input_, Reason::none};
     }
 
-    Reason write(const audio::Block& block) {
-        for (float sample : block)
-            if (sample != 0) return Reason::invalid;
+    Reason write_checked(const audio::Block& block, const audio::Permit* permit,
+                         const std::atomic<unsigned>& epoch) {
+        audio::stereo(block, play_);
+        if (permit && (now() + transfer_ms * 1000 >= permit->deadline ||
+                       overflow_.load() || epoch.load() != permit->epoch)) {
+            play_.fill(0);
+            return Reason::timeout;
+        }
         size_t bytes{};
-        const auto result = i2s_channel_write(tx_.handle, silence.data(), sizeof(silence), &bytes, 16);
+        const auto result = i2s_channel_write(tx_.handle, play_.data(), sizeof(play_), &bytes, transfer_ms);
+        play_.fill(0);
         return transfer(result, bytes);
     }
+
+    // Guard clock for the pre-commit deadline check.
+    std::uint64_t now() const { return esp_timer_get_time(); }
 
     void release(const audio::Block*) {
         input_.fill(0);
@@ -178,10 +194,41 @@ public:
     }
 };
 
+// One bus and one port per board for the whole process. The serial owner
+// alone calls step/step_output; the protection owner alone calls revoke_output.
+template<class Board>
+struct Port {
+    I2s<Board> bus;
+    audio::Duplex<I2s<Board>> duplex{bus};
+    static Port& instance() {
+        static Port port;
+        return port;
+    }
+};
+
 template<class Board>
 bool step(audio::Action action, audio::Snapshot& result) {
-    static I2s<Board> bus;
-    static audio::Duplex<I2s<Board>> port(bus);
-    return audio::run_muted(port, action, result);
+    auto& port = Port<Board>::instance();
+    return audio::run_muted(port.duplex, action, result);
+}
+
+// Protection owner, any task. Atomically withdraws every outstanding permit;
+// the serial owner locks the port if a read was in flight.
+template<class Board>
+void revoke_output() {
+    Port<Board>::instance().duplex.revoke();
+}
+
+// Protection owner reads the generation when it issues a permit.
+template<class Board>
+std::uint64_t output_epoch() {
+    return Port<Board>::instance().duplex.epoch();
+}
+
+template<class Board>
+bool step_output(audio::Action action, const audio::Permit& permit, const audio::Block& offer,
+                 audio::Snapshot& result) {
+    auto& port = Port<Board>::instance();
+    return audio::run_output(port.duplex, action, permit, offer, result);
 }
 }  // namespace transport
