@@ -44,7 +44,9 @@ function bridge(origin) {
   return {call,close:()=>child.stdin.end()};
 }
 async function test(home) {
-  const server=https.createServer(identity(home));
+  const tls=identity(home);
+  const server=https.createServer(tls);
+  const foreign=https.createServer(tls,(_req,res)=>res.end('<title>second origin</title>'));
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   const origin='https://127.0.0.1:'+server.address().port;
@@ -90,19 +92,24 @@ async function test(home) {
       assert.equal(response.status(),status);
 
     }
-    async function pair() {
-      const pin=await call('pair');
+    async function pair(current) {
+      const pin=current || await call('pair');
       await page.fill('#code',pin);
       await press(page,'/pair','button[type=submit]',200);
       await page.waitForSelector('#desk');
       return pin;
     }
-    const code=await pair();
-    await page.waitForFunction(()=>document.querySelector('#mode').textContent==='仅监听');
-    await other.goto('data:text/html,<title>isolated</title>');
+    const code=await call("pair");
+    // Different port, same loopback address space. Chromium need not grant
+    // public-to-private network permission before the Origin check can run.
+    foreign.listen(0,'127.0.0.1');
+    await once(foreign,'listening');
+    await other.goto('https://127.0.0.1:'+foreign.address().port);
     const [cross]=await Promise.all([other.waitForResponse(origin+'/pair'),
-      other.evaluate(url=>fetch(url,{method:'POST',mode:'no-cors',body:'invalid'}).then(()=>true).catch(()=>false),origin+'/pair')]);
+      other.evaluate(([url,body])=>fetch(url,{method:'POST',mode:'no-cors',body}).then(()=>true),[origin+'/pair',code])]);
     assert.equal(cross.status(),403);
+    await pair(code);
+    await page.waitForFunction(()=>document.querySelector('#mode').textContent==='仅监听');
     await other.goto(origin);
     await other.fill('#code',code);
     await press(other,'/pair','button[type=submit]',403);
@@ -129,6 +136,8 @@ async function test(home) {
     console.log('Verified loopback TLS, firmware handler, two clients, replay, physical confirmation, stop, revoke and expiry');
   } finally {
     if(browser) await browser.close();
+    foreign.close();
+    foreign.closeAllConnections();
     server.close();
     server.closeAllConnections();
     close();
