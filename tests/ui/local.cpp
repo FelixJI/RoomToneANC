@@ -91,6 +91,12 @@ int main() {
     // A queued Enter older than the completed draw never confirms.
     assert(r.press(11) == Mode::Listening);
     r.settle();
+    r.key(128 + 51, Stamp(r.completed - 1));
+    assert(!r.tick().key); // queued recording request predates draw
+    r.key(51); r.tick();
+    r.key(128 + 51, Stamp(r.completed + 1));
+    assert(r.tick().key == 128 + 51);
+    r.key(51); r.tick();
     r.key(128 + 67, Stamp(r.completed - 1));
     r.tick();
     assert(r.guard.mode() == Mode::Listening);

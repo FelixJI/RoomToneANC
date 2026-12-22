@@ -42,7 +42,32 @@ int main() {
     p.mount=1;
     p.show=true;
     assert(!tick(Record::Start)); // still held
-    assert(io.display(now,true,[](ui::Text t){return std::strstr(t.lines,"unknown")!=nullptr;}));
+    HistoryDisplay screen;
+    ui::Frame frame{};
+    frame.lit=true;
+    frame.choice=ui::Choice::History;
+    frame.revision=7;
+    frame.sampled=now;
+    auto paint=[&](bool success,bool details) {
+        auto text=ui::render(frame);
+        unsigned calls=0;
+        assert(screen.draw(io,frame,text,[&](const char* lines,bool lit) {
+            ++calls;
+            assert(lit && (std::strstr(lines,"Battery unknown")!=nullptr)==details);
+            return success;
+        })==success);
+        assert(calls==1);
+    };
+    paint(true,true);
+    frame.sampled=now+8000;
+    paint(true,true);
+    ++frame.revision;
+    paint(true,false);
+    now+=audio::rate;
+    assert(!tick());
+    frame.sampled=now;
+    paint(false,true);
+    assert(owner.tick(now+1,snap,p).display_drops==1);
     assert(!tick() && !io.sd());
     assert(tick(Record::Start) && io.sd());
     assert(disk.files.at(1)=="sentinel" && disk.files.at(2)=="0,1000,1\n");

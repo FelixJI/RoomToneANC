@@ -251,7 +251,7 @@ struct IdFPort {
         local::signals(sample, signals);
         roomtone_protect(sample, signals, result, out);
 #if ROOMTONE_cardputer_adv
-        adv_diag::publish(sample,signals,out,guard.estimate());
+        adv_diag::publish(sample,signals,out,guard.estimate(),guard.history_revision());
 #endif
         local::publish(out);
     }

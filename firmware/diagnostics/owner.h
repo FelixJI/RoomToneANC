@@ -8,7 +8,6 @@
 #include "../audio/port.h"
 #include <atomic>
 #include <cstring>
-#include <utility>
 #include <type_traits>
 #include <utility>
 #if defined(ROOMTONE_cardputer_adv) && !ROOMTONE_cardputer_adv
@@ -248,5 +247,35 @@ private:
     Handle open_{};
     Mount open_mount_{};
     unsigned next_slot_{};
+};
+// Display-task state. A cached line belongs only to this revision.
+struct HistoryDisplay {
+    ui::Text last{};
+    ui::Sample revision{}, sampled{};
+    template<class IO,class Paint>
+    bool draw(IO& io,const ui::Frame& frame,ui::Text& text,Paint paint) {
+        const bool show=frame.lit && frame.choice==ui::Choice::History;
+        if(!show || frame.revision!=revision || frame.sampled-sampled>=audio::rate)
+            last={};
+        bool painted=false, success=false;
+        auto render=[&] {
+            const auto used=std::strlen(text.lines), n=std::strlen(last.lines);
+            if(n && used+n+2<=sizeof text.lines) {
+                text.lines[used]='\n';
+                std::memcpy(text.lines+used+1,last.lines,n+1);
+            } else if(n) return false;
+            return paint(text.lines,frame.lit);
+        };
+        io.display(frame.sampled,show,[&](const ui::Text& detail) {
+            last=detail;
+            sampled=frame.sampled;
+            revision=frame.revision;
+            painted=true;
+            success=render();
+            if(!success) last={};
+            return success;
+        });
+        return painted ? success : render();
+    }
 };
 } // namespace diagnostics

@@ -77,6 +77,9 @@ inline void keys_loop(void*) {
 
 inline void display_loop(void*) {
     Lcd lcd;
+#if ROOMTONE_cardputer_adv
+    diagnostics::HistoryDisplay history;
+#endif
     bool ok = lcd.start();
     if (!ok) display_failed = true;
     while (running && ok) {
@@ -86,10 +89,12 @@ inline void display_loop(void*) {
         if (current_sample.load() - unsigned(frame.sampled) >= 16000) continue;
         ui::Text text = ui::render(frame);
 #if ROOMTONE_cardputer_adv
-        adv_diag::decorate(frame,text);
+        const bool complete=history.draw(adv_diag::consumers,frame,text,
+            [&](const char* lines,bool lit) {return lcd.paint(lines) && lcd.backlight(lit);});
+#else
+        const bool complete=lcd.paint(text.lines) && lcd.backlight(frame.lit);
 #endif
-        if (!lcd.paint(text.lines)) { display_failed = true; break; }  // incomplete draw: no receipt
-        if (!lcd.backlight(frame.lit)) { display_failed = true; break; }
+        if (!complete) { display_failed = true; break; }
         if (frame.lit && current_sample.load() - unsigned(frame.sampled) < 16000)
             screen.displayed(frame.revision, stamp());
     }

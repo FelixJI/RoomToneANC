@@ -188,7 +188,7 @@ public:
                     trusted_ = releasing_ == 0;
                     for (unsigned i = 0; i < Keys::size; ++i) if (!x_.keys.pop(event)) break;
                 } else if (x_.keys.pop(event) && !dropping_ &&
-                           !(event.raw == Keys::enter && shown_ && !before(shown_at_, event.stamp))) {
+                           !((event.raw == Keys::enter || event.raw == 128+51) && shown_ && !before(shown_at_, event.stamp))) {
                     t.key = event.raw;
                 }
             }

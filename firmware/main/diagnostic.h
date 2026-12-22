@@ -19,8 +19,7 @@ inline std::atomic<unsigned> mounted{};
 inline std::atomic<int> battery{-1};
 inline std::atomic<bool> parked{true}, clean{true};
 inline TaskHandle_t task{};
-inline bool history{}, held{};
-inline ui::Sample revision{};
+inline bool held{};
 
 inline void worker(void*) {
     unsigned last{};
@@ -48,8 +47,7 @@ inline bool start() {
     owner.~Owner();
     new (&owner) Owner{};
     consumers.forget();
-    history=held=false;
-    revision=0;
+    held=false;
     battery=-1;
     card.generation=roomtone_card_generation;
     if (!card.generation && !roomtone_battery_percent) return true;
@@ -62,17 +60,13 @@ inline bool start() {
 // Protection task after Guard. Scan 51 starts only on a displayed History
 // page. Stop (55) and panel failure are independent of display progress.
 inline void publish(ui::Sample now,const runtime::Signals& s,const runtime::Dispatch& out,
-                    const roomtone::Estimate& estimate) {
-    if(out.draw) {
-        history=out.frame.lit && out.frame.choice==ui::Choice::History;
-        revision=out.frame.revision;
-    }
+                    const roomtone::Estimate& estimate,ui::Sample revision) {
     Peripherals p{};
     p.reboot=s.reboot;
 #if ROOMTONE_LAUNCHER
     p.reboot |= out.exit_requested;
 #endif
-    p.show=history && s.panel_ok;
+    p.show=revision && s.panel_ok;
     p.battery=battery.load();
     p.mount=mounted.load();
     p.mounted=p.mount && card.generation && card.generation()==p.mount;
@@ -84,16 +78,6 @@ inline void publish(ui::Sample now,const runtime::Signals& s,const runtime::Disp
     if(!s.panel_ok || s.stop || s.key==128+55 || out.ticket.mode==ui::Mode::Locked)
         p.record=Record::Stop;
     owner.tick(now,snapshot(out.ticket.mode,estimate),p);
-}
-inline void decorate(const ui::Frame& frame,ui::Text& text) {
-    consumers.display(frame.sampled,frame.lit && frame.choice==ui::Choice::History,
-        [&](const ui::Text& detail) {
-            const size_t used=std::strlen(text.lines), n=std::strlen(detail.lines);
-            if (used+n+2>sizeof text.lines) return false;
-            text.lines[used]='\n';
-            std::memcpy(text.lines+used+1,detail.lines,n+1);
-            return true;
-        });
 }
 // After both scheduler owners and the display have joined, retire all
 // outstanding tickets before re-entry. No detached consumer survives.
