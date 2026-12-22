@@ -230,6 +230,8 @@ def assess(data):
         trigger, last, zero = [number(stop, k, kind, integer=True) for k in ("trigger", "last", "zero")]
         if any(n is not None and n < 0 for n in (trigger, last, zero)):
             failures.append(kind + " 相对样本为负")
+        if trigger is not None and last is not None and last - trigger >= limit:
+            failures.append(kind + " 归零期限到达时仍有非零样本")
         if last is not None and zero is not None and last >= zero:
             failures.append(kind + " 末个非零样本未早于归零")
         if trigger is not None and zero is not None and not 0 <= zero - trigger <= limit:

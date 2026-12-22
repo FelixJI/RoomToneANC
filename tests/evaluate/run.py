@@ -366,7 +366,13 @@ class Bench(unittest.TestCase):
             stop = data["stops"][kind]
             stop.update(trigger=10, last=9+limit, zero=10+limit)
             self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+            del stop["zero"]
+            self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
             stop["last"] += 1
+            report = bench.assess(data)
+            self.assertEqual(report["verdict"], "FAIL")
+            self.assertIn(kind + ".zero", report["missing"][0])
+            stop["zero"] = 10 + limit
             self.assertEqual(bench.retest(data), "FAIL")
             stop["zero"] += 1
             del stop["last"]
