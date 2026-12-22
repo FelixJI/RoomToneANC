@@ -125,8 +125,8 @@ extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals
 #endif
 #if ROOMTONE_INTEGRATED
                     [&] {
-                        if (web::port.exclusive || out.maintenance || gated.reboot ||
-                            !audio_start.request(out.ticket, proof, backend_epoch())) {
+                        if (web::port.exclusive ||
+                            !audio_start.request_after_guard(guard, signals, out, proof, backend_epoch())) {
                             audio_start.cancel();
                             backend_revoke();
                         }

@@ -1,4 +1,8 @@
 #include "../../firmware/main/local_proof.h"
+#include "../../firmware/main/audio_start.h"
+#if ROOMTONE_LAUNCHER
+#include "../../firmware/main/launcher.h"
+#endif
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -186,6 +190,12 @@ void matrix() {
 
 struct Integrated : Rig {
     runtime::Guard<ui::Adv> guard;
+    runtime::AudioStart owner;
+#if ROOMTONE_LAUNCHER
+    launcher::Lifecycle lifecycle;
+#endif
+    unsigned starts{}, resets{};
+    bool permitted = true;
     runtime::Result result{};
     runtime::Dispatch out{};
     Integrated() : Rig(true) {
@@ -199,7 +209,37 @@ struct Integrated : Rig {
         poll();
         const auto at = now;
         auto s = read();
-        guard.tick(at, s, &result, out);
+        auto gated = s;
+        runtime::StartEvidence evidence{guard.snapshot().session, permitted, true};
+#if ROOMTONE_LAUNCHER
+        if (!lifecycle.view().accept_commands || !s.path_verified) evidence = {};
+#endif
+        if (!s.ready || !s.panel_ok) evidence = {};
+        const auto epoch = [] { return 1u; };
+        owner.gate(guard.snapshot(), evidence, epoch(), gated);
+#if ROOMTONE_LAUNCHER
+        lifecycle.tick(guard, at, gated, &result, out);
+#else
+        guard.tick(at, gated, &result, out);
+#endif
+        if ((guard.mode() == ui::Mode::Muted || guard.mode() == ui::Mode::Locked) &&
+            !owner.request_after_guard(guard, s, out, evidence, epoch())) owner.cancel();
+        audio::Frame silence{};
+        auto backend = [&](audio::Action action, const audio::Permit& permit,
+                           const audio::Block&, audio::Snapshot& snap) {
+            assert(action == audio::Action::start || action == audio::Action::reset);
+            starts += action == audio::Action::start;
+            resets += action == audio::Action::reset;
+            snap.frame = &silence;
+            snap.status.session = permit.session;
+            snap.status.running = action == audio::Action::start;
+            return true;
+        };
+#if ROOMTONE_LAUNCHER
+        lifecycle.service_audio(owner, backend, epoch);
+#else
+        owner.service(backend, epoch);
+#endif
         proof.publish(out, input, screen);
         if (out.draw) {
             assert(screen.take(frame));
@@ -216,16 +256,20 @@ void dark_before_refresh() {
     assert(r.tick(128 + 25) == ui::Mode::Muted); // ADV 5
     verified = r.proof.round();
     assert(r.tick(25) == ui::Mode::Muted);
-    assert(r.tick() == ui::Mode::Muted && !r.out.draw);
+    assert(r.tick() == ui::Mode::Muted && !r.out.draw && !r.starts);
     assert(r.tick(128 + 5) == ui::Mode::Muted); // wake before next frame
     assert(r.tick(5) == ui::Mode::Muted);
-    do { assert(r.tick() == ui::Mode::Muted); } while (!r.out.draw);
-    assert(r.frame.lit && r.tick() == ui::Mode::Listening);
+    do { assert(r.tick() == ui::Mode::Muted && !r.starts); } while (!r.out.draw);
+    assert(r.frame.lit && r.tick() == ui::Mode::Muted && r.starts == 1);
+    assert(r.tick() == ui::Mode::Listening && r.starts == 1);
+    r.permitted = false;
+    assert(r.tick() == ui::Mode::Locked && r.resets == 1 && r.starts == 1);
 }
 
 void fifo_fault(std::uint8_t failed_register, std::uint8_t count, std::uint8_t status) {
     Integrated r;
     verified = r.proof.round();
+    assert(r.tick() == ui::Mode::Muted && r.starts == 1);
     assert(r.tick() == ui::Mode::Listening);
     r.count = 1; // normal new event after draining
     assert(r.tick() == ui::Mode::Listening);

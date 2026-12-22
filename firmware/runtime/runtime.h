@@ -274,6 +274,7 @@ public:
     ui::Summary summary() const { return trends_.summary(); }
     ui::Point recent(unsigned age) const { return trends_.recent(age); }
     Mode mode() const { return mode_; }
+    bool showing(Sample revision) const { return panel_.showing(revision); }
     bool calibrated() const { return calibrated_; }
     Sample transition() const { return transition_; }
     const char* reason() const { return reason_; }
@@ -338,7 +339,7 @@ public:
         else if (mode_ == Mode::Muted) {
             // Input can change the selection or turn the panel off between
             // throttled frames, including during this very tick.
-            if (s.ready && (!s.require_display || panel_.showing(s.displayed))) {
+            if (s.ready && (!s.require_display || showing(s.displayed))) {
                 config_ = s.config;
                 enter(Mode::Listening, now, "listen");
             }
