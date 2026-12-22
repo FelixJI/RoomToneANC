@@ -161,6 +161,10 @@ def assess(data, commit=None):
             gates[check] = min(status, gates.get(check, status), key=VERDICTS.index)
         previous = counts
 
+    # Board/configuration checks qualify the entire bench. Layout and volume
+    # checks remain separate from digital timing and fault protection.
+    prerequisites = {"C1": ("V5", "V6", "V9", "V10"), "C2": ("V10",),
+                     "C4": ("V6",), "K1": ("V10",)}
     for section in ("items", "timeline"):
         rows = data.get(section, [])
         expected = template[section]
@@ -169,26 +173,31 @@ def assess(data, commit=None):
         if len(rows) != len(expected):
             missing.append(section + " 数量不符")
         checkpoint()
-        timeline = {(r["check"], r["step"]): r for r in expected} if section == "timeline" else {}
+        def identity(row):
+            return (row.get("check"), row.get("step")) if section == "timeline" else row.get("code")
+
+        def affected(row):
+            if section == "timeline":
+                return (row["check"],)
+            return prerequisites.get(row.get("code"), ())
+
+        references = {identity(row): row for row in expected}
         seen = set()
         for index, row in enumerate(rows):
             label = f"{section}[{index}]"
             _subset(row, expected[0])
-            reference = expected[index] if index < len(expected) else None
-            if section == "timeline":
-                key = row.get("check"), row.get("step")
-                reference = timeline.get(key)
-                if key in seen:
-                    missing.append(label + " 重复步骤")
-                seen.add(key)
+            key = identity(row)
+            reference = references.get(key)
+            if key in seen:
+                missing.append(label + " 重复步骤")
+            seen.add(key)
             if not reference or any(row.get(k) != v for k, v in reference.items()
                                     if k not in ("real", "simulated")):
                 missing.append(label + " 模板不符")
             for column in ("real", "simulated"):
                 value = row.get(column)
                 description = (section == "items" and column == "simulated" and
-                               any(row.get("code") == item["code"] and value == item[column]
-                                   for item in expected))
+                               reference and value == reference[column])
                 if column == "real" and value == "SIMULATED_PASS":
                     raise Refused("禁止生成实机通过记录: 模拟状态只允许在模拟列")
                 if value is not None and value not in STATUS and not description:
@@ -200,14 +209,12 @@ def assess(data, commit=None):
                 elif value != "SIMULATED_PASS":
                     missing.append(f"{label}.{column} 缺证据")
 
-            if section == "timeline" and reference:
-                checkpoint(reference["check"])
-            else:
-                checkpoint()
-        for key, step in timeline.items():
+            checkpoint(*(affected(reference) if reference else ()))
+        for key, step in references.items():
             if key not in seen:
-                missing.append(step["check"] + " " + step["step"] + " 缺项")
-                checkpoint(step["check"])
+                name = " ".join(key) if section == "timeline" else key
+                missing.append(name + " 缺项")
+                checkpoint(*affected(step))
 
     def number(row, key, prefix, integer=False):
         value = row.get(key)

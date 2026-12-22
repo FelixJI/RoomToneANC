@@ -557,6 +557,20 @@ class OfflineReport(unittest.TestCase):
             dict(variant="adv", fault="interrupted", active_slot=0, old_token_rejected=True, muted=True),
         ])
 
+    def test_bench_prerequisites_follow_their_codes(self):
+        for code, gate in (("K1", "V10"), ("C2", "V10"), ("C4", "V6"), ("C1", "V9")):
+            for expected in ("FAIL", "EVIDENCE_MISSING"):
+                with self.subTest(code=code, expected=expected):
+                    data = self.complete()
+                    data["items"].reverse()
+                    item = next(row for row in data["items"] if row["code"] == code)
+                    if expected == "FAIL":
+                        item["simulated"] = "FAIL"
+                    else:
+                        data["items"].remove(item)
+                    result = report.generate(self.commit, self.recovery, [("adv", data)])
+                    self.assertEqual(result["variants"]["adv"]["gates"][gate]["simulated"], expected)
+
     def test_fault_protection_requires_stop_evidence(self):
         for value, expected in (("FAIL", "FAIL"), ("待实测", "EVIDENCE_MISSING")):
             with self.subTest(value=value):
