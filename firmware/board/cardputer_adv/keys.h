@@ -2,6 +2,7 @@
 #include "../../ui/local.h"
 #include "../bus.h"
 #include "board.h"
+#include "fifo.h"
 #include "driver/i2c_master.h"
 #include <cstdint>
 
@@ -56,10 +57,10 @@ public:
         return read(dev_, 0x02, &status, 1) && !(status & 8) && write(dev_, 0x02, 1);
     }
     bool level() const { return true; }
-    bool empty() {
-        std::uint8_t count{}, status{};
-        return read(dev_,0x03,&count,1) && !(count & 15) &&
-               read(dev_,0x02,&status,1) && !(status & 9);
+    cardputer_adv::Fifo fifo() {
+        return cardputer_adv::recheck([this](std::uint8_t reg, std::uint8_t& value) {
+            return read(dev_, reg, &value, 1);
+        });
     }
     bool stop() {
         bool ok = !dev_ || i2c_master_bus_rm_device(dev_)==ESP_OK;

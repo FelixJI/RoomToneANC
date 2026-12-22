@@ -51,6 +51,7 @@ struct Signals {
     // Borrowed only for this tick. The producer can withdraw, never confirm.
     std::atomic<unsigned>* offer{};
     unsigned offer_id{};
+    bool require_display{}; // integrated local input needs a current, lit receipt
 #if ROOMTONE_LAUNCHER
     bool keys_released{}; // full matrix idle and FIFO drained
     bool path_verified{};
@@ -335,7 +336,9 @@ public:
             if (request == ui::Request::Reset) enter(Mode::Muted, now, "reset");
         } else if (!recognized(s.config)) enter(Mode::Locked, now, "config");
         else if (mode_ == Mode::Muted) {
-            if (s.ready) {
+            // Input can change the selection or turn the panel off between
+            // throttled frames, including during this very tick.
+            if (s.ready && (!s.require_display || panel_.showing(s.displayed))) {
                 config_ = s.config;
                 enter(Mode::Listening, now, "listen");
             }

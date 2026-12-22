@@ -69,8 +69,12 @@ inline void keys_loop(void*) {
         vTaskDelay(pdMS_TO_TICKS(10));
         const auto started = stamp();
         const auto round = proof.begin_poll();
-        if (!driver.drain(&exchange.keys, previous) || exchange.keys.lost()) {
-            exchange.fail();
+        bool healthy = driver.drain(&exchange.keys, previous) && !exchange.keys.lost();
+        if (!healthy) exchange.fail();
+#if ROOMTONE_cardputer_adv
+        if (healthy) healthy = proof.matrix(round, roomtone_matrix_idle, driver, exchange);
+#endif
+        if (!healthy) {
             ok = driver.self_test();
             if (ok) exchange.resync(driver.level());
             continue;
@@ -78,9 +82,7 @@ inline void keys_loop(void*) {
         previous = started;
         const bool high = driver.level();
         exchange.beat(high);
-#if ROOMTONE_cardputer_adv
-        proof.matrix(round, roomtone_matrix_idle, driver);
-#else
+#if !ROOMTONE_cardputer_adv
         proof.button(round, high);
 #endif
     }

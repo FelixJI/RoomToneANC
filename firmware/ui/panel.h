@@ -151,6 +151,7 @@ public:
         return true;
     }
     void invalidate() { select(Choice::Status, lit_); }
+    bool showing(Sample revision) const { return lit_ && revision == revision_; }
     void displayed(Sample revision) {
         if (revision == revision_) visible_ = lit_;
     }

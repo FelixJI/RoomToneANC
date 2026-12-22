@@ -1,6 +1,7 @@
 #include "../../firmware/main/local_proof.h"
 #include <cassert>
 #include <iostream>
+#include <string>
 
 namespace {
 unsigned verified{};
@@ -14,8 +15,13 @@ struct Rig {
     ui::local::Exchange exchange;
     ui::local::Input input;
     bool adv;
-    bool fifo_empty = true;
-    bool empty() const { return fifo_empty; }
+    std::uint8_t count{}, status{}, failed_register{};
+    cardputer_adv::Fifo fifo() const {
+        return cardputer_adv::recheck([&](std::uint8_t reg, std::uint8_t& value) {
+            value = reg == 0x03 ? count : status;
+            return reg != failed_register;
+        });
+    }
     ui::Sample now{};
     ui::Frame frame{};
 
@@ -25,9 +31,12 @@ struct Rig {
     }
     void poll(bool high = true, bool (*matrix)() = idle) {
         auto started = proof.begin_poll();
+        if (adv && !proof.matrix(started, matrix, *this, exchange)) {
+            exchange.resync(true); // even immediate repair must leave a fault edge
+            return;
+        }
         exchange.beat(high);
-        if (adv) proof.matrix(started, matrix, *this);
-        else proof.button(started, high);
+        if (!adv) proof.button(started, high);
     }
     runtime::Signals read(local::Proof::Provider provider = path, bool failed = false) {
         runtime::Signals s{{adv ? runtime::Board::Adv : runtime::Board::Atom, 1, audio::rate, 1, 1, 0}};
@@ -146,16 +155,16 @@ void matrix() {
     verified = r.proof.round();
     r.publish(ui::Mode::Muted, 1);
     r.screen.finish(true, 10);
-    r.proof.matrix(previous, idle, r);
+    r.proof.matrix(previous, idle, r, r.exchange);
     assert(!r.read().ready);
     r.poll(true, nullptr);
     assert(!r.read().ready);
     r.poll(true, held);
     assert(!r.read().ready);
-    r.fifo_empty = false;
+    r.count = 1;
     r.poll();
     assert(!r.read().ready);
-    r.fifo_empty = true;
+    r.count = 0;
     r.poll();
     assert(r.exchange.keys.push(128+21, 20) && r.exchange.keys.push(21, 21));
     auto queued = r.read();
@@ -173,6 +182,62 @@ void matrix() {
     r.exchange.fail();
     r.exchange.resync(true);
     assert(!r.read().ready);
+}
+
+struct Integrated : Rig {
+    runtime::Guard<ui::Adv> guard;
+    runtime::Result result{};
+    runtime::Dispatch out{};
+    Integrated() : Rig(true) {
+        settle();
+        now = 0; // Guard starts after the keyboard release sequence
+        verified = 0;
+        assert(tick() == ui::Mode::Muted && out.draw);
+    }
+    ui::Mode tick(std::uint8_t raw = 0) {
+        if (raw) assert(exchange.keys.push(raw, unsigned(now + 1)));
+        poll();
+        const auto at = now;
+        auto s = read();
+        guard.tick(at, s, &result, out);
+        proof.publish(out, input, screen);
+        if (out.draw) {
+            assert(screen.take(frame));
+            screen.finish(true, unsigned(at + 1));
+        }
+        result.session = out.ticket.session;
+        result.first = at;
+        return guard.mode();
+    }
+};
+
+void dark_before_refresh() {
+    Integrated r;
+    assert(r.tick(128 + 25) == ui::Mode::Muted); // ADV 5
+    verified = r.proof.round();
+    assert(r.tick(25) == ui::Mode::Muted);
+    assert(r.tick() == ui::Mode::Muted && !r.out.draw);
+    assert(r.tick(128 + 5) == ui::Mode::Muted); // wake before next frame
+    assert(r.tick(5) == ui::Mode::Muted);
+    do { assert(r.tick() == ui::Mode::Muted); } while (!r.out.draw);
+    assert(r.frame.lit && r.tick() == ui::Mode::Listening);
+}
+
+void fifo_fault(std::uint8_t failed_register, std::uint8_t count, std::uint8_t status) {
+    Integrated r;
+    verified = r.proof.round();
+    assert(r.tick() == ui::Mode::Listening);
+    r.count = 1; // normal new event after draining
+    assert(r.tick() == ui::Mode::Listening);
+    r.count = 0;
+    r.status = 1;
+    assert(r.tick() == ui::Mode::Listening);
+    r.failed_register = failed_register;
+    r.count = count;
+    r.status = status;
+    assert(r.tick() == ui::Mode::Locked);
+    assert(std::string(r.guard.reason()) == "panel");
+    assert(r.out.output == audio::Block{});
 }
 
 void button() {
@@ -202,6 +267,11 @@ int main() {
     common(false);
     stale_selection(true);
     stale_selection(false);
+    dark_before_refresh();
+    fifo_fault(0x03, 0, 0);
+    fifo_fault(0x02, 1, 0);
+    fifo_fault(0, 1, 8);
+    fifo_fault(0, 11, 0);
     matrix();
     button();
     std::cout << "ADV and Atom: release, completed draw, path round, reset and stop passed" << std::endl;

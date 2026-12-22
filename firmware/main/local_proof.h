@@ -1,6 +1,7 @@
 #pragma once
 #include "../runtime/runtime.h"
 #include "../ui/local.h"
+#include "../board/cardputer_adv/fifo.h"
 
 namespace local {
 // One protection owner. The key task samples round() BEFORE reading hardware.
@@ -28,8 +29,13 @@ public:
         return round();
     }
     template<class Driver>
-    void matrix(unsigned started, bool (*released)(), Driver& driver) {
-        idle_ = released && released() && driver.empty() ? started : 0;
+    bool matrix(unsigned started, bool (*released)(), Driver& driver, ui::local::Exchange& exchange) {
+        const bool free = released && released();
+        const auto fifo = driver.fifo();
+        idle_ = free && fifo == cardputer_adv::Fifo::Empty ? started : 0;
+        if (fifo != cardputer_adv::Fifo::Fault) return true;
+        exchange.fail();
+        return false;
     }
     void button(unsigned started, bool high) { idle_ = high ? started : 0; }
 
@@ -46,6 +52,7 @@ public:
                bool display_failed) {
         if (s.reboot) restart();
         const auto t = input.take(now, screen, round());
+        s.require_display = true;
         s.key = t.key;
         s.high = t.high;
         // A locked standalone panel may still remember a previous visible
