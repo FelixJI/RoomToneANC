@@ -114,41 +114,20 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
     result = worker.process(ticket, input);
 }
 
+#include "protection.h"
 extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals,
                                 const runtime::Result* completed, runtime::Dispatch& out) {
+    static runtime::Protection<Panel> protection;
+    protection.tick(guard,web::port,
 #if ROOMTONE_LAUNCHER
-    if (lifecycle.view().revoke) web::port.shutdown();
+                    lifecycle,
 #endif
-#if ROOMTONE_STANDALONE
-    static bool atom_released=false;
-    if (web::port.exclusive) {
 #if ROOMTONE_INTEGRATED
-        backend_revoke();
-#endif
-        guard.maintenance_frame(now,web::port.notice(),out);
-        if (signals.high) atom_released=true;
-        if (signals.stop || signals.reboot || signals.command==runtime::Command::Stop ||
-            !signals.panel_ok || signals.failure!=audio::Reason::none ||
-            (board==runtime::Board::Atom ? atom_released && !signals.high : signals.key==129))
-            web::port.shutdown();
-        return;
-    }
-#endif
-    auto incoming = signals;
-    web::port.receive(now, incoming);
-#if ROOMTONE_LAUNCHER
-    lifecycle.tick(guard, now, incoming, completed, out);
-    if (lifecycle.view().revoke) web::port.shutdown();
+                    backend_revoke,
 #else
-    guard.tick(now, incoming, completed, out);
+                    [] {},
 #endif
-    // Atomic revocation: any permit tied to a frame still being read is withdrawn
-    // before the serial owner can commit it. Only protection states revoke; a
-    // normal zero-output transition keeps the port running.
-#if ROOMTONE_INTEGRATED
-    if (out.ticket.mode == ui::Mode::Locked || out.ticket.mode == ui::Mode::Muted) backend_revoke();
-#endif
-    web::port.publish(now, guard, out);
+                    now,signals,completed,out);
 }
 
 static bool self_test(bool resources) {

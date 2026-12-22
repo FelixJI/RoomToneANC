@@ -25,7 +25,7 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
     python3 /checks/test_build_matrix.py "$GITHUB_SHA"'
 ```
 
-[required](../.github/workflows/ci.yml) 在一个作业里串行执行两个目标。[构建脚本](../.github/build_matrix.py) 核对归档中的完整提交号，为每板单独解包、生成 sdkconfig 并链接。检查 esp32s3、关闭 PSRAM、板级默认配置、ADV 禁用控制台、本板独有入口及 [I²S 与 I²C 符号](audio.md)。容器内 dist 只允许存在以下两份独立版应用镜像及 manifest.json（#24 后另加 Launcher 镜像，见增补）。构建记录打印到日志，退出即丢弃临时目录，无上传或烧录。
+[required](../.github/workflows/ci.yml) 在一个作业里串行执行六个配置。[构建脚本](../.github/build_matrix.py) 核对归档中的完整提交号，为每板单独解包、生成 sdkconfig 并链接。检查 esp32s3、关闭 PSRAM、板级默认配置、ADV 禁用控制台、本板独有入口及 [I²S 与 I²C 符号](audio.md)。容器内 dist 只允许存在六份应用镜像及 manifest.json。下表列独立版基础名称，Launcher 见增补，集成版后缀见上文。构建记录打印到日志，退出即丢弃临时目录，无上传或烧录。
 
 | 板型 | 固件名 | 应用版本前缀 |
 |---|---|---|
@@ -124,4 +124,4 @@ USB 物料逐项记录 `flasher_args.json` 内路径与偏移。原双板键 `ca
 
 ### 新增离线故障
 
-除原 12 项外，还注入 Atom 配 Launcher、未知形态、漏 Launcher 产物、同板改名双向互换、超槽、错误布局和缺失引导文件，各项均须非零退出并命中诊断。另注入错误闪存容量、USB 布局、初始 otadata 和 Launcher 回滚误开。恢复后全矩阵三镜像通过。主机未执行项与台架、现场证据分列。
+除原 12 项外，还注入 Atom 配 Launcher、未知形态、漏 Launcher 产物、同板改名双向互换、超槽、错误布局和缺失引导文件，各项均须非零退出并命中诊断。另注入错误闪存容量、USB 布局、初始 otadata 和 Launcher 回滚误开。恢复后全矩阵六镜像通过。主机未执行项与台架、现场证据分列。

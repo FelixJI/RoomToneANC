@@ -1,5 +1,6 @@
 #pragma once
 #include "../web/station.h"
+#include "protection.h"
 
 namespace network {
 inline web::Station station;
@@ -38,8 +39,7 @@ inline void stop() {
 }
 inline void publish(ui::Sample sample,const runtime::Signals& signals,const runtime::Dispatch& out) {
     station.sample=unsigned(sample/runtime::block);
-    if(!running || !signals.panel_ok || signals.reboot || signals.stop ||
-       out.forget || out.ticket.mode==ui::Mode::Locked) {
+    if(!running || runtime::close_station(signals,out)) {
         request=false;
         station.code=0;
         station.interrupt();
