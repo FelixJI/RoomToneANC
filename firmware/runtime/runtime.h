@@ -161,6 +161,7 @@ struct Dispatch {
     ui::Frame frame{};
     bool draw{};
     unsigned maintenance{};
+    bool setup{}, forget{};
 #if ROOMTONE_LAUNCHER
     bool exit_requested{};
 #endif
@@ -456,6 +457,8 @@ public:
             auto expected = s.offer_id;
             s.offer->compare_exchange_strong(expected, 0);
         }
+        out.setup = mode_ == Mode::Listening && request == ui::Request::Network;
+        out.forget = request == ui::Request::Forget;
         pending_ = mode_ != Mode::Locked && mode_ != Mode::Muted;
         if (mode_ == Mode::Calibrating) u = polarity[probe_ / phase_blocks] * level;
         if (!ui::active(mode_)) u = {};

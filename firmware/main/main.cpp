@@ -215,13 +215,13 @@ struct IdFPort {
         heap_caps_free(p);
     }
     bool boot(bool resources) {
-        const bool ok = self_test(resources && local::start());
+        const bool ok = self_test(resources && network::start() && local::start());
         // The self-test consumed sample zero. Start the real clock from zero.
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
         return ok;
     }
-    void revoke() { backend_revoke(); web::port.shutdown(); local::stop(); }
+    void revoke() { backend_revoke(); web::port.shutdown(); network::stop(); local::stop(); }
     void clear() {
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
@@ -237,6 +237,7 @@ struct IdFPort {
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
         roomtone_protect(sample, signals, result, out);
+        network::publish(sample,signals,out);
         local::publish(out);
     }
     // The serial owner passes the protection owner's permit and output value

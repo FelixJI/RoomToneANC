@@ -7,8 +7,8 @@
 namespace ui {
 using Sample = std::uint64_t;  // monotonic 16 kHz clock, independent of DMA resets
 enum class Mode { Muted, Listening, Calibrating, Controlling, Locked, Waiting, Withdraw, Recur };
-enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit, WebOnce, WebRepeat, Maintain };
-enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit, Maintain };
+enum class Choice { Status, Calibrate, Enable, Continuous, Reset, Dark, History, Clear, Exit, WebOnce, WebRepeat, Maintain, Network, Forget };
+enum class Request { None, Stop, Calibrate, Enable, Continuous, Cancel, Reset, Clear, Exit, Maintain, Network, Forget };
 
 struct Event {
     Request request;
@@ -72,6 +72,8 @@ inline Text render(const Frame& frame) {
     case Choice::Reset: action = "Reset"; break;
     case Choice::Dark: action = "Screen off"; break;
     case Choice::History: action = "History"; break;
+    case Choice::Network: action = "USB setup?"; break;
+    case Choice::Forget: action = "Clear network?"; break;
     case Choice::Clear: action = "Clear stats"; break;
 #if ROOMTONE_LAUNCHER
     case Choice::Exit: action = "Exit? Enter"; break;
@@ -195,6 +197,8 @@ protected:
                 result = Request::Continuous;
             if (mode_ == Mode::Listening && choice_ == Choice::Maintain)
                 result = Request::Maintain;
+            if (mode_ == Mode::Listening && choice_ == Choice::Network) result = Request::Network;
+            if (mode_ == Mode::Listening && choice_ == Choice::Forget) result = Request::Forget;
             if (mode_ == Mode::Listening && choice_ == Choice::Clear)
                 result = Request::Clear;
 #if ROOMTONE_LAUNCHER
@@ -261,6 +265,8 @@ public:
                 select(Choice::History);
             }
             break;
+        case 61: if (mode == Mode::Listening) select(Choice::Network); break;
+        case 65: if (mode == Mode::Listening) select(Choice::Forget); break;
         case 41: if (mode == Mode::Listening) select(Choice::Clear); break;
 #if ROOMTONE_LAUNCHER
         case 45: if (mode == Mode::Locked) select(Choice::Exit); break;
@@ -347,6 +353,10 @@ private:
         else if (choice_ == Choice::Dark)
             select(mode_ == Mode::Listening ? Choice::Clear : Choice::Status);
         else if (choice_ == Choice::Clear)
+            select(Choice::Network);
+        else if (choice_ == Choice::Network)
+            select(Choice::Forget);
+        else if (choice_ == Choice::Forget)
             select(Choice::Status);
         else
             select(Choice::Dark);
