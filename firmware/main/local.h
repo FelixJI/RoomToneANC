@@ -5,6 +5,7 @@
 // verified. Without it the Signals defaults are left untouched.
 #include "../runtime/runtime.h"
 #include "../ui/local.h"
+#include "network.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -88,6 +89,7 @@ inline void display_loop(void*) {
         if (!screen.take(frame)) continue;
         if (current_sample.load() - unsigned(frame.sampled) >= 16000) continue;
         ui::Text text = ui::render(frame);
+        network::decorate(frame,text);
 #if ROOMTONE_cardputer_adv
         const bool complete=history.draw(adv_diag::consumers,frame,text,
             [&](const char* lines,bool lit) {return lcd.paint(lines) && lcd.backlight(lit);});

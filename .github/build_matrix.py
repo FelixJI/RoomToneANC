@@ -71,7 +71,7 @@ def memory(board, firmware, config, link, integrated):
     protection_stack = 8 * 1024
     # ADV display and SD consumers must be able to stall independently.
     diagnostic_stacks = 2 * 4096 if board == "cardputer_adv" else 0
-    web_stack = 12288
+    web_stack = 12288 + (6144 if integrated else 0)  # HTTPS + local station owner
     # Internal heap allowance for both handoffs, task/queue control blocks and alignment.
     scheduler_heap = 8192 if integrated else 0
     # Local panel tasks (#46): keyboard 4096 + LCD 6144, only when ROOMTONE_LOCAL_IO=1.
@@ -128,6 +128,10 @@ def describe(board, commit):
         require(config["ESP_CONSOLE_NONE"], "ADV console enabled")
     if target != LAUNCHER:
         defaults.append(firmware / "standalone.defaults")
+    if integrated:
+        defaults.append(firmware / "station.defaults")
+        require(not config.get("ESP_WIFI_NVS_ENABLED") and
+                not config.get("ESP_PHY_CALIBRATION_AND_DATA_STORAGE"), "station NVS enabled")
     require(project["config_defaults"].split(";") == [str(p.resolve()) for p in defaults],
             "wrong defaults")
     require(project["target"] == config["IDF_TARGET"] == "esp32s3" and

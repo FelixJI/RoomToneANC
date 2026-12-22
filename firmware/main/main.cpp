@@ -218,7 +218,7 @@ struct IdFPort {
 #if ROOMTONE_cardputer_adv
         resources = resources && adv_diag::start();
 #endif
-        const bool ok = self_test(resources && local::start());
+        const bool ok = self_test(resources && network::start() && local::start());
         // The self-test consumed sample zero. Start the real clock from zero.
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
@@ -230,6 +230,7 @@ struct IdFPort {
         adv_diag::owner.revoke();
 #endif
         web::port.shutdown();
+        network::stop();
         local::stop();
     }
     void clear() {
@@ -250,6 +251,7 @@ struct IdFPort {
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
         roomtone_protect(sample, signals, result, out);
+        network::publish(sample,signals,out);
 #if ROOMTONE_cardputer_adv
         adv_diag::publish(sample,signals,out,guard.estimate(),guard.history_revision());
 #endif

@@ -22,6 +22,7 @@ static char allowed[32];
 namespace {
 httpd_handle_t server;
 Service* service;
+char local_code[9]{};
 Clock (*clock_now)();
 std::atomic_flag handling = ATOMIC_FLAG_INIT;
 struct Release { ~Release() { handling.clear(); } };
@@ -115,6 +116,7 @@ extern "C" const char* roomtone_web(Action action, const Local* config) {
     if (handling.test_and_set()) return nullptr;
     Release release;
     if (action == Action::Close || action == Action::Disconnect) {
+        std::memset(local_code,0,sizeof local_code);
         if (server && httpd_ssl_stop(server) != ESP_OK) return nullptr;
         server = nullptr;
         if (service) service->close();
@@ -124,13 +126,12 @@ extern "C" const char* roomtone_web(Action action, const Local* config) {
     if (action != Action::Start) {
         if (!service || !port.enabled) return nullptr;
         if (action == Action::Pair) {
-            static char local_code[9];
             auto code = service->pair(clock_now());
             if (!code) return nullptr;
             std::memcpy(local_code,code,sizeof local_code);
             return local_code;
         }
-        if (action == Action::Revoke) service->revoke();
+        if (action == Action::Revoke) { service->revoke(); std::memset(local_code,0,sizeof local_code); }
         return service->address();
     }
     if (port.exclusive || server || service || !config || !config->verified || !config->now ||
