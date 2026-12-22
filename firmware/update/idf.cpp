@@ -77,7 +77,12 @@ struct Flash {
                !std::memcmp(desc.project_name,"roomtone",9) && !desc.version[31] &&
                Str(desc.version)==policy.target && desc.secure_version>policy.revision;
     }
-    bool select() { return safe() && esp_ota_set_boot_partition(other)==ESP_OK; }
+    web::Clock (*clock)(){};
+    web::Clock started{};
+    bool authorized() const {
+        return clock && web::port.enabled && web::port.exclusive && clock()-started<120*web::second;
+    }
+    bool select() { return safe() && authorized() && esp_ota_set_boot_partition(other)==ESP_OK; }
     bool recoverable() const { return slots() && esp_ota_check_rollback_is_possible(); }
     bool confirm() { return esp_ota_mark_app_valid_cancel_rollback()==ESP_OK; }
     bool rollback() { return esp_ota_mark_app_invalid_rollback_and_reboot()==ESP_OK; }
@@ -94,11 +99,8 @@ Policy policy(const char* target) {
 
 struct Stream {
     httpd_req_t* request;
-    web::Clock (*now)();
-    web::Clock started;
-    bool live() const {
-        return web::port.enabled && now()-started<120*web::second;
-    }
+    const Flash& flash;
+    bool live() const { return flash.authorized(); }
     int read(Byte* p,unsigned n) {
         if (!live()) return -1;
         return httpd_req_recv(request,reinterpret_cast<char*>(p),n);
@@ -114,7 +116,9 @@ extern "C" const char* roomtone_update(httpd_req_t* r,const char* target,web::Cl
     if (!web::port.exclusive || !web::port.enabled || used.test_and_set()) return "busy";
     if (!roomtone_release_audio()) return "audio";
     Flash flash;
-    Stream stream{r,now,now()};
+    flash.clock=now;
+    flash.started=now();
+    Stream stream{r,flash};
     return install(flash,stream,policy(target),r->content_len);
 }
 extern "C" bool roomtone_first_boot(bool test) {

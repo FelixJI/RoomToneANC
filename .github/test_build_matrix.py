@@ -17,6 +17,30 @@ def reject(label, expected, command, cwd=None):
     print(f"{label}: exit {p.returncode}, saw {expected}", flush=True)
 
 
+def signed_trials(root):
+    # Use only temporary copies. espsecure v2 signs sector-padded images.
+    key = root / "trial.pem"
+    tool = "espsecure.py"
+    subprocess.run([tool, "generate_signing_key", "--version", "2", key], check=True)
+    for board in ("cardputer_adv_integrated", "atoms3r_v1b_a166_integrated"):
+        image = Path(board, "firmware/build/roomtone.bin").read_bytes()
+        padded = root / "trial.bin"
+        padded.write_bytes(image + bytes([255]) * (-len(image) % 4096))
+        signed = root / "signed.bin"
+        subprocess.run([tool, "sign_data", "--version", "2", "--keyfile", key,
+                        "--output", signed, padded], check=True)
+        verify = [tool, "verify_signature", "--version", "2", "--keyfile", key, signed]
+        subprocess.run(verify, check=True)
+        if signed.stat().st_size > matrix.SLOT:
+            raise RuntimeError("signed image too large")
+        broken = bytearray(signed.read_bytes())
+        broken[300] ^= 1
+        signed.write_bytes(broken)
+        if subprocess.run(verify, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT).returncode != 2:
+            raise RuntimeError("expected espsecure rejection")
+        print("V17 signed and altered copy rejected:", board)
+
+
 def main(commit):
     script = Path(matrix.__file__).resolve()
     check = [sys.executable, script, commit]
@@ -147,6 +171,7 @@ def main(commit):
     print("V7 recovery: exit 0")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        signed_trials(root)
         shutil.copytree(adv, root / "firmware", ignore=shutil.ignore_patterns("build", "sdkconfig", "sdkconfig.old"))
         shutil.copytree(adv.parent / "dsp", root / "dsp")
         subprocess.run(["idf.py", "-D", "ROOMTONE_BOARD=cardputer_adv", "-D",
