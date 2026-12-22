@@ -62,11 +62,16 @@ public:
                read(dev_,0x02,&status,1) && !(status & 9);
     }
     bool stop() {
-        if (dev_ && i2c_master_bus_rm_device(dev_)!=ESP_OK) return false;
+        bool ok = !dev_ || i2c_master_bus_rm_device(dev_)==ESP_OK;
+#if ROOMTONE_LAUNCHER
+        // Retain the lease on failure. Standalone keeps its existing
+        // best-effort teardown even when device removal fails.
+        if (!ok) return false;
+#endif
         dev_ = nullptr;
-        if (bus_ && !shared_bus::I2c<Board>::release(bus_)) return false;
+        if (bus_ && !shared_bus::I2c<Board>::release(bus_)) ok=false;
         bus_ = nullptr;
-        return true;
+        return ok;
     }
 };
 }
