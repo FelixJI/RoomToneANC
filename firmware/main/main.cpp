@@ -5,6 +5,7 @@
 #endif
 
 #include "../runtime/runtime.h"
+#include "audio_start.h"
 #include "../web/service.h"
 namespace web { extern Port port; }
 #if ROOMTONE_LAUNCHER
@@ -48,6 +49,9 @@ static launcher::Lifecycle lifecycle;
 #endif
 static runtime::Guard<Panel> guard;
 static runtime::Worker worker;
+static runtime::AudioStart audio_start;
+// No board, web, key or build option can issue physical authorization.
+static runtime::StartEvidence audio_evidence() { return {}; }
 #if ROOMTONE_STANDALONE
 #include "esp_heap_caps.h"
 #include <new>
@@ -55,28 +59,7 @@ extern "C" bool roomtone_first_boot(bool test);
 #include "../update/quiesce.h"
 #endif
 
-// Separate single-owner entry points. Pass value copies across task boundaries.
-extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
-#if ROOMTONE_LAUNCHER
-    launcher::Lifecycle::Lease lease(lifecycle);
-    if (!lifecycle.view().accept_commands) {
-        input = {};
-        input.error = audio::Reason::reset;
-        return false;
-    }
-#endif
-#if ROOMTONE_STANDALONE
-    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
-    web::Port::Lease active(web::port);
-    if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
-#endif
-    return runtime::capture(backend, action, ticket, input);
-}
-
-// #45 integration point. Same single owner and lease checks as roomtone_audio.
-// The permit is only honored for the frame read in this call; the transport
-// writes zero for a stale, revoked or mismatched permit. Nothing is started
-// here: Action::start still requires an explicit authorization path (#46).
+// Lifecycle changes belong to the serial service, never a block request.
 extern "C" bool roomtone_audio_output(audio::Action action, const runtime::Ticket& ticket,
                                      const audio::Permit& permit, const audio::Block& output,
                                      runtime::Input& input) {
@@ -93,7 +76,18 @@ extern "C" bool roomtone_audio_output(audio::Action action, const runtime::Ticke
     web::Port::Lease active(web::port);
     if (web::port.exclusive) { input={}; input.error=audio::Reason::reset; return false; }
 #endif
-    return runtime::capture_output(backend_output, action, ticket, permit, output, input);
+    if (action != audio::Action::tick) {
+        input = {};
+        input.error = audio::Reason::reset;
+        return false;
+    }
+    return audio_start.capture(backend_output, ticket, permit, output, backend_epoch(), input);
+}
+
+// Muted callers have no authority to submit an active block or change session.
+extern "C" bool roomtone_audio(audio::Action action, const runtime::Ticket& ticket, runtime::Input& input) {
+    const audio::Permit muted{ticket.session, ticket.first, 0, false, backend_epoch()};
+    return roomtone_audio_output(action, ticket, muted, {}, input);
 }
 
 extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::Input& input,
@@ -118,16 +112,29 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
 extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals,
                                 const runtime::Result* completed, runtime::Dispatch& out) {
     static runtime::Protection<Panel> protection;
+    auto gated = signals;
+    auto proof = audio_evidence();
+#if ROOMTONE_LAUNCHER
+    if (!lifecycle.view().accept_commands || !signals.path_verified) proof = {};
+#endif
+    if (!signals.ready || !signals.panel_ok) proof = {};
+    audio_start.gate(guard.snapshot(), proof, backend_epoch(), gated);
     protection.tick(guard,web::port,
 #if ROOMTONE_LAUNCHER
                     lifecycle,
 #endif
 #if ROOMTONE_INTEGRATED
-                    backend_revoke,
+                    [&] {
+                        if (web::port.exclusive || out.maintenance || gated.reboot ||
+                            !audio_start.request(out.ticket, proof, backend_epoch())) {
+                            audio_start.cancel();
+                            backend_revoke();
+                        }
+                    },
 #else
                     [] {},
 #endif
-                    now,signals,completed,out);
+                    now,gated,completed,out);
 }
 
 static bool self_test(bool resources) {
@@ -246,6 +253,15 @@ struct IdFPort {
 #endif
         local::publish(out);
     }
+    void service_audio() {
+#if ROOMTONE_LAUNCHER
+        lifecycle.service_audio(audio_start, backend_output, backend_epoch);
+#else
+        web::Port::Lease lease(web::port);
+        if (web::port.exclusive) return;
+        audio_start.service(backend_output, backend_epoch);
+#endif
+    }
     // The serial owner passes the protection owner's permit and output value
     // copies straight into the same transport call that reads the frame.
     void compute(const runtime::Ticket& t, runtime::Result& result,
@@ -273,8 +289,10 @@ void IdFPort::run(void* arg) {
                 break;
             }
 #endif
-            if (i) scheduler.process();
-            else {
+            if (i) {
+                platform.service_audio();
+                scheduler.process();
+            } else {
                 // Panel readiness is never manufactured: ui::local sets it
                 // from the keyboard's own self-test and poll heartbeat.
                 runtime::Signals signals{{board, 1, audio::rate, 1, 1, 0}};
@@ -283,8 +301,8 @@ void IdFPort::run(void* arg) {
                 // The board hook is a nonblocking per-boot latch, never an I/O probe.
                 signals.path_verified = local::display_on && local::roomtone_path_verified &&
                                         local::roomtone_path_verified();
-                signals.ready = signals.path_verified;
 #endif
+                signals.ready = audio_evidence().valid(guard.snapshot().session);
                 scheduler.tick(signals, out);
             }
         }

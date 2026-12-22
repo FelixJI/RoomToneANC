@@ -1,4 +1,5 @@
 #include "duplex.h"
+#include "../../firmware/main/audio_start.h"
 #include "atoms3r.h"
 #include "cardputer_adv/board.h"
 #include <algorithm>
@@ -53,6 +54,7 @@ struct FakeBus {
     Block written{};  // final values handed to TX, for timeline checks
     bool short_write{};
     std::uint64_t us{};                 // Guard clock for deadline checks
+    std::function<void()> on_open;
     std::function<void()> on_read;       // inject revocation while read blocks
 
     bool open(std::uint64_t id) {
@@ -60,6 +62,7 @@ struct FakeBus {
         trace += 'O';
         generation = id;
         active = true;  // even a partial init must be stopped
+        if (on_open) on_open();
         return init_ok && Board::prepare(0, amp, adc) && es8311::start(rx, tx, adc);
     }
     Completion read() {
@@ -435,7 +438,142 @@ void commit_race() {
     }
 }
 
+template<class Board>
+void startup() {
+    FakeBus<Board> bus;
+    Duplex<FakeBus<Board>> port(bus);
+    runtime::AudioStart owner;
+    auto backend = [&](Action a, const Permit& p, const Block& b, Snapshot& s) {
+        return run_output(port, a, p, b, s);
+    };
+    auto service = [&] { owner.service(backend, [&] { return port.epoch(); }); };
+    auto withdraw = [&] { owner.cancel(); port.revoke(); };
+    runtime::Ticket t{1, 0, ui::Mode::Muted};
+    runtime::StartEvidence proof{1, true, true};
+    auto request = [&] { return owner.request(t, proof, port.epoch()); };
+    auto ready = [&] { return owner.ready(t.session, proof, port.epoch()); };
+    for (runtime::StartEvidence missing : {runtime::StartEvidence{}, {1, true, false},
+                                           {1, false, true}, {2, true, true}}) {
+        assert(!owner.request(t, missing, port.epoch()));
+        service();
+        assert(bus.trace.empty() && !ready());
+    }
+    assert(request() && request() && bus.trace.empty());
+    withdraw();
+    service();
+    assert(bus.trace.empty() && !request());
+
+    auto renew = [&] {
+        t.mode = ui::Mode::Muted;
+        ++t.session;
+        assert(!request()); // previous proof cannot authorize this session
+        proof.session = t.session;
+        assert(request());
+    };
+    renew();
+    bus.on_open = [&] {
+        assert(!ready() && request());
+        withdraw(); // protection wins while the driver owns partial resources
+    };
+    service();
+    assert(bus.trace == "ODC" && !request() && !ready() && !bus.active);
+
+    renew();
+    bus.on_open = [&] { port.revoke(); }; // lifecycle revocation during open
+    service();
+    assert(owner.failed() && !ready() && !bus.active && port.status().digital_clear);
+    withdraw();
+    service();
+
+    renew();
+    bus.on_open = {};
+    bus.tx.ok = false;
+    service();
+    assert(owner.failed() && !bus.rx.enabled && !bus.tx.enabled && !bus.active);
+    const auto failed = bus.trace;
+    bus.tx.ok = true;
+    service();
+    assert(!request() && !ready() && bus.trace == failed);
+    withdraw();
+    service();
+
+    renew();
+    bus.on_open = [&] {
+        for (unsigned i = 0; i < 5; ++i) {
+            runtime::Signals signals{};
+            runtime::Snapshot guard{};
+            guard.session = t.session;
+            signals.ready = true;
+            owner.gate(guard, proof, port.epoch(), signals);
+            assert(!signals.ready && !signals.stop && request());
+        }
+    };
+    service();
+    bus.on_open = {};
+    assert(ready() && request() && !owner.failed());
+    runtime::Signals denied{};
+    runtime::Snapshot snapshot{};
+    snapshot.session = t.session;
+    runtime::Signals allowed{};
+    allowed.ready = true;
+#if ROOMTONE_LAUNCHER
+    allowed.path_verified = true;
+#endif
+    owner.gate(snapshot, proof, port.epoch(), allowed);
+    assert(allowed.ready && !allowed.stop);
+    owner.gate(snapshot, {}, port.epoch(), allowed);
+    assert(!allowed.ready && allowed.stop);
+    owner.gate(snapshot, proof, port.epoch(), denied);
+    assert(!denied.ready && denied.stop);
+    const auto started = bus.trace;
+    service();
+    assert(started == bus.trace && bus.active && !bus.acquired && !bus.nonzero_writes);
+
+    runtime::Input in{};
+    Block mic{};
+    t.mode = ui::Mode::Listening;
+    Permit p{t.session, t.first, period_us, false, port.epoch()};
+    auto read = [&] { return owner.capture(backend, t, p, {}, port.epoch(), in); };
+    bus.next = {bus.generation, 0, &mic, Reason::none};
+    assert(read() && !read() && bus.acquired == 1 && bus.released == 1);
+    t.first = p.first = runtime::block;
+    bus.next = {bus.generation, 1, &mic, Reason::disconnected};
+    assert(!read() && in.error == Reason::disconnected && !ready());
+    service();
+    t.mode = ui::Mode::Muted;
+    assert(!request() && !bus.active && port.status().digital_clear);
+    renew();
+    service();
+    assert(ready());
+    t.mode = ui::Mode::Listening;
+    const auto before = bus.trace;
+    assert(!read() && bus.trace == before); // old permit, fresh Guard session
+    const auto current = t.session;
+    t.session = p.session;
+    p.epoch = port.epoch();
+    assert(!read() && bus.trace == before); // old ticket with current epoch
+    t.session = current;
+    p = {t.session, t.first, period_us, false, port.epoch()};
+    withdraw();
+    assert(!read() && bus.trace == before);
+    service();
+    assert(port.status().digital_clear && !bus.active && !bus.nonzero_writes);
+    t.mode = ui::Mode::Muted;
+    assert(!request());
+
+    renew();
+    bus.init_ok = bus.clear_ok = false;
+    service();
+    withdraw();
+    service();
+    ++t.session;
+    proof.session = t.session;
+    assert(owner.failed() && !port.status().digital_clear && !request());
+}
+
 int main() {
+    startup<atoms3r::Board>();
+    startup<cardputer_adv::Board>();
     commit_race();
     no_clock();
     codec<atoms3r::Board>();
