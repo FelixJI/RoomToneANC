@@ -274,6 +274,16 @@ class Bench(unittest.TestCase):
     def test_precheck_is_simulated_and_anonymous(self):
         for board in bench.BOARDS:
             for issue in bench.ISSUES:
+                if (board == "cardputer_adv" and issue == "#7") or (
+                        board == "atoms3r_v1b_a166" and issue in ("#16", "#30")):
+                    for generate in (bench.precheck, bench.record):
+                        with self.assertRaises(bench.Refused):
+                            generate(board, issue)
+                    forged = bench.precheck(board, "#32")
+                    forged.update(issue=issue, verdict="FAIL")
+                    with self.assertRaises(bench.Refused):
+                        bench.retest(forged)
+                    continue
                 data = bench.precheck(board, issue)
                 self.assertEqual(data["mode"], "SIMULATED")
                 self.assertTrue(all(i["real"] == "待实测" for i in data["items"]))
@@ -281,7 +291,10 @@ class Bench(unittest.TestCase):
                 self.assertEqual(data["verdict"], "EVIDENCE_MISSING")
                 self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
                 self.assertTrue(bench.assert_anonymous(data))
-                self.assertEqual(data["config"]["build_target"], board)
+                self.assertEqual(data["config"]["build_target"],
+                                 "cardputer_adv_launcher" if issue == "#30" else board)
+                self.assertEqual(data["config"]["variant"], "launcher" if issue == "#30" else "standalone")
+                self.assertEqual(data["firmware"].endswith("-Launcher.bin"), issue == "#30")
                 self.assertEqual([p["point"] for p in data["layout"]], ["P0", "PL", "PR", "P1"])
         self.assertEqual(set(bench.ISSUES), {"#7", "#16", "#30", "#32"})
 
@@ -310,16 +323,84 @@ class Bench(unittest.TestCase):
         for point in ("PL", "PR", "P1"):
             self.assertEqual(bench.record("atoms3r_v1b_a166", "#7", point=point)["rows"][0]["测点"], point)
 
-    def test_retest_never_yields_real_pass(self):
-        data = bench.precheck("atoms3r_v1b_a166", "#16")
+    def complete(self):
+        data = bench.precheck("atoms3r_v1b_a166", "#7")
         for item in data["items"] + data["timeline"]:
             item["simulated"] = "SIMULATED_PASS"
-            item["real"] = "SIMULATED_PASS"   # 仅合成演练可填；实测流程不得这样填
+            self.assertEqual(item["real"], "待实测")
         self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+        return data
+
+    def test_missing_precheck_does_not_hide_failure(self):
+        data = bench.precheck("cardputer_adv", "#16")
+        del data["items"][0]
+        data["items"][0]["real"] = "FAIL"
+        report = bench.assess(data)
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertIn("items[0].real FAIL", report["failures"])
+        self.assertIn("items 数量不符", report["missing"])
+
+    def test_calibration_limits(self):
+        data = self.complete()
+        for trial, phase, amplitude in zip(data["calibration"], (170, 180, -170), (-2, -1, 0)):
+            trial.update(prominence_db=10, phase_deg=phase, amplitude_db=amplitude)
+        self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+        data["calibration"][0].update(prominence_db=9.99, phase_deg=169.99, amplitude_db=-2.01)
+        self.assertEqual(len(bench.assess(data)["failures"]), 3)
+        data["calibration"].pop(0)
+        self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+        data["calibration"][0]["phase_deg"] = math.nan
+        self.assertEqual(bench.retest(data), "FAIL")
+
+    def test_resource_limits(self):
+        data = self.complete()
+        data["resources"].update(heap_min_bytes=1, stack_free_bytes=1, cpu_pct=100, max_block_us=7999)
+        self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+        for key, value in dict(heap_min_bytes=0, stack_free_bytes=0, max_block_us=8000, cpu_pct=101,
+                               dropped_blocks=1, allocation_failures=1, deadline_misses=1,
+                               overflows=1, queue_peak=-1, blocks=True).items():
+            with self.subTest(key=key):
+                data = self.complete()
+                data["resources"][key] = value
+                self.assertEqual(bench.retest(data), "FAIL")
+                del data["resources"][key]
+                self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+        data = self.complete()
+        data["resources"]["blocks"] -= 1
+        self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+
+    def test_stop_limits_and_missing_reasons(self):
+        for kind, limit in (("source", 32000), ("fault", 1600), ("emergency", 1600)):
+            data = self.complete()
+            stop = data["stops"][kind]
+            stop.update(trigger=10, last=9+limit, zero=10+limit)
+            self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+            del stop["zero"]
+            self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+            stop["last"] += 1
+            report = bench.assess(data)
+            self.assertEqual(report["verdict"], "FAIL")
+            self.assertIn(kind + ".zero", report["missing"][0])
+            stop["zero"] = 10 + limit
+            self.assertEqual(bench.retest(data), "FAIL")
+            stop["zero"] += 1
+            del stop["last"]
+            report = bench.assess(data)
+            self.assertEqual(report["verdict"], "FAIL")
+            self.assertIn(kind, report["failures"][0])
+            self.assertIn(kind + ".last", report["missing"][0])
+            stop["zero"] = 9
+            self.assertEqual(bench.retest(data), "FAIL")
+            del stop["zero"]
+            self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+
+    def test_retest_never_yields_real_pass(self):
+        data = self.complete()
         self.assertNotIn("PASS", bench.VERDICTS)
-        data["items"][0]["real"] = "PASS"
-        with self.assertRaises(ValueError):
-            bench.retest(data)
+        for status in ("PASS", "SIMULATED_PASS", "实测通过", "通过"):
+            data["items"][0]["real"] = status
+            with self.assertRaises(bench.Refused):
+                bench.retest(data)
         data["items"][0]["real"] = "FAIL"
         self.assertEqual(bench.retest(data), "FAIL")
         del data["mode"]
@@ -433,6 +514,18 @@ class CommandLine(unittest.TestCase):
             checked = cli(*args, "--retest", str(path))
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertEqual(json.loads(checked.stdout)["verdict"], "EVIDENCE_MISSING")
+            for section in ("record", "config", "resources"):
+                forged = json.loads(generated.stdout)
+                if section == "record":
+                    forged["record"]["rows"][0]["板型"] = "atoms3r_v1b_a166"
+                elif section == "config":
+                    forged["precheck"]["config"]["variant"] = "standalone"
+                else:
+                    forged["precheck"]["resources"]["device_id"] = "PRIVATE_VALUE"
+                path.write_text(json.dumps(forged), encoding="utf-8")
+                checked = cli(*args, "--retest", str(path))
+                self.assertEqual(checked.returncode, 1)
+                self.assertNotIn("PRIVATE_VALUE", checked.stderr + checked.stdout)
             partial = json.loads(generated.stdout)["precheck"]
             partial["items"][0]["real"] = "FAIL"
             partial["timeline"].pop()

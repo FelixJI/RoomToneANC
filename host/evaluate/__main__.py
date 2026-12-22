@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
-from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record, retest
+from .bench import BOARDS, ISSUES, Refused, assess, assert_anonymous, precheck, record, retest
 from .groups import MixedConfiguration, summarize
 
 
@@ -111,6 +111,8 @@ def render_bench(data, issue, board):
     lines.append("时间线（相对样本，16 kHz）:")
     for row in pre["timeline"]:
         lines.append(f"  {row['check']} {row['step']} @ {row['sample']} ({row['seconds']} s) | {row['expected']} | 模拟: {row['simulated']} | 实测: {row['real']}")
+    for section in ("calibration", "resources", "stops"):
+        lines.append(section + " (SIMULATED): " + json.dumps(pre[section]))
     lines.append("缺项: " + "; ".join(pre["missing"]))
     lines.append("重测判定: " + pre["retest_rule"])
     lines.append("结论: " + pre["verdict"])
@@ -120,6 +122,13 @@ def render_bench(data, issue, board):
         lines.append(",".join(str(row[name]) for name in FIELDS))
     lines.append("以上为合成数据的模拟结果，不代表实机或现场通过。")
     return "\n".join(lines)
+
+
+def unique_fields(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise Refused("记录含重复字段")
+    return data
 
 
 def main(argv=None):
@@ -148,13 +157,16 @@ def main(argv=None):
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
         if args.retest:
-            data = json.loads(Path(args.retest).read_text(encoding="utf-8-sig"))
+            data = json.loads(Path(args.retest).read_text(encoding="utf-8-sig"),
+                              object_pairs_hook=unique_fields)
             assert_anonymous(data)
-            data = data.get("precheck", data)
+            if "precheck" in data:
+                if set(data) != {"precheck", "record"} or data["record"] != record(args.board, args.issue):
+                    raise Refused("合成样例与所选板型或形态不符")
+                data = data["precheck"]
             if data.get("board") != args.board or data.get("issue") != args.issue:
-                raise ValueError("mismatched bench")
-            text = json.dumps(dict(mode=data.get("mode"), verdict=retest(data), retest_rule=precheck(args.board, args.issue)["retest_rule"]),
-                              ensure_ascii=False, indent=2)
+                raise Refused("预检与指定板型或 Issue 不符")
+            text = json.dumps(assess(data), ensure_ascii=False, indent=2)
             return emit(args, text)
         data = dict(precheck=precheck(args.board, args.issue), record=record(args.board, args.issue))
         assert_anonymous(data)
