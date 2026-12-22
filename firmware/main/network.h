@@ -9,8 +9,9 @@ inline void loop(void*) {
     web::Owner<web::Station> owner(station,web::port);
     while(running || !owner.off()) {
         bool begin=request.exchange(false);
+        if (begin && owner.off()) station.reset();
         const bool close=cancel.exchange(false) || !running;
-        owner.step(station.sample.load(),begin,close);
+        owner.step(station.clock(),begin,close);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     parked=true;
@@ -28,7 +29,7 @@ inline bool start() {
 }
 inline void stop() {
     running=false;
-    web::port.shutdown();
+    station.interrupt();
     if(task) {
         while(!parked) vTaskDelay(1);
         vTaskDelete(task);
@@ -36,12 +37,12 @@ inline void stop() {
     }
 }
 inline void publish(ui::Sample sample,const runtime::Signals& signals,const runtime::Dispatch& out) {
-    station.sample=unsigned(sample);
+    station.sample=unsigned(sample/runtime::block);
     if(!running || !signals.panel_ok || signals.reboot || signals.stop ||
        out.forget || out.ticket.mode==ui::Mode::Locked) {
         request=false;
         station.code=0;
-        web::port.shutdown();
+        station.interrupt();
         cancel=true;
     } else if(out.setup) request=true;
 }

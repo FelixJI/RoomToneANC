@@ -277,6 +277,19 @@ void trends_ui() {
     for (int i = 0; i < 5; ++i) b.tap();
     assert(b.show().choice == Choice::Clear);
     b.hold(Request::Clear);
+    for (int steps : {6,7}) {
+        for(int i=0;i<steps;++i) b.tap();
+        const auto option=steps==6?Choice::Network:Choice::Forget;
+        const auto expected=steps==6?Request::Network:Request::Forget;
+        assert(b.show().choice==option);
+        b.hold(expected);
+        Adv local;
+        const unsigned code=steps==6?61:65;
+        assert(local.key(0,listen,128+code).request==Request::None);
+        assert(local.key(128,listen,code).request==Request::None);
+        assert(draw(local,8000,listen).choice==option);
+        assert(local.key(8128,listen,195).request==expected);
+    }
 }
 
 int main() {

@@ -44,16 +44,20 @@ public:
     void cancel() {
         port.shutdown();
         hw.display(0);
+        wipe(input.ssid,sizeof input.ssid);
+        wipe(input.password,sizeof input.password);
         phase=Closing;
     }
     // Called only on the low-priority owner, never on the protection task.
     void step(Clock now,bool start,bool stop) {
+        if(stop && phase==Off) return;
         if(stop || (phase==Online && (!port.enabled || !hw.connected(input.origin))))
             cancel();
         if(phase==Closing) {
             auto result=hw.invoke(Action::Close,nullptr);
-            if(!result || Str(result)!="off" || !hw.clear()) return;
+            if(!result || Str(result)!="off") return;
             input.clear();
+            if(!hw.clear()) return;
             config={};
             phase=Off;
             return;

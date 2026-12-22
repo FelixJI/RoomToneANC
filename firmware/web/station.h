@@ -20,8 +20,10 @@ class Station {
     inline static esp_netif_t* iface{};
     inline static bool loop{},wifi{},started{},usb{},borrowed{};
     inline static esp_event_handler_instance_t lost{},changed{},no_ip{};
-    inline static std::atomic<bool> failed{},ready{};
+    inline static std::atomic<bool> failed{},ready{},cancelled{};
     inline static char address[24]{};
+    inline static esp_log_level_t prior_log{};
+    inline static bool silenced{};
     static void event(void*,esp_event_base_t base,int32_t id,void* data) {
         if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP) {
             const auto* info=static_cast<ip_event_got_ip_t*>(data);
@@ -36,11 +38,13 @@ class Station {
         port.shutdown();
     }
     static bool join(Str ssid,Str password) {
-        if(failed || wifi || iface || loop || esp_netif_init()!=ESP_OK ||
+        if(cancelled || failed || wifi || iface || loop || esp_netif_init()!=ESP_OK ||
            esp_event_loop_create_default()!=ESP_OK) return false;
         loop=true;
         iface=esp_netif_create_default_wifi_sta();
         if(!iface) return false;
+        prior_log=esp_log_level_get("wifi");
+        silenced=true;
         esp_log_level_set("wifi",ESP_LOG_NONE);
         wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();
         init.nvs_enable=0;
@@ -61,8 +65,8 @@ class Station {
         if(err!=ESP_OK || esp_wifi_start()!=ESP_OK) return false;
         started=true;
         if(esp_wifi_connect()!=ESP_OK) return false;
-        for(unsigned i=0;i<500 && !failed && !ready;++i) vTaskDelay(pdMS_TO_TICKS(20));
-        return ready && !failed;
+        for(unsigned i=0;i<500 && !failed && !ready && !cancelled;++i) vTaskDelay(pdMS_TO_TICKS(20));
+        return ready && !failed && !cancelled;
     }
     // Closing is serialized by Owner. Keep all handles until teardown succeeds.
     static void leave() { ready=false; }
@@ -73,6 +77,10 @@ class Station {
     }
 public:
     inline static std::atomic<unsigned> code{},sample{};
+    static Clock clock() {
+        // Only the serialized service and owner read the extended clock.
+        return Clock(sample.load())*runtime::block;
+    }
     static bool begin() {
         if(!roomtone_local_trust || !roomtone_clear_trust || usb_serial_jtag_is_driver_installed()) return false;
         usb_serial_jtag_driver_config_t config{};
@@ -92,12 +100,14 @@ public:
         if(!roomtone_local_trust(origin,&config) || !config.verified) return false;
         std::snprintf(address,sizeof address,"%s",origin);
         config.net={join,leave,nullptr};
-        config.now=[]()->Clock{return sample.load();};
+        config.now=clock;
         return true;
     }
     static bool connected(const char* origin) {
-        return !failed && ready && !std::strcmp(address,origin);
+        return !cancelled && !failed && ready && !std::strcmp(address,origin);
     }
+    static void interrupt() {cancelled=true;port.shutdown();}
+    static void reset() {cancelled=false;}
     static void display(unsigned digits) {code=digits;}
     static const char* invoke(Action a,const Local* config) {return roomtone_web(a,config);}
     static bool clear() {
@@ -111,6 +121,8 @@ public:
            !detach(IP_EVENT,IP_EVENT_STA_GOT_IP,changed)) return false;
         if(wifi && esp_wifi_deinit()!=ESP_OK) return false;
         wifi=false;
+        if(silenced) esp_log_level_set("wifi",prior_log);
+        silenced=false;
         if(iface) esp_netif_destroy_default_wifi(iface);
         iface=nullptr;
         if(loop && esp_event_loop_delete_default()!=ESP_OK) return false;
