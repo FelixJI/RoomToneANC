@@ -215,14 +215,27 @@ struct IdFPort {
         heap_caps_free(p);
     }
     bool boot(bool resources) {
+#if ROOMTONE_cardputer_adv
+        resources = resources && adv_diag::start();
+#endif
         const bool ok = self_test(resources && local::start());
         // The self-test consumed sample zero. Start the real clock from zero.
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
         return ok;
     }
-    void revoke() { backend_revoke(); web::port.shutdown(); local::stop(); }
+    void revoke() {
+        backend_revoke();
+#if ROOMTONE_cardputer_adv
+        adv_diag::owner.revoke();
+#endif
+        web::port.shutdown();
+        local::stop();
+    }
     void clear() {
+#if ROOMTONE_cardputer_adv
+        adv_diag::finish();
+#endif
         guard.~Guard();
         new (&guard) runtime::Guard<Panel>{};
 #if ROOMTONE_STANDALONE
@@ -237,6 +250,9 @@ struct IdFPort {
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
         roomtone_protect(sample, signals, result, out);
+#if ROOMTONE_cardputer_adv
+        adv_diag::publish(sample,signals,out,guard.estimate());
+#endif
         local::publish(out);
     }
     // The serial owner passes the protection owner's permit and output value

@@ -13,6 +13,7 @@
 #if ROOMTONE_cardputer_adv
 #include "cardputer_adv/board.h"
 #include "cardputer_adv/keys.h"
+#include "diagnostic.h"
 
 #else
 #include "atoms3r.h"
@@ -83,7 +84,10 @@ inline void display_loop(void*) {
         ui::Frame frame{};
         if (!screen.take(frame)) continue;
         if (current_sample.load() - unsigned(frame.sampled) >= 16000) continue;
-        const ui::Text text = ui::render(frame);
+        ui::Text text = ui::render(frame);
+#if ROOMTONE_cardputer_adv
+        adv_diag::decorate(frame,text);
+#endif
         if (!lcd.paint(text.lines)) { display_failed = true; break; }  // incomplete draw: no receipt
         if (!lcd.backlight(frame.lit)) { display_failed = true; break; }
         if (frame.lit && current_sample.load() - unsigned(frame.sampled) < 16000)

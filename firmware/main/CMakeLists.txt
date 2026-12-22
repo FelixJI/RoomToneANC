@@ -1,5 +1,6 @@
 if(ROOMTONE_BOARD STREQUAL "cardputer_adv")
     set(backend cardputer_adv)
+    set(diag_deps fatfs sdmmc esp_driver_sdspi)
     set(extras "../diagnostics/diagnostics.cpp")
 elseif(ROOMTONE_BOARD STREQUAL "atoms3r_v1b_a166")
     set(backend a166)
@@ -17,7 +18,7 @@ idf_component_register(SRCS "main.cpp" "${backend}.cpp" "../runtime/runtime.cpp"
                         "../../dsp/control/control.cpp" "../../dsp/tracker/tracker.cpp"
                         INCLUDE_DIRS "../audio" "../board" "../ui"
                         EMBED_TXTFILES "../web/index.html" "../web/app.js"
-                        PRIV_REQUIRES esp_timer esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash esp_driver_spi esp_driver_gpio)
+                        PRIV_REQUIRES ${diag_deps} esp_timer esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash esp_driver_spi esp_driver_gpio)
 if(ROOMTONE_INTEGRATED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_INTEGRATED=1 ROOMTONE_LOCAL_IO=${ROOMTONE_LOCAL_IO})
 endif()
