@@ -29,6 +29,21 @@ python3 tests/integration/run.py
 
 主机用模拟站点和内存存储，任务按确定顺序执行。按键和声路自检由虚拟板提供，未运行 FreeRTOS、真实 DMA 或引导器。回环浏览器、签名工具、资源故障与时间边界由独立用例补充。集成构建没有默认信任来源、已核实显示或可用声路，未在设备上运行。
 
+## 生成分板报告
+
+[#67](https://github.com/FelixJI/RoomToneANC/issues/67) 的 [报告入口](../host/evaluate/report.py) 在根目录运行。用下面第一条回放命令替换普通回放，已有本次同一干净提交的 recovery.json 时直接运行第二条。
+
+```sh
+python3 tests/integration/run.py --evidence build/integration/recovery.json
+python3 -m host.evaluate report --commit "$(git rev-parse HEAD)" --recovery build/integration/recovery.json --templates
+```
+
+输出为匿名 JSON。variants 下的 adv、atom、launcher 分别记录板型、固件、配置和 V1–V17。每项 simulated 只评价 sources 指向的合成片段，missing 列出仍需补齐的证据。not_applicable 只排除明确列出的子项，例如 Launcher 无独立版写槽步骤，仍须验证禁止自刷。real 恒为 EVIDENCE_MISSING。形态内及整份报告按 FAIL、EVIDENCE_MISSING、SIMULATED_PASS 从差到好取最差，保留各条失败和缺项。退出码 0 仅表示计算完成。
+
+- `--templates` 为三形态分别生成绑定同一提交的 #16、#7、#30 合成预检。V5、V6、V9、V10 复用[台架复检](evaluate.md)，保留原有待测项。可改用多份 `--bench` 记录。
+- `--recovery` 读取一次联合故障回放。按形态核对静音（V11）、旧令牌（V14）、退出或中断（V16）、槽位及维护保护（V17）。这些子项单列为 subcheck，模拟通过时整项仍缺证据，失败则整项失败。只有三份均完整且符合预期才记录 V8 模拟通过，因为回放入口在三形态逐块比较全部完成后才签出该文件。报告只检查输入契约，无法验证手工改写的来源。
+- 可省略任一类证据，未给出的形态和项目保留缺项。显式给出的文件不可读、重复键、提交或板型错配、重复回放形态、dirty 不为 false 均拒绝。V1–V4、V7、V12、V13、V15 没有导入专门结果，仍按下表另核，不能从本报告推断通过。
+
 ## 按提交核对
 
 | 门槛 | 复核证据 | 仍缺的证据 |

@@ -15,7 +15,8 @@ import sys
 import tempfile
 
 from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
-from .bench import BOARDS, ISSUES, Refused, assess, assert_anonymous, precheck, record, retest
+from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record
+from .report import generate, review_bench
 from .groups import MixedConfiguration, summarize
 
 
@@ -131,6 +132,13 @@ def unique_fields(pairs):
     return data
 
 
+def read_object(path):
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+        raise Refused("需要 JSON 对象")
+    return data
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -150,27 +158,34 @@ def main(argv=None):
     cmd.add_argument("--board", choices=sorted(BOARDS), required=True)
     cmd.add_argument("--issue", choices=sorted(ISSUES), required=True)
     cmd.add_argument("--retest", help="JSON 台架记录路径，给出重测判定")
+    cmd.add_argument("--commit", help="绑定完整固件提交号")
+    cmd = sub.add_parser("report", parents=[common], help="逐板逐形态输出 V1–V17 离线 JSON")
+    cmd.add_argument("--commit", required=True, action="append", help="预期完整固件提交号")
+    cmd.add_argument("--recovery", action="append", help="tests/integration 生成的联合故障 JSON")
+    group = cmd.add_mutually_exclusive_group()
+    group.add_argument("--templates", action="store_true", help="三形态使用内置合成台架模板")
+    group.add_argument("--bench", action="append", nargs=2, metavar=("VARIANT", "FILE"),
+                       help="adv、atom 或 launcher 及其绑定提交的台架 JSON，可重复")
     args = parser.parse_args(argv)
     try:
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
+        if args.command == "report":
+            if len(args.commit) != 1 or len(args.recovery or []) > 1:
+                raise Refused("提交号与联合故障报告各只能指定一次")
+            recovery = read_object(args.recovery[0]) if args.recovery else None
+            inputs = [(name, read_object(path)) for name, path in args.bench or ()]
+            report = generate(args.commit[0], recovery, inputs, args.templates)
+            return emit(args, json.dumps(report, ensure_ascii=False, indent=2))
         if args.retest:
-            data = json.loads(Path(args.retest).read_text(encoding="utf-8-sig"),
-                              object_pairs_hook=unique_fields)
-            assert_anonymous(data)
-            if "precheck" in data:
-                if set(data) != {"precheck", "record"} or data["record"] != record(args.board, args.issue):
-                    raise Refused("合成样例与所选板型或形态不符")
-                data = data["precheck"]
-            if data.get("board") != args.board or data.get("issue") != args.issue:
-                raise Refused("预检与指定板型或 Issue 不符")
-            text = json.dumps(assess(data), ensure_ascii=False, indent=2)
-            return emit(args, text)
-        data = dict(precheck=precheck(args.board, args.issue), record=record(args.board, args.issue))
+            result = review_bench(read_object(args.retest), args.board, args.issue, args.commit)
+            return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
+        data = dict(precheck=precheck(args.board, args.issue, args.commit),
+                    record=record(args.board, args.issue, commit=args.commit))
         assert_anonymous(data)
-        data["precheck"]["verdict"] = retest(data["precheck"])
+        data["precheck"]["verdict"] = review_bench(data, args.board, args.issue, args.commit)["verdict"]
         if args.json:
             return emit(args, json.dumps(data, ensure_ascii=False, indent=2))
         return emit(args, render_bench(data, args.issue, args.board))

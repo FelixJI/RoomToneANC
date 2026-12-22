@@ -17,7 +17,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "host"))
-from evaluate import bench  # noqa: E402
+from evaluate import bench, report  # noqa: E402
 from evaluate.attenuation import FIELDS, InvalidHeader, MissingField, attenuation, parse_power  # noqa: E402
 from evaluate.groups import CONFIG, MixedConfiguration, evaluate_groups, summarize  # noqa: E402
 
@@ -545,6 +545,163 @@ class CommandLine(unittest.TestCase):
         missing = cli("bench", "--board", "cardputer_adv", "--issue", "#7", "--retest", str(ROOT / "nope.json"))
         self.assertEqual(missing.returncode, 1)
         self.assertNotIn(str(ROOT), missing.stderr)
+
+
+class OfflineReport(unittest.TestCase):
+    commit = "a" * 40
+
+    def setUp(self):
+        self.recovery = dict(schema="roomtone-recovery-v1", commit=self.commit, dirty=False, results=[
+            dict(variant="atom", fault="interrupted", active_slot=0, old_token_rejected=True, muted=True),
+            dict(variant="launcher", fault="cleanup_failed", active_slot=None, old_token_rejected=True, muted=True),
+            dict(variant="adv", fault="interrupted", active_slot=0, old_token_rejected=True, muted=True),
+        ])
+
+    def test_bench_prerequisites_follow_their_codes(self):
+        for code, gate in (("K1", "V10"), ("C2", "V10"), ("C4", "V6"), ("C1", "V9")):
+            for expected in ("FAIL", "EVIDENCE_MISSING"):
+                with self.subTest(code=code, expected=expected):
+                    data = self.complete()
+                    data["items"].reverse()
+                    item = next(row for row in data["items"] if row["code"] == code)
+                    if expected == "FAIL":
+                        item["simulated"] = "FAIL"
+                    else:
+                        data["items"].remove(item)
+                    result = report.generate(self.commit, self.recovery, [("adv", data)])
+                    self.assertEqual(result["variants"]["adv"]["gates"][gate]["simulated"], expected)
+
+    def test_fault_protection_requires_stop_evidence(self):
+        for value, expected in (("FAIL", "FAIL"), ("待实测", "EVIDENCE_MISSING")):
+            with self.subTest(value=value):
+                data = self.complete()
+                stop = next(row for row in data["timeline"] if row["step"] == "急停 / 硬故障")
+                stop["simulated"] = value
+                result = report.generate(self.commit, self.recovery, [("adv", data)])
+                gates = result["variants"]["adv"]["gates"]
+                self.assertEqual(gates["V5"]["simulated"], expected)
+                self.assertEqual(gates["V10"]["simulated"], expected)
+
+    def complete(self, board=bench.ADV, issue="#16"):
+        data = bench.precheck(board, issue, self.commit)
+        for row in data["items"] + data["timeline"]:
+            row["simulated"] = "SIMULATED_PASS"
+        return data
+
+    def test_three_variants_simulated_only(self):
+        inputs = [("adv", self.complete()), ("atom", self.complete(bench.ATOM, "#7")),
+                  ("launcher", self.complete(bench.ADV, "#30"))]
+        result = report.generate(self.commit, self.recovery, inputs)
+        self.assertEqual(result["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(result["mode"], "SIMULATED")
+        variants = result["variants"]
+        self.assertEqual(set(variants), {"adv", "atom", "launcher"})
+        for name, entry in variants.items():
+            self.assertEqual(entry["config"]["firmware_commit"], self.commit)
+            self.assertEqual(entry["real"], "EVIDENCE_MISSING")
+            self.assertEqual(entry["bench"][0]["verdict"], "SIMULATED_PASS")
+            self.assertEqual(entry["recovery"]["verdict"], "SIMULATED_PASS")
+            self.assertEqual(list(entry["gates"]), [f"V{i}" for i in range(1, 18)])
+            for key, gate in entry["gates"].items():
+                if key in {"V5", "V6", "V8", "V9", "V10"}:
+                    self.assertEqual(gate["simulated"], "SIMULATED_PASS")
+                    self.assertTrue(gate["sources"])
+                else:
+                    self.assertEqual(gate["simulated"], "EVIDENCE_MISSING")
+                if key in {"V11", "V14", "V16", "V17"}:
+                    self.assertEqual(gate["subcheck"]["simulated"], "SIMULATED_PASS")
+                    self.assertTrue(gate["sources"])
+                if key != "V8":
+                    self.assertTrue(gate["missing"])
+            self.assertIn("not_applicable", entry["gates"]["V17" if name == "launcher" else "V16"])
+        self.assertEqual(variants["launcher"]["config"]["build_target"], "cardputer_adv_launcher")
+
+    def test_failures_and_gaps_survive_later_success(self):
+        bad = self.complete()
+        bad["resources"]["deadline_misses"] = 1
+        del bad["resources"]["cpu_pct"]
+        bad["timeline"].pop()
+        self.recovery["results"][0]["muted"] = False
+        del self.recovery["results"][0]["active_slot"]
+        self.recovery["results"].pop(1)
+        result = report.generate(self.commit, self.recovery, [("adv", bad), ("adv", self.complete(issue="#32"))])
+        self.assertEqual(result["verdict"], "FAIL")
+        adv, atom, launcher = [result["variants"][k] for k in ("adv", "atom", "launcher")]
+        self.assertEqual(adv["verdict"], "FAIL")
+        self.assertEqual(len(adv["bench"]), 2)
+        self.assertIn("deadline_misses 异常", adv["bench"][0]["failures"])
+        self.assertIn("resources.cpu_pct 缺项", adv["bench"][0]["missing"])
+        self.assertEqual(adv["gates"]["V9"]["simulated"], "FAIL")
+        self.assertEqual(adv["gates"]["V10"]["simulated"], "EVIDENCE_MISSING")
+        self.assertEqual(adv["recovery"]["verdict"], "SIMULATED_PASS")
+        self.assertEqual(adv["gates"]["V8"]["simulated"], "EVIDENCE_MISSING")
+        self.assertEqual(atom["verdict"], "FAIL")
+        self.assertEqual(atom["recovery"]["missing"], ["active_slot"])
+        self.assertEqual(atom["gates"]["V11"]["simulated"], "FAIL")
+        self.assertEqual(atom["gates"]["V14"]["simulated"], "EVIDENCE_MISSING")
+        self.assertIn("muted", atom["recovery"]["failures"][0])
+        self.assertEqual(launcher["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(launcher["bench"], [])
+        self.assertEqual(launcher["recovery"]["verdict"], "EVIDENCE_MISSING")
+        self.assertEqual(report.generate(self.commit)["verdict"], "EVIDENCE_MISSING")
+
+    def test_missing_early_step_keeps_later_failures_on_their_own_gates(self):
+        data = self.complete()
+        data["timeline"].pop(0)
+        for row in data["timeline"]:
+            if row["check"] in ("V9", "V10"):
+                row["simulated"] = "FAIL"
+        adv = report.generate(self.commit, inputs=[("adv", data)])["variants"]["adv"]
+        self.assertIn("V5 上电自检 缺项", adv["bench"][0]["missing"])
+        self.assertEqual(adv["gates"]["V5"]["simulated"], "EVIDENCE_MISSING")
+        self.assertEqual(adv["gates"]["V6"]["simulated"], "SIMULATED_PASS")
+        for key in ("V9", "V10"):
+            self.assertEqual(adv["gates"][key]["simulated"], "FAIL")
+
+    def test_reject_mixed_or_unbound_inputs(self):
+        for name, data in [("adv", self.complete(bench.ATOM, "#7")), ("launcher", self.complete()),
+                           ("adv", bench.precheck(bench.ADV, "#16", "b" * 40)),
+                           ("adv", bench.precheck(bench.ADV, "#16"))]:
+            with self.assertRaises(bench.Refused):
+                report.generate(self.commit, inputs=[(name, data)])
+        rows = self.recovery["results"]
+        for change in [dict(commit="b" * 40), dict(dirty=True), dict(dirty=0), dict(schema="other"),
+                       dict(results=rows + [rows[0]]), dict(results=[dict(rows[0], board="other")]),
+                       dict(results=[dict(rows[0], variant="launcher")])]:
+            with self.assertRaises(bench.Refused):
+                report.generate(self.commit, dict(self.recovery, **change))
+        rows[0]["old_token_rejected"] = 1
+        self.assertEqual(report.generate(self.commit, self.recovery)["verdict"], "FAIL")
+
+    def test_report_cli(self):
+        with TemporaryDirectory() as tmp:
+            recovery = Path(tmp) / "recovery.json"
+            recovery.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ("report", "--commit", self.commit, "--recovery", str(recovery))
+            self.assertEqual(cli(*args, "--recovery", str(recovery)).returncode, 1)
+            run = cli(*args, "--templates")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            variants = json.loads(run.stdout)["variants"]
+            self.assertEqual(variants["atom"]["bench"][0]["issue"], "#7")
+            self.assertEqual(variants["adv"]["bench"][0]["issue"], "#16")
+            self.assertEqual(variants["launcher"]["bench"][0]["issue"], "#30")
+            self.assertEqual(variants["launcher"]["gates"]["V5"]["simulated"], "EVIDENCE_MISSING")
+            path = Path(tmp) / "bench.json"
+            generated = cli("bench", "--commit", self.commit, "--board", bench.ADV, "--issue", "#16", "--json")
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            data = json.loads(generated.stdout)
+            data["precheck"]["stops"]["fault"]["zero"] += 1600
+            path.write_text(json.dumps(data), encoding="utf-8")
+            run = cli(*args, "--bench", "adv", str(path))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["variants"]["adv"]["gates"]["V5"]["simulated"], "FAIL")
+            data["record"]["rows"][0]["固件提交"] = "PRIVATE_VALUE"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            run = cli(*args, "--bench", "adv", str(path))
+            self.assertEqual(run.returncode, 1)
+            self.assertNotIn("PRIVATE_VALUE", run.stdout + run.stderr)
+            recovery.write_text('{"dirty":false,"dirty":true}', encoding="utf-8")
+            self.assertEqual(cli(*args).returncode, 1)
 
 
 if __name__ == "__main__":

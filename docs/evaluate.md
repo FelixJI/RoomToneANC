@@ -46,6 +46,20 @@
 - resources 要求覆盖至少 225000 块，内部内存低水位和栈余量均大于零，CPU 负载在 0–100%，队列峰值非负，最大块耗时为正且严格小于 8000 µs（与[调度器](../firmware/runtime/scheduler.h)一致），分配失败、丢块、溢出与截止期违约均为零。短时覆盖单列缺项。
 - stops 分别核对撤源 source、急停 emergency 和硬故障 fault。trigger、last、zero 为非负整数样本，末个非零点须早于归零点，归零不得早于触发。撤源最多 32000 样本，另两项最多 1600 样本。
 
+### 绑定提交并纳入离线报告
+
+[分板报告](offline.md) 要求完整提交号。普通未绑定模板仍可单独复检。用同一提交生成匿名 JSON，在临时目录修改合成读数后，可在根目录依次运行复检与汇总。报告读取原始 bench JSON 或其中的 precheck，重新计算各项，不能用只含结论的复检输出替代。
+
+```sh
+rev=$(git rev-parse HEAD)
+tmp=$(mktemp -d)
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --json --output "$tmp/adv.json"
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --retest "$tmp/adv.json"
+python3 -m host.evaluate report --commit "$rev" --bench adv "$tmp/adv.json" --recovery build/integration/recovery.json
+```
+
+`--bench 形态 文件` 可重复，按输入序号保留所有复检，禁止与 `--templates` 混用。adv 接受 #16、#32，atom 接受 #7、#32，launcher 仅接受 #30。示例中 Atom 与 Launcher 的台架项保持缺失。预检失败计入该形态最差结论，时间线、校准、资源及停止样本另按对应门槛列出模拟状态。
+
 ## 4. 输出与退出码
 
 - 结果默认只写 stdout。`--output` 仅允许在系统临时目录排他新建文件，拒绝已有文件、docs/ 与任何 measurements.csv。原表保持只有表头。

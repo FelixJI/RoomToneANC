@@ -73,3 +73,5 @@ jobs:
           c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/integration/diag_owner.cpp firmware/diagnostics/diagnostics.cpp -o /tmp/diag-owner
           /tmp/diag-owner
           python3 tests/integration/run.py --evidence "$RUNNER_TEMP/roomtone-recovery.json"
+          TMPDIR="$RUNNER_TEMP" python3 -m host.evaluate report --commit "$GITHUB_SHA" --templates --recovery "$RUNNER_TEMP/roomtone-recovery.json" --output "$RUNNER_TEMP/roomtone-report.json"
+          jq -e 'all(.variants[]; .recovery.verdict == "SIMULATED_PASS" and .gates.V8.simulated == "SIMULATED_PASS" and .real == "EVIDENCE_MISSING")' "$RUNNER_TEMP/roomtone-report.json"
