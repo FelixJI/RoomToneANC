@@ -47,9 +47,6 @@ inline void publish(ui::Sample sample,const runtime::Signals& signals,const runt
     } else if(out.setup) request=true;
 }
 inline void decorate(const ui::Frame& frame,ui::Text& text) {
-    const auto pin=station.code.load();
-    if (!frame.lit || !pin || !web::port.enabled || frame.choice!=ui::Choice::Status) return;
-    const auto used=std::strlen(text.lines);
-    std::snprintf(text.lines+used,sizeof(text.lines)-used,"\nPair %08u",pin-1);
+    if(web::port.enabled) web::show_pin(frame,text,station.code.load());
 }
 }

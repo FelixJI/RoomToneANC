@@ -2,6 +2,12 @@
 #include "service.h"
 
 namespace web {
+inline void show_pin(const ui::Frame& frame,ui::Text& text,unsigned pin) {
+    if (!frame.lit || !pin || frame.choice!=ui::Choice::Status) return;
+    const auto used=std::strlen(text.lines);
+    std::snprintf(text.lines+used,sizeof(text.lines)-used,"\nPair %08u",pin-1);
+}
+
 inline void wipe(void* data,size_t size) {
     auto p=static_cast<volatile unsigned char*>(data);
     while(size--) *p++=0;

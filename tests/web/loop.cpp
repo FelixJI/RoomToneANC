@@ -1,6 +1,6 @@
 // Line protocol over private pipes. Only HTTP requests enter via the TLS
 // listener. Physical gestures and virtual time are controlled out of band.
-#include "../../firmware/web/service.h"
+#include "../../firmware/web/owner.h"
 #include "../../firmware/ui/font5x7.h"
 #include "http_fixture.h"
 #include <iostream>
@@ -11,6 +11,24 @@ using namespace web;
 using namespace runtime;
 namespace {
 Clock samples{};
+struct Wire {
+    std::string data;
+    size_t at{};
+    unsigned pin{};
+    bool up{true};
+    bool begin() {at=0;return true;}
+    int read() {return at<data.size()?data[at++]:-1;}
+    bool verify(Str origin,Local& cfg) {
+        static const unsigned char fixture[]{1};
+        cfg={{[](Str,Str){return true;},[](){},nullptr},{},{},origin,
+             fixture,fixture,1,1,[](){return samples;},true};
+        return origin.substr(0,18)=="https://127.0.0.1:";
+    }
+    bool connected(Str) {return up;}
+    void display(unsigned value){pin=value;}
+    const char* invoke(Action a,const Local* c){return roomtone_web(a,c);}
+    bool clear(){return true;}
+};
 Guard<ui::Adv> guard;
 Result prior{};
 ui::Sample drawn{};
@@ -44,9 +62,8 @@ std::string read(std::istringstream& in) {
 }
 int main(int argc,char** argv) {
     assert(argc==2);
-    static const unsigned char fixture[]{1};
-    Local config{{[](Str,Str){return true;},[](){},nullptr},"fixture","simulated",argv[1],
-                 fixture,fixture,1,1,[](){return samples;},true};
+    Wire wire{std::string("fixture\nsimulated\n")+argv[1]+"\n"};
+    Owner<Wire> owner(wire,port);
     std::map<std::string,std::unique_ptr<httpd_req_t>> sockets;
     std::string line;
     while(std::getline(std::cin,line)) {
@@ -54,15 +71,25 @@ int main(int argc,char** argv) {
         const auto op=read(in);
         std::string result="ok";
         if(op=="start") {
-            assert(roomtone_web(Action::Start,&config));
+            wire.up=true;
+            owner.step(samples,true,false);
+            assert(port.enabled && wire.pin);
             advance();
         } else if(op=="pair") {
-            const auto pin=roomtone_web(Action::Pair,nullptr);
-            assert(pin && std::strlen(pin)==8);
+            if(!wire.pin) {
+                owner.step(samples,false,true);
+                owner.step(samples,true,false);
+            }
+            ui::Frame frame{};
+            frame.lit=true;
+            auto text=ui::render(frame);
+            show_pin(frame,text,wire.pin);
+            auto label=std::strstr(text.lines,"Pair ");
+            assert(label && std::strlen(label+5)==8);
             unsigned rows=0;
-            assert(ui::raster(pin,240,135,[&](auto,auto,auto){++rows;return true;}));
+            assert(ui::raster(text.lines,240,135,[&](auto,auto,auto){++rows;return true;}));
             assert(rows==135);
-            result=pin;
+            result=label+5;
         } else if(op=="listen") {
             advance();
             assert(guard.mode()==Mode::Listening);
@@ -78,10 +105,12 @@ int main(int argc,char** argv) {
         } else if(op=="expire") {
             for(unsigned i=0;i<300*second/block;++i) tick();
         } else if(op=="revoke") {
-            roomtone_web(Action::Revoke,nullptr);
+            owner.step(samples,false,true);
             assert(!port.pending());
         } else if(op=="disconnect") {
-            assert(Str(roomtone_web(Action::Disconnect,nullptr))=="off");
+            wire.up=false;
+            owner.step(samples,false,false);
+            assert(owner.off());
             assert(!port.enabled && !port.pending());
             sockets.clear();
         } else if(op=="lost") sockets.erase(read(in));
