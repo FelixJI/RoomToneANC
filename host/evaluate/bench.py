@@ -284,7 +284,9 @@ def assess(data, commit=None):
             failures.append(kind + " 末个非零样本未早于归零")
         if trigger is not None and zero is not None and not 0 <= zero - trigger <= limit:
             failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
-    checkpoint("V5", "V10")
+    checkpoint("V5")
+    # V10 requires V5 even when the independent fault checks succeeded.
+    gates["V10"] = min(gates["V5"], gates["V10"], key=VERDICTS.index)
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
     return dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
                 failures=failures, missing=missing, gates=gates, retest_rule=template["retest_rule"])

@@ -557,6 +557,17 @@ class OfflineReport(unittest.TestCase):
             dict(variant="adv", fault="interrupted", active_slot=0, old_token_rejected=True, muted=True),
         ])
 
+    def test_fault_protection_requires_stop_evidence(self):
+        for value, expected in (("FAIL", "FAIL"), ("待实测", "EVIDENCE_MISSING")):
+            with self.subTest(value=value):
+                data = self.complete()
+                stop = next(row for row in data["timeline"] if row["step"] == "急停 / 硬故障")
+                stop["simulated"] = value
+                result = report.generate(self.commit, self.recovery, [("adv", data)])
+                gates = result["variants"]["adv"]["gates"]
+                self.assertEqual(gates["V5"]["simulated"], expected)
+                self.assertEqual(gates["V10"]["simulated"], expected)
+
     def complete(self, board=bench.ADV, issue="#16"):
         data = bench.precheck(board, issue, self.commit)
         for row in data["items"] + data["timeline"]:
