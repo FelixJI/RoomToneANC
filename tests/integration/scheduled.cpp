@@ -131,6 +131,13 @@ struct System : Fixture {
         require(reply.code==200,"pair");
         token=reply.body;
     }
+    void reject_old(const std::string& old) {
+        web::Response reply{};
+        site.handle({"GET","/state","",old,"","",true},at*block,reply);
+        require(reply.code==403,"old read token");
+        site.handle({"POST","/command",origin,old,"1","continuous",true},at*block,reply);
+        require(reply.code==403 && !web::port.pending(),"old command token");
+    }
     void disconnect() {
         web::port.shutdown();
         web::Response reply{};
@@ -388,10 +395,29 @@ void reboot_held_key() {
 System* exiting;
 bool quiesce() { exiting->revoke(); return !web::port.enabled; }
 bool release() { exiting->stop(); return true; }
+bool release_attempted;
+bool release_failed() { release_attempted=true; return false; }
+#else
+// Drop the station after a real partial write to the simulated inactive slot.
+struct BrokenLink : trial::Body {
+    int read(update::Byte* p,unsigned n) {
+        if(!trial::flash.slot[1].empty()) {
+            web::port.shutdown();
+            return 0;
+        }
+        return trial::Body::read(p,n);
+    }
+};
 #endif
 
-void lifecycle() {
-    scenario="handoff";
+void lifecycle(bool fault) {
+    scenario=fault?"failed handoff":"handoff";
+    std::string reason;
+    unsigned handoff=450;
+#if !ROOMTONE_LAUNCHER
+    trial::parked=trial::clear=false;
+    trial::flash=trial::Slots{};
+#endif
     at=0;
     System s;
     require(s.scheduler.start(),"handoff boot");
@@ -401,6 +427,10 @@ void lifecycle() {
             web::Response reply{};
             s.site.handle({"POST","/command",origin,s.token,"1","maintain",true},at*block,reply);
             require(reply.code==(model.launcher?403:204),"variant policy");
+#if ROOMTONE_LAUNCHER
+            require(!s.site.authorize_upload({"POST","/firmware",origin,s.token,"","",true},at*block)
+                    && !web::port.exclusive,"Launcher self flash");
+#endif
         }
 #if ROOMTONE_LAUNCHER
         if(at==200) {
@@ -414,10 +444,36 @@ void lifecycle() {
                             s.guard.mode()==Mode::Locked,"Esc must fence remote request");
         if(s.out.exit_requested) {
             require(at==300 && !web::port.enabled && !web::port.exclusive,"exit race");
+            handoff=at;
             exiting=&s;
             auto reset=[&](auto a,auto& snap){return audio::run_muted(s.output_port,a,snap);};
-            require(s.life.finish(s.worker,reset,{quiesce,release}),"exit");
-            require(s.life.view().phase==launcher::Phase::Manual,"manual restart");
+            if(fault) {
+                require(!s.life.finish(s.worker,reset,{quiesce,release_failed}) &&
+                        release_attempted && s.life.view().phase==launcher::Phase::Failed &&
+                        std::strstr(s.life.view().prompt,"Cleanup failed"),"cleanup failure");
+                reason="cleanup_failed";
+                s.reject_old(s.token);
+                const auto writes=s.sink.written;
+                // A late Enter and a reboot signal must not revive the failed instance.
+                for(unsigned key:{67u,195u,0u}) {
+                    ++at;
+                    s.signals.key=key;
+                    s.signals.reboot=!key;
+                    s.life.tick(s.guard,at*block,s.signals,nullptr,s.out);
+                    s.service();
+                    require(s.life.view().phase==launcher::Phase::Failed &&
+                            !s.life.view().accept_commands && !s.out.exit_requested &&
+                            s.out.ticket.mode==Mode::Locked && !s.out.ticket.enable &&
+                            s.out.output==audio::Block{} && !web::port.enabled &&
+                            !s.guard.snapshot().grants && s.output_port.status().digital_clear &&
+                            s.sink.written==writes,"failed exit reentry");
+                }
+                require(!s.life.finish(s.worker,reset,{quiesce,release}),"cleanup retry");
+                s.stop(); // test teardown before simulating an external manual reload
+            } else {
+                require(s.life.finish(s.worker,reset,{quiesce,release}),"exit");
+                require(s.life.view().phase==launcher::Phase::Manual,"manual restart");
+            }
             break;
         }
 #else
@@ -431,6 +487,7 @@ void lifecycle() {
                 require(web::port.enabled && s.out.ticket.mode==Mode::Muted &&
                         s.sink.applied==audio::Block{},"maintenance hold");
             }
+            handoff=at;
             web::Request upload{"POST","/firmware",origin,s.token,"","",true};
             const auto target=s.site.authorize_upload(upload,at*block);
             require(target && !s.site.authorize_upload(upload,at*block),"one shot");
@@ -444,14 +501,35 @@ void lifecycle() {
             std::memcpy(data+80,"roomtone",9);
             package.body.back()='V';
             package.content_len=package.body.size();
-            require(web::Str(trial::roomtone_update(&package,target,nullptr))=="restart","slot");
+            if(fault) {
+                require(trial::roomtone_can_update(target) &&
+                        update::acquire(web::port,[]{return trial::parked && trial::clear;}),"join");
+                BrokenLink stream{{&package}};
+                reason=update::install(trial::flash,stream,trial::policy,package.content_len);
+                require(reason=="interrupted" && !web::port.enabled &&
+                        trial::flash.slot[1].size()==288 && trial::flash.slot[0]=="prior" &&
+                        trial::flash.boot==0 && !trial::flash.confirmed,"interrupted slot");
+                s.reject_old(s.token);
+                require(!s.site.authorize_upload(upload,at*block),"reused upload");
+                const auto writes=s.sink.written;
+                for(unsigned i=0;i<65;++i) {
+                    ++at;
+                    s.step(Fault::none,false);
+                    require(!web::port.enabled && !s.guard.snapshot().grants &&
+                            s.out.ticket.mode==Mode::Muted && !s.out.ticket.enable &&
+                            s.output_port.status().digital_clear && s.sink.written==writes &&
+                            s.sink.applied==audio::Block{},"interrupted permissions");
+                }
+            } else {
+                require(web::Str(trial::roomtone_update(&package,target,nullptr))=="restart","slot");
+            }
             s.stop();
             break;
         }
 #endif
     }
-    require(at<450 && !s.tasks && !s.slots,"no handoff");
-    scenario="reload";
+    require(handoff<450 && !s.tasks && !s.slots,"no handoff");
+    scenario=fault?"reload after fault":"reload";
     at=0;
     // A complete application reload reinitializes the global web mailbox.
     require(!web::port.users && !web::port.enabled && !web::port.pending(),"live mailbox");
@@ -460,12 +538,20 @@ void lifecycle() {
     System next;
     require(next.scheduler.start(),"reload");
     next.step(Fault::none,false);
-    bool muted=next.sink.applied==audio::Block{} && !next.guard.calibrated() &&
+    bool muted=next.guard.mode()==Mode::Muted && !next.out.ticket.enable &&
+               next.out.output==audio::Block{} && !next.sink.written &&
+               next.sink.applied==audio::Block{} && !next.guard.calibrated() &&
                !next.guard.snapshot().grants && !web::port.enabled && !web::port.pending();
     require(muted,"inherited permission");
 #if !ROOMTONE_LAUNCHER
-    require(update::first_boot(trial::flash,true,muted)==update::Boot::Confirmed &&
-            trial::flash.slot[0]=="prior" && trial::flash.boot==1,"trial boot");
+    if(fault) {
+        require(update::first_boot(trial::flash,false,muted)==update::Boot::Normal &&
+                trial::flash.slot[0]=="prior" && trial::flash.boot==0 &&
+                !trial::flash.confirmed,"unexpected trial");
+    } else {
+        require(update::first_boot(trial::flash,true,muted)==update::Boot::Confirmed &&
+                trial::flash.slot[0]=="prior" && trial::flash.boot==1,"trial boot");
+    }
 #endif
     ++at;
     next.step(Fault::none,false);
@@ -474,7 +560,30 @@ void lifecycle() {
     next.step(Fault::none,false);
     require(next.guard.mode()==Mode::Listening && !web::port.exclusive &&
             next.sink.written==1 && next.sink.applied==audio::Block{},"stale restart");
+    for(++at;at<300;++at) {
+        if(at==80) {
+            next.connect();
+            next.reject_old(s.token);
+        }
+        if(at==150) {
+            web::Response reply{};
+            next.site.handle({"GET","/state","",next.token,"","",true},at*block,reply);
+            require(reply.code==200,"fresh token");
+        }
+        next.step(Fault::none,false);
+        require(next.guard.mode()==Mode::Listening && !next.guard.calibrated() &&
+                !next.guard.snapshot().grants && !next.out.ticket.enable &&
+                next.out.output==audio::Block{} && next.sink.applied==audio::Block{} &&
+                next.sink.written==at-1,"automatic output after reload");
+    }
     next.stop();
+    if(fault) {
+#if ROOMTONE_LAUNCHER
+        std::cout<<"recovery "<<reason<<" null"<<std::endl;
+#else
+        std::cout<<"recovery "<<reason<<" "<<trial::flash.boot<<std::endl;
+#endif
+    }
 }
 }
 int main(int argc,char** argv) {
@@ -490,7 +599,8 @@ int main(int argc,char** argv) {
 #if ROOMTONE_LAUNCHER
     reboot_held_key();
 #endif
-    lifecycle();
+    lifecycle(false);
+    lifecycle(true);
     std::cout<<"scheduled "<<model.board<<" launcher="<<model.launcher<<" blocks="<<duration
              <<" TX, shutdown and reload passed"<<std::endl;
 }
