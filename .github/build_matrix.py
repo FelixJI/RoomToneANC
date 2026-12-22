@@ -128,6 +128,10 @@ def describe(board, commit):
         require(config["ESP_CONSOLE_NONE"], "ADV console enabled")
     if target != LAUNCHER:
         defaults.append(firmware / "standalone.defaults")
+    if integrated:
+        defaults.append(firmware / "station.defaults")
+        require(not config.get("ESP_WIFI_NVS_ENABLED") and
+                not config.get("ESP_PHY_CALIBRATION_AND_DATA_STORAGE"), "station NVS enabled")
     require(project["config_defaults"].split(";") == [str(p.resolve()) for p in defaults],
             "wrong defaults")
     require(project["target"] == config["IDF_TARGET"] == "esp32s3" and
