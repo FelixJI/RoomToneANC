@@ -83,13 +83,27 @@ class Screen {
     mutable std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
     bool fresh_ = false;
     Frame frame_{};
-    Sample revision_ = 0;
-    Stamp stamp_ = 0;
+    unsigned round_{};
+    // Single display owner. Bind completion to exactly the frame taken,
+    // including the round before a protection reset during a slow paint.
+    unsigned drawing_round_{};
+    Sample drawing_revision_{}, drawing_sample_{};
+    bool drawing_lit_{};
+public:
+    struct Receipt {
+        unsigned round{};
+        Sample revision{}, sampled{};
+        Stamp stamp{};
+        bool lit{};
+    };
+private:
+    Receipt receipt_{};
 public:
     static constexpr unsigned retries = 64;  // display task only, bounded
-    void offer(const Frame& frame) {  // protection task
+    void offer(const Frame& frame, unsigned round = 0) {  // protection task
         if (flag_.test_and_set(std::memory_order_acquire)) return;
         frame_ = frame;
+        round_ = round;
         fresh_ = true;
         flag_.clear(std::memory_order_release);
     }
@@ -97,25 +111,36 @@ public:
         for (unsigned i = 0; i < retries; ++i) {
             if (flag_.test_and_set(std::memory_order_acquire)) continue;
             const bool ok = fresh_;
-            if (ok) { frame = frame_; fresh_ = false; }
+            if (ok) {
+                frame = frame_;
+                fresh_ = false;
+                drawing_round_ = round_;
+                drawing_revision_ = frame.revision;
+                drawing_sample_ = frame.sampled;
+                drawing_lit_ = frame.lit;
+            }
             flag_.clear(std::memory_order_release);
             return ok;
         }
         return false;
     }
-    void displayed(Sample revision, Stamp stamp) {  // display task, after the whole draw
+    void finish(bool complete, Stamp stamp) {  // display owner only
+        const Receipt result{drawing_round_, drawing_revision_, drawing_sample_, stamp, drawing_lit_};
+        drawing_revision_ = 0;
+        if (!result.revision) return;
         for (unsigned i = 0; i < retries; ++i) {
             if (flag_.test_and_set(std::memory_order_acquire)) continue;
-            revision_ = revision;
-            stamp_ = stamp;
+            receipt_ = complete ? result : Receipt{};
             flag_.clear(std::memory_order_release);
             return;
         }
     }
-    void receipt(Sample& revision, Stamp& stamp) const {  // protection task, one try
+    void displayed(Sample revision, Stamp stamp) {  // legacy replay, no round
+        finish(!drawing_round_ && revision == drawing_revision_, stamp);
+    }
+    void receipt(Receipt& result) const {  // protection task, one try
         if (flag_.test_and_set(std::memory_order_acquire)) return;
-        revision = revision_;
-        stamp = stamp_;
+        result = receipt_;
         flag_.clear(std::memory_order_release);
     }
 };
@@ -154,15 +179,16 @@ class Input {
     const bool keyboard_;
     bool dropping_ = true, trusted_ = false, shown_ = false;
     unsigned releasing_ = 0, beat_ = 0, generation_ = 0;
+    Screen::Receipt receipt_{};
     Sample seen_ = 0, revision_ = 0, acked_ = 0;
     Stamp shown_at_ = 0, acked_at_ = 0;
 public:
-    struct Tick { bool panel_ok; std::uint8_t key; bool high; Sample displayed; };
+    struct Tick { bool panel_ok; std::uint8_t key; bool high; Sample displayed; bool drawn; };
     Input(Exchange& x, bool keyboard) : x_(x), keyboard_(keyboard) {}
     // The glue reports every offered revision so receipts can be matched.
     void offered(Sample revision) { if (revision) revision_ = revision; }
-    Tick take(Sample now, const Screen& screen) {
-        Tick t{false, 0, true, acked_};
+    Tick take(Sample now, const Screen& screen, unsigned round = 0) {
+        Tick t{false, 0, true, 0, false};
         unsigned sequence;
         t.high = x_.level.read(sequence);
         if (sequence != beat_) { beat_ = sequence; seen_ = now; }
@@ -176,8 +202,15 @@ public:
         generation_ = generation;
         // Atom only publishes a new receipt to the guard on idle. A low
         // already observed in this tick must not confirm a concurrent draw.
-        if (keyboard_ || t.high) screen.receipt(acked_, acked_at_);
-        t.displayed = acked_;
+        screen.receipt(receipt_);
+        t.drawn = receipt_.revision && receipt_.round == round &&
+                  (!round || now - receipt_.sampled < 16000);
+        if (!t.drawn || !receipt_.lit) acked_ = 0;
+        else if (keyboard_ || t.high) {
+            acked_ = receipt_.revision;
+            acked_at_ = receipt_.stamp;
+        }
+        t.displayed = !round || acked_ == revision_ ? acked_ : 0;
         if (keyboard_) {
             if (acked_ && acked_ == revision_) { shown_ = true; shown_at_ = acked_at_; }
             Keys::Event event;

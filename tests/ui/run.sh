@@ -11,3 +11,9 @@ trap 'rm -f "$binary"' EXIT
 "$binary"
 "${CXX:-g++}" -std=c++17 -Wall -Wextra -Werror -pedantic tests/ui/raster.cpp -o "$binary"
 "$binary"
+# Shared board evidence adapter, including Launcher-specific signal fields.
+for variant in STANDALONE LAUNCHER; do
+    "${CXX:-g++}" -std=c++17 -Wall -Wextra -Werror -pedantic -DROOMTONE_"$variant"=1 \
+        tests/ui/proof.cpp -o "$binary"
+    "$binary"
+done

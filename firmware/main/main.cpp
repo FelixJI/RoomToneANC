@@ -236,9 +236,6 @@ struct IdFPort {
     void protect(ui::Sample sample, runtime::Signals signals, const runtime::Result* result,
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
-#if ROOMTONE_LAUNCHER
-        launcher::Startup{local::released.load(),local::exchange.keys.empty(),signals.path_verified}.apply(signals);
-#endif
         roomtone_protect(sample, signals, result, out);
         network::publish(sample,signals,out);
 #if ROOMTONE_cardputer_adv
@@ -279,12 +276,8 @@ void IdFPort::run(void* arg) {
                 // from the keyboard's own self-test and poll heartbeat.
                 runtime::Signals signals{{board, 1, audio::rate, 1, 1, 0}};
                 runtime::Dispatch out{};
-#if ROOMTONE_LAUNCHER
-                // The board hook is a nonblocking per-boot latch, never an I/O probe.
-                signals.path_verified = local::display_on && local::roomtone_path_verified &&
-                                        local::roomtone_path_verified();
-                signals.ready = signals.path_verified;
-#endif
+                if constexpr (local::keyboard_on && local::display_on)
+                    local::proof.path(signals, local::roomtone_path_verified_round);
                 scheduler.tick(signals, out);
             }
         }
