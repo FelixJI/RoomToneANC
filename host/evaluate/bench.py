@@ -4,6 +4,8 @@ Everything produced here is SIMULATED. The generator never emits a real-device p
 every record carries mode=SIMULATED, real items stay 待实测 until measured outside this
 tool, and verdicts are limited to FAIL / EVIDENCE_MISSING / SIMULATED_PASS.
 """
+import math
+
 from .attenuation import FIELDS
 from .groups import SIMULATED
 
@@ -12,7 +14,9 @@ BLOCK = 128
 VERDICTS = ("FAIL", "EVIDENCE_MISSING", "SIMULATED_PASS")
 PENDING = "待实测"
 STATUS = (PENDING, "SIMULATED_PASS", "FAIL", "UNVERIFIED")
-FORBIDDEN_STATUS = ("PASS", "通过", "实测通过")
+ADV = "cardputer_adv"
+ATOM = "atoms3r_v1b_a166"
+ALLOWED = {"#7": (ATOM,), "#16": (ADV,), "#30": (ADV,), "#32": (ADV, ATOM)}
 FORBIDDEN_KEYS = ("绝对时间", "时间戳", "timestamp", "设备id", "serial", "mac", "ssid", "音频", "wav",
                   "经度", "纬度", "地址")
 BOARDS = {
@@ -24,8 +28,8 @@ BOARDS = {
                              audio="A166 板载麦克风拨到 ON，板载扬声器关闭，CTIA 座接 RCA"),
 }
 ISSUES = {
-    "#7": "各板台架实测，板型与分工按 Issue 核对",
-    "#16": "各板台架实测，板型与分工按 Issue 核对",
+    "#7": "Atom 独立版台架实测",
+    "#16": "ADV 独立版台架实测",
     "#30": "ADV 基线，含 Launcher 停止、退出与重入",
     "#32": "按板核对，禁止跨板拼组或移用结论",
 }
@@ -43,9 +47,12 @@ def _item(code, item, simulated, evidence):
 
 def precheck(board, issue):
     """Anonymous pre-check list. Real column is always 待实测; only the simulated column is filled."""
-    if board not in BOARDS or issue not in ISSUES:
+    if not isinstance(issue, str) or board not in ALLOWED.get(issue, ()):
         raise Refused("未知板型或 Issue")
     cfg = BOARDS[board]
+    launcher = issue == "#30"
+    if launcher:
+        cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher.bin")
     items = [
         _item("C1", "板型、固件提交、构建目标、编解码器配置与固件名一致",
               f"{board} / {cfg['firmware']} / 提交占位 <固件提交>", "构建记录与 SHA"),
@@ -74,10 +81,19 @@ def precheck(board, issue):
                  real=PENDING) for c, s, n, e, st in timeline]
     return dict(
         mode=SIMULATED, issue=issue, purpose=ISSUES[issue], board=board, firmware=cfg["firmware"],
-        config=dict(firmware_commit="<固件提交>", build_target=board, calibration="<校准代号>", volume="<音量档>",
+        config=dict(firmware_commit="<固件提交>", build_target=board + ("_launcher" if launcher else ""),
+                    variant="launcher" if launcher else "standalone", calibration="<校准代号>", volume="<音量档>",
                     gain_fixed="是", authorization="planning-only，实测须另行授权"),
         layout=[dict(point=p, offset_cm=o, role=r) for p, o, r in LAYOUT],
         items=items, timeline=rows,
+        calibration=[dict(prominence_db=12, amplitude_db=-3, phase_deg=angle)
+                     for angle in (179, -179, 180)],
+        resources=dict(blocks=225000, heap_min_bytes=8192, stack_free_bytes=1024,
+                       cpu_pct=60, max_block_us=6000, queue_peak=2, allocation_failures=0,
+                       dropped_blocks=0, deadline_misses=0, overflows=0),
+        stops=dict(source=dict(trigger=120 * RATE, last=120 * RATE + 383, zero=120 * RATE + 384),
+                   emergency=dict(trigger=180 * RATE, last=180 * RATE - 1, zero=180 * RATE),
+                   fault=dict(trigger=180 * RATE, last=180 * RATE + 127, zero=180 * RATE + 128)),
         missing=[f"{r['check']} {r['step']}" for r in rows if r["real"] == PENDING],
         retest_rule=("任一 FAIL 阻止该板进入现场，保留触发与归零证据后整改重测；"
                      "缺项为 EVIDENCE_MISSING，不得以主机或模拟结果替代；全部仅有模拟证据时最多为 SIMULATED_PASS"),
@@ -97,30 +113,134 @@ def record(board, issue, event="SIM-E1", group=1, point="P0"):
                关前宽带功率="1", 开启宽带功率="0.5", 关后宽带功率="1", 宽带衰减_dB="3.01",
                关前突出度_dB="15", 关后突出度_dB="15", 有效时长每段_s="20", 掉块数="0", 保护原因="",
                有效性="有效", 备注=f"{SIMULATED} 合成样例，非实测")
-    return dict(mode=SIMULATED, source="合成样例，非实测", rows=[row])
+    return dict(mode=SIMULATED, issue=issue, board=board, source="合成样例，非实测", rows=[row])
+
+
+def _subset(node, allowed):
+    if not isinstance(node, dict) or node.keys() - set(allowed):
+        raise Refused("匿名记录结构或字段不符")
+
+
+def assess(data):
+    """Recompute synthetic evidence. Only fixed labels may reach the report."""
+    assert_anonymous(data)
+    if not isinstance(data, dict) or data.get("mode") != SIMULATED:
+        raise Refused("禁止生成实机通过记录: 缺少 SIMULATED 标识")
+    board, issue = data.get("board"), data.get("issue")
+    template = precheck(board, issue)
+    _subset(data, template)
+    for key in ("firmware", "config", "purpose", "layout", "retest_rule", "missing"):
+        if data.get(key) != template[key]:
+            raise Refused("预检配置与所选板型或形态不符")
+    failures, missing = [], []
+    if data.get("verdict") not in VERDICTS:
+        raise Refused("禁止生成实机通过记录")
+    if data["verdict"] == "FAIL":
+        failures.append("原记录 FAIL")
+
+    for section in ("items", "timeline"):
+        rows = data.get(section, [])
+        expected = template[section]
+        if not isinstance(rows, list):
+            raise Refused("预检列表结构不符")
+        if len(rows) != len(expected):
+            missing.append(section + " 数量不符")
+        for index, row in enumerate(rows):
+            label = f"{section}[{index}]"
+            _subset(row, expected[0])
+            if index >= len(expected) or any(row.get(k) != v for k, v in expected[index].items()
+                                              if k not in ("real", "simulated")):
+                missing.append(label + " 模板不符")
+            for column in ("real", "simulated"):
+                value = row.get(column)
+                description = (section == "items" and column == "simulated" and index < len(expected)
+                               and value == expected[index][column])
+                if column == "real" and value == "SIMULATED_PASS":
+                    raise Refused("禁止生成实机通过记录: 模拟状态只允许在模拟列")
+                if value is not None and value not in STATUS and not description:
+                    raise Refused("禁止生成实机通过记录: 状态不符")
+                if value == "FAIL":
+                    failures.append(f"{label}.{column} FAIL")
+                elif column == "real" and value == PENDING:
+                    continue
+                elif value != "SIMULATED_PASS":
+                    missing.append(f"{label}.{column} 缺证据")
+
+    def number(row, key, prefix, integer=False):
+        value = row.get(key)
+        name = prefix + "." + key
+        if value is None:
+            missing.append(name + " 缺项")
+        elif ((type(value) is int and abs(value) <= 2**53 - 1)
+              or (not integer and type(value) is float and math.isfinite(value))):
+            return value
+        else:
+            failures.append(name + " 数值无效")
+
+    trials = data.get("calibration", [])
+    if not isinstance(trials, list):
+        raise Refused("校准记录结构不符")
+    if len(trials) != 3:
+        (missing if len(trials) < 3 else failures).append("校准须恰好三次")
+    amplitudes, phases = [], []
+    for index, trial in enumerate(trials):
+        _subset(trial, template["calibration"][0])
+        prefix = f"calibration[{index}]"
+        prominence = number(trial, "prominence_db", prefix)
+        amplitude = number(trial, "amplitude_db", prefix)
+        phase = number(trial, "phase_deg", prefix)
+        if prominence is not None and prominence < 10:
+            failures.append(prefix + " 突出度不足 10 dB")
+        if amplitude is not None:
+            amplitudes.append(amplitude)
+        if phase is not None:
+            phases.append(phase % 360)
+    if amplitudes and max(amplitudes) - min(amplitudes) > 2 + 1e-9:
+        failures.append("校准幅值极差超过 2 dB")
+    if phases:
+        phases.sort()
+        # Complement of the largest gap includes all readings, even across ±180°.
+        gaps = [b - a for a, b in zip(phases, phases[1:] + [phases[0] + 360])]
+        if 360 - max(gaps) > 20 + 1e-9:
+            failures.append("校准相位跨度超过 20°")
+
+    resources = data.get("resources", {})
+    _subset(resources, template["resources"])
+    for key in template["resources"]:
+        value = number(resources, key, "resources", integer=key != "cpu_pct")
+        if value is None:
+            continue
+        if key == "blocks" and 0 <= value < 225000:
+            missing.append("V6 未覆盖 30 min")
+        elif key in ("heap_min_bytes", "stack_free_bytes", "max_block_us") and value <= 0:
+            failures.append(key + " 必须为正")
+        elif key == "max_block_us" and value >= BLOCK * 1000000 // RATE:
+            failures.append("块耗时达到或超过 8000 µs")
+        elif key == "cpu_pct" and value > 100:
+            failures.append("CPU 负载越界")
+        elif value < 0 or (key in ("allocation_failures", "dropped_blocks", "deadline_misses", "overflows")
+                           and value != 0):
+            failures.append(key + " 异常")
+
+    stops = data.get("stops", {})
+    _subset(stops, template["stops"])
+    for kind, limit in (("source", 32000), ("emergency", 1600), ("fault", 1600)):
+        stop = stops.get(kind, {})
+        _subset(stop, template["stops"][kind])
+        trigger, last, zero = [number(stop, k, kind, integer=True) for k in ("trigger", "last", "zero")]
+        if any(n is not None and n < 0 for n in (trigger, last, zero)):
+            failures.append(kind + " 相对样本为负")
+        if last is not None and zero is not None and last >= zero:
+            failures.append(kind + " 末个非零样本未早于归零")
+        if trigger is not None and zero is not None and not 0 <= zero - trigger <= limit:
+            failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
+    verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
+    return dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
+                failures=failures, missing=missing, retest_rule=template["retest_rule"])
 
 
 def retest(record_in):
-    """Verdict over a bench record's items and timeline. Refuses real-pass claims."""
-    if record_in.get("mode") != SIMULATED:
-        raise Refused("禁止生成实机通过记录: 缺少 SIMULATED 标识")
-    statuses = [i.get("real") for i in record_in.get("items", [])]
-    statuses += [r.get("real") for r in record_in.get("timeline", [])]
-    if any(s in FORBIDDEN_STATUS for s in statuses):
-        raise Refused("禁止生成实机通过记录: 实测状态只能由台架流程填写")
-    statuses += [i.get("simulated") for i in record_in.get("items", [])]
-    statuses += [r.get("simulated") for r in record_in.get("timeline", [])]
-    if "FAIL" in statuses:
-        return "FAIL"
-    template = precheck(record_in["board"], record_in["issue"])
-    for section in ("items", "timeline"):
-        def fields(row):
-            return {k: v for k, v in row.items() if k not in ("real", "simulated")}
-        if [fields(i) for i in record_in.get(section, [])] != [fields(i) for i in template[section]]:
-            return "EVIDENCE_MISSING"
-    if any(s != "SIMULATED_PASS" for s in statuses):
-        return "EVIDENCE_MISSING"
-    return "SIMULATED_PASS"
+    return assess(record_in)["verdict"]
 
 
 def assert_anonymous(record_in):
