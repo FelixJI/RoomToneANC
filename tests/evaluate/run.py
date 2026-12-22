@@ -331,6 +331,15 @@ class Bench(unittest.TestCase):
         self.assertEqual(bench.retest(data), "SIMULATED_PASS")
         return data
 
+    def test_missing_precheck_does_not_hide_failure(self):
+        data = bench.precheck("cardputer_adv", "#16")
+        del data["items"][0]
+        data["items"][0]["real"] = "FAIL"
+        report = bench.assess(data)
+        self.assertEqual(report["verdict"], "FAIL")
+        self.assertIn("items[0].real FAIL", report["failures"])
+        self.assertIn("items 数量不符", report["missing"])
+
     def test_calibration_limits(self):
         data = self.complete()
         for trial, phase, amplitude in zip(data["calibration"], (170, 180, -170), (-2, -1, 0)):

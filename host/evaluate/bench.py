@@ -153,8 +153,9 @@ def assess(data):
                 missing.append(label + " 模板不符")
             for column in ("real", "simulated"):
                 value = row.get(column)
-                description = (section == "items" and column == "simulated" and index < len(expected)
-                               and value == expected[index][column])
+                description = (section == "items" and column == "simulated" and
+                               any(row.get("code") == item["code"] and value == item[column]
+                                   for item in expected))
                 if column == "real" and value == "SIMULATED_PASS":
                     raise Refused("禁止生成实机通过记录: 模拟状态只允许在模拟列")
                 if value is not None and value not in STATUS and not description:
