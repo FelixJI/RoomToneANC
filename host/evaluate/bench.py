@@ -5,6 +5,7 @@ every record carries mode=SIMULATED, real items stay 待实测 until measured ou
 tool, and verdicts are limited to FAIL / EVIDENCE_MISSING / SIMULATED_PASS.
 """
 import math
+import re
 
 from .attenuation import FIELDS
 from .groups import SIMULATED
@@ -45,17 +46,25 @@ def _item(code, item, simulated, evidence):
     return dict(code=code, item=item, simulated=simulated, real=PENDING, evidence=evidence)
 
 
-def precheck(board, issue):
+def check_commit(commit):
+    if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
+        raise Refused("需要完整提交号")
+
+
+def precheck(board, issue, commit=None):
     """Anonymous pre-check list. Real column is always 待实测; only the simulated column is filled."""
     if not isinstance(issue, str) or board not in ALLOWED.get(issue, ()):
         raise Refused("未知板型或 Issue")
+    if commit is not None:
+        check_commit(commit)
+    revision = commit or "<固件提交>"
     cfg = BOARDS[board]
     launcher = issue == "#30"
     if launcher:
         cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher.bin")
     items = [
         _item("C1", "板型、固件提交、构建目标、编解码器配置与固件名一致",
-              f"{board} / {cfg['firmware']} / 提交占位 <固件提交>", "构建记录与 SHA"),
+              f"{board} / {cfg['firmware']} / {commit or '提交占位 <固件提交>'}", "构建记录与 SHA"),
         _item("C2", "校准代号绑定板型、音频配置、增益、音箱输入与摆位", "校准代号占位 <校准代号>", "校准日志"),
         _item("C3", "音量最低起、固定音量档，增益固定，音箱 LINE 输入", "音量档占位 <音量档>", "操作者确认"),
         _item("C4", cfg["audio"], "模拟：插线后麦克风连续采集，扬声器不参与", "插线与底噪复测"),
@@ -81,7 +90,7 @@ def precheck(board, issue):
                  real=PENDING) for c, s, n, e, st in timeline]
     return dict(
         mode=SIMULATED, issue=issue, purpose=ISSUES[issue], board=board, firmware=cfg["firmware"],
-        config=dict(firmware_commit="<固件提交>", build_target=board + ("_launcher" if launcher else ""),
+        config=dict(firmware_commit=revision, build_target=board + ("_launcher" if launcher else ""),
                     variant="launcher" if launcher else "standalone", calibration="<校准代号>", volume="<音量档>",
                     gain_fixed="是", authorization="planning-only，实测须另行授权"),
         layout=[dict(point=p, offset_cm=o, role=r) for p, o, r in LAYOUT],
@@ -101,13 +110,13 @@ def precheck(board, issue):
     )
 
 
-def record(board, issue, event="SIM-E1", group=1, point="P0"):
+def record(board, issue, event="SIM-E1", group=1, point="P0", commit=None):
     """Synthetic measurement record using the formal header, clearly marked as simulated."""
-    precheck(board, issue)
+    precheck(board, issue, commit)
     row = {name: "" for name in FIELDS}
     row.update(事件代号=event, 组号=str(group), 测点=point,
                相对横移_cm=str(dict((p, o) for p, o, _ in LAYOUT)[point] or 0), 板型=board,
-               固件提交="<固件提交>", 校准代号="<校准代号>", 音量档="<音量档>", 增益固定="是",
+               固件提交=commit or "<固件提交>", 校准代号="<校准代号>", 音量档="<音量档>", 增益固定="是",
                关前主峰_Hz="99.6", 关后主峰_Hz="99.6", 中心_Hz="99.6",
                关前窄带功率="1", 开启窄带功率="0.25", 关后窄带功率="1", 窄带衰减_dB="6.02",
                关前宽带功率="1", 开启宽带功率="0.5", 关后宽带功率="1", 宽带衰减_dB="3.01",
@@ -121,13 +130,13 @@ def _subset(node, allowed):
         raise Refused("匿名记录结构或字段不符")
 
 
-def assess(data):
+def assess(data, commit=None):
     """Recompute synthetic evidence. Only fixed labels may reach the report."""
     assert_anonymous(data)
     if not isinstance(data, dict) or data.get("mode") != SIMULATED:
         raise Refused("禁止生成实机通过记录: 缺少 SIMULATED 标识")
     board, issue = data.get("board"), data.get("issue")
-    template = precheck(board, issue)
+    template = precheck(board, issue, commit)
     _subset(data, template)
     for key in ("firmware", "config", "purpose", "layout", "retest_rule", "missing"):
         if data.get(key) != template[key]:
@@ -138,6 +147,20 @@ def assess(data):
     if data["verdict"] == "FAIL":
         failures.append("原记录 FAIL")
 
+    # Keep the existing detailed diagnostic lists and attribute each check
+    # to its gate as it runs, without interpreting translated diagnostics.
+    gates = {}
+    previous = (len(failures), len(missing))
+
+    def checkpoint(*checks):
+        nonlocal previous
+        counts = len(failures), len(missing)
+        status = "FAIL" if counts[0] > previous[0] else (
+            "EVIDENCE_MISSING" if counts[1] > previous[1] else "SIMULATED_PASS")
+        for check in checks:
+            gates[check] = min(status, gates.get(check, status), key=VERDICTS.index)
+        previous = counts
+
     for section in ("items", "timeline"):
         rows = data.get(section, [])
         expected = template[section]
@@ -145,11 +168,21 @@ def assess(data):
             raise Refused("预检列表结构不符")
         if len(rows) != len(expected):
             missing.append(section + " 数量不符")
+        checkpoint()
+        timeline = {(r["check"], r["step"]): r for r in expected} if section == "timeline" else {}
+        seen = set()
         for index, row in enumerate(rows):
             label = f"{section}[{index}]"
             _subset(row, expected[0])
-            if index >= len(expected) or any(row.get(k) != v for k, v in expected[index].items()
-                                              if k not in ("real", "simulated")):
+            reference = expected[index] if index < len(expected) else None
+            if section == "timeline":
+                key = row.get("check"), row.get("step")
+                reference = timeline.get(key)
+                if key in seen:
+                    missing.append(label + " 重复步骤")
+                seen.add(key)
+            if not reference or any(row.get(k) != v for k, v in reference.items()
+                                    if k not in ("real", "simulated")):
                 missing.append(label + " 模板不符")
             for column in ("real", "simulated"):
                 value = row.get(column)
@@ -166,6 +199,15 @@ def assess(data):
                     continue
                 elif value != "SIMULATED_PASS":
                     missing.append(f"{label}.{column} 缺证据")
+
+            if section == "timeline" and reference:
+                checkpoint(reference["check"])
+            else:
+                checkpoint()
+        for key, step in timeline.items():
+            if key not in seen:
+                missing.append(step["check"] + " " + step["step"] + " 缺项")
+                checkpoint(step["check"])
 
     def number(row, key, prefix, integer=False):
         value = row.get(key)
@@ -205,13 +247,14 @@ def assess(data):
         if 360 - max(gaps) > 20 + 1e-9:
             failures.append("校准相位跨度超过 20°")
 
+    checkpoint("V5")
     resources = data.get("resources", {})
     _subset(resources, template["resources"])
     for key in template["resources"]:
         value = number(resources, key, "resources", integer=key != "cpu_pct")
         if value is None:
-            continue
-        if key == "blocks" and 0 <= value < 225000:
+            pass
+        elif key == "blocks" and 0 <= value < 225000:
             missing.append("V6 未覆盖 30 min")
         elif key in ("heap_min_bytes", "stack_free_bytes", "max_block_us") and value <= 0:
             failures.append(key + " 必须为正")
@@ -222,6 +265,10 @@ def assess(data):
         elif value < 0 or (key in ("allocation_failures", "dropped_blocks", "deadline_misses", "overflows")
                            and value != 0):
             failures.append(key + " 异常")
+        if key in ("blocks", "dropped_blocks", "overflows"):
+            checkpoint("V6", "V9")
+        else:
+            checkpoint("V9")
 
     stops = data.get("stops", {})
     _subset(stops, template["stops"])
@@ -237,9 +284,10 @@ def assess(data):
             failures.append(kind + " 末个非零样本未早于归零")
         if trigger is not None and zero is not None and not 0 <= zero - trigger <= limit:
             failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
+    checkpoint("V5", "V10")
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
     return dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
-                failures=failures, missing=missing, retest_rule=template["retest_rule"])
+                failures=failures, missing=missing, gates=gates, retest_rule=template["retest_rule"])
 
 
 def retest(record_in):
