@@ -35,6 +35,19 @@ public:
         return true;
     }
 
+    // Use the original local signals: gate() withholds ready until the serial
+    // owner has opened. Guard has now consumed the key, even on a no-draw tick.
+    template<class Panel, bool collect>
+    bool request_after_guard(const Guard<Panel, collect>& guard, const Signals& local,
+                             const Dispatch& out, StartEvidence proof, Sample epoch) {
+        if (!local.ready || !local.panel_ok || local.reboot || local.stop || out.maintenance ||
+            guard.mode() != Mode::Muted || !guard.showing(local.displayed)) return false;
+#if ROOMTONE_LAUNCHER
+        if (!local.path_verified) return false;
+#endif
+        return request(out.ticket, proof, epoch);
+    }
+
     bool ready(Sample current, StartEvidence proof, Sample epoch) const {
         return phase_ == Phase::Running && current == session_ &&
                proof.valid(current) && epoch == epoch_;

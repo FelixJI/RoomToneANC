@@ -4,7 +4,7 @@
 // Nothing runs unless ROOMTONE_LOCAL_IO=1 and the board's pin table is
 // verified. Without it the Signals defaults are left untouched.
 #include "../runtime/runtime.h"
-#include "../ui/local.h"
+#include "local_proof.h"
 #include "network.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -50,10 +50,11 @@ inline std::atomic<bool> keys_parked{true}, display_parked{true};
 
 inline ui::local::Stamp stamp() { return ui::local::Stamp(esp_timer_get_time()); }
 
-#if ROOMTONE_LAUNCHER
+inline Proof proof;
 extern "C" bool roomtone_matrix_idle() __attribute__((weak));
-extern "C" bool roomtone_path_verified() __attribute__((weak));
-inline std::atomic<bool> released{}, clean{true};
+extern "C" unsigned roomtone_path_verified_round(unsigned round) __attribute__((weak));
+#if ROOMTONE_LAUNCHER
+inline std::atomic<bool> clean{true};
 #endif
 
 inline void keys_loop(void*) {
@@ -67,20 +68,23 @@ inline void keys_loop(void*) {
     while (running && ok) {
         vTaskDelay(pdMS_TO_TICKS(10));
         const auto started = stamp();
-#if ROOMTONE_LAUNCHER
-        released=false;
+        const auto round = proof.begin_poll();
+        bool healthy = driver.drain(&exchange.keys, previous) && !exchange.keys.lost();
+        if (!healthy) exchange.fail();
+#if ROOMTONE_cardputer_adv
+        if (healthy) healthy = proof.matrix(round, roomtone_matrix_idle, driver, exchange);
 #endif
-        if (!driver.drain(&exchange.keys, previous) || exchange.keys.lost()) {
-            exchange.fail();
+        if (!healthy) {
             ok = driver.self_test();
             if (ok) exchange.resync(driver.level());
             continue;
         }
-#if ROOMTONE_LAUNCHER
-        released=roomtone_matrix_idle && roomtone_matrix_idle() && driver.empty();
-#endif
         previous = started;
-        exchange.beat(driver.level());
+        const bool high = driver.level();
+        exchange.beat(high);
+#if !ROOMTONE_cardputer_adv
+        proof.button(round, high);
+#endif
     }
     if (!ok) exchange.fail();
 #if ROOMTONE_LAUNCHER
@@ -112,9 +116,8 @@ inline void display_loop(void*) {
 #else
         const bool complete=lcd.paint(text.lines) && lcd.backlight(frame.lit);
 #endif
+        screen.finish(complete && current_sample.load() - unsigned(frame.sampled) < 16000, stamp());
         if (!complete) { display_failed = true; break; }
-        if (frame.lit && current_sample.load() - unsigned(frame.sampled) < 16000)
-            screen.displayed(frame.revision, stamp());
     }
 #if ROOMTONE_LAUNCHER
     if (!lcd.stop()) clean=false;
@@ -129,13 +132,12 @@ inline void display_loop(void*) {
 inline void signals(ui::Sample now, runtime::Signals& s) {
     if constexpr (keyboard_on || display_on) {
         current_sample = unsigned(now);
-        const auto t = input.take(now, screen);
-        s.panel_ok = t.panel_ok && !display_failed; s.key = t.key; s.high = t.high; s.displayed = t.displayed;
+        proof.apply(s, now, input, exchange, screen, display_failed);
     }
 }
-// Protection task, after every scheduler tick that produced a frame.
+// Protection task, after every scheduler tick, even without a frame.
 inline void publish(const runtime::Dispatch& out) {
-    if (out.draw) { screen.offer(out.frame); input.offered(out.frame.revision); }
+    proof.publish(out, input, screen);
 }
 
 inline bool start() {
@@ -143,8 +145,8 @@ inline bool start() {
     // key, fault generation, frame and receipt before revision numbers repeat.
 #if ROOMTONE_LAUNCHER
     if (!clean) return false;
-    released=false;
 #endif
+    proof.start();
     exchange.~Exchange();
     new (&exchange) ui::local::Exchange{};
     screen.~Screen();

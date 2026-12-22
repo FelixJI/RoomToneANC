@@ -187,6 +187,11 @@ int main() {
     ax.beat(true);
     poll(1152);
     assert(asig.panel_ok);
+    Frame frame{};
+    frame.lit = true;
+    frame.revision = 9;
+    as.offer(frame);
+    assert(as.take(frame));
     as.displayed(9, 1);
     ax.beat(false);
     assert(!atom.take(1280, as).displayed);  // press preceded draw receipt
