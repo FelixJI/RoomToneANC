@@ -250,6 +250,9 @@ struct IdFPort {
     void protect(ui::Sample sample, runtime::Signals signals, const runtime::Result* result,
                  runtime::Dispatch& out) {
         local::signals(sample, signals);
+#if ROOMTONE_LAUNCHER
+        launcher::Startup{local::released.load(),local::exchange.keys.empty(),signals.path_verified}.apply(signals);
+#endif
         roomtone_protect(sample, signals, result, out);
         network::publish(sample,signals,out);
 #if ROOMTONE_cardputer_adv
@@ -281,6 +284,12 @@ void IdFPort::run(void* arg) {
                 // from the keyboard's own self-test and poll heartbeat.
                 runtime::Signals signals{{board, 1, audio::rate, 1, 1, 0}};
                 runtime::Dispatch out{};
+#if ROOMTONE_LAUNCHER
+                // The board hook is a nonblocking per-boot latch, never an I/O probe.
+                signals.path_verified = local::display_on && local::roomtone_path_verified &&
+                                        local::roomtone_path_verified();
+                signals.ready = signals.path_verified;
+#endif
                 scheduler.tick(signals, out);
             }
         }
@@ -291,31 +300,93 @@ void IdFPort::run(void* arg) {
 }
 }
 extern "C" __attribute__((noinline)) void roomtone_start_integrated() {
-#if ROOMTONE_LAUNCHER
-    if (!scheduler.start()) __builtin_trap();
-#else
     scheduler.start();
-#endif
 }
 #endif
 
 #if ROOMTONE_LAUNCHER
+#if ROOMTONE_INTEGRATED
+namespace {
+bool quiesce();
+bool release_peripherals();
+bool notify_owner(const char*);
+}
+#endif
 // Called by the lifecycle owner, never from either scheduler task.
 extern "C" launcher::View roomtone_launcher_finish(const launcher::Cleanup* hooks) {
     if (hooks && lifecycle.view().phase == launcher::Phase::Stopping) {
-#if ROOMTONE_INTEGRATED
-        scheduler.stop();
-#endif
         // Lifecycle clears Worker only after external leases have drained.
+#if ROOMTONE_INTEGRATED
+        lifecycle.finish(worker, backend, {quiesce,release_peripherals,notify_owner});
+#else
         lifecycle.finish(worker, backend, *hooks);
+#endif
     }
     return lifecycle.view();
+}
+#endif
+
+#if ROOMTONE_LAUNCHER && ROOMTONE_INTEGRATED
+namespace {
+// No SDK menu transition is assumed. The independent recovery display
+// must not borrow an LCD or bus whose release failed.
+extern "C" bool roomtone_launcher_notice(const char*) __attribute__((weak));
+bool notify_owner(const char* text) {
+    return roomtone_launcher_notice && roomtone_launcher_notice(text);
+}
+bool quiesce() {
+    backend_revoke();
+    web::port.shutdown();
+    adv_diag::owner.revoke();
+    network::running=false;
+    network::station.interrupt();
+    local::running=false;
+    platform.retiring[0]=platform.retiring[1]=true;
+    for(unsigned i=0;i<2000;++i) {
+        if(platform.parked[0] && platform.parked[1]) return true;
+        vTaskDelay(1);
+    }
+    return false;
+}
+struct Peripherals {
+    void revoke_all() {
+        // Reassert cancellation after the final protection tick.
+        web::port.shutdown();
+        network::station.interrupt();
+        adv_diag::owner.revoke();
+    }
+    bool idle() const {
+        return network::parked && adv_diag::parked &&
+               (!local::keys_task || local::keys_parked) &&
+               (!local::display_task || local::display_parked);
+    }
+    void wait_tick() { vTaskDelay(1); }
+    void join_all() { scheduler.stop(); }
+};
+bool release_peripherals() {
+    Peripherals owners;
+    return launcher::retire(owners) && local::clean && adv_diag::clean &&
+           !network::task && !adv_diag::task && !local::keys_task && !local::display_task &&
+           !platform.handles[0] && !platform.handles[1] && !web::port.enabled &&
+           !web::port.pending() && !network::station.code && !adv_diag::mounted;
+}
 }
 #endif
 
 extern "C" void app_main() {
 #if ROOMTONE_INTEGRATED
     roomtone_start_integrated();
+#if ROOMTONE_LAUNCHER
+    if (!scheduler.active()) {
+        lifecycle.failed();
+        if (roomtone_launcher_notice) roomtone_launcher_notice(lifecycle.view().prompt);
+        return;
+    }
+    while (lifecycle.view().phase==launcher::Phase::Release ||
+           lifecycle.view().phase==launcher::Phase::Running) vTaskDelay(1);
+    const launcher::Cleanup hooks{quiesce,release_peripherals};
+    roomtone_launcher_finish(&hooks);
+#endif
 #else
     if (!self_test(true)) {
 #if ROOMTONE_LAUNCHER

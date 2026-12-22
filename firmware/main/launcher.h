@@ -7,7 +7,29 @@
 #include <atomic>
 
 namespace launcher {
-enum class Phase { Release, Running, Stopping, Manual, Failed };
+enum class Phase { Release, Running, Stopping, Draining, Manual, Failed };
+
+// External board evidence is necessary: an empty FIFO cannot prove that
+// a key held since before startup has been released.
+struct Startup {
+    bool matrix_idle, fifo_empty, path_verified;
+    void apply(runtime::Signals& s) const {
+        s.keys_released = s.panel_ok && !s.key && matrix_idle && fifo_empty;
+        s.path_verified = path_verified;
+        s.ready = s.panel_ok && path_verified;
+    }
+};
+
+// A timeout leaves the live owners and all storage intact. Only the
+// lifecycle owner can reap tasks, never a client or a protection tick.
+template<class Owners>
+bool retire(Owners& owners) {
+    owners.revoke_all();
+    for (unsigned i=0; i<2000 && !owners.idle(); ++i) owners.wait_tick();
+    if (!owners.idle()) return false;
+    owners.join_all();
+    return true;
+}
 struct View {
     Phase phase;
     bool accept_commands;
@@ -20,6 +42,7 @@ struct View {
 struct Cleanup {
     bool (*quiesce)();
     bool (*release_peripherals)();
+    bool (*notice)(const char*){};
 };
 
 class Lifecycle {
@@ -33,18 +56,20 @@ public:
         ~Lease() { --owner.users_; }
         Lease(const Lease&) = delete;
     };
-    View view() const {
-        const auto phase = phase_.load();
+    void failed() { phase_=Phase::Failed; }
+    static View describe(Phase phase) {
         const char* message = phase == Phase::Manual ? "Restart manually\nLauncher: Enter"
-            : phase == Phase::Failed ? "Cleanup failed\nStay muted"
-            : phase == Phase::Stopping ? "Stopping"
+            : phase == Phase::Failed ? "Cleanup failed\nStay muted\nCheck USB recovery"
+            : (phase == Phase::Stopping || phase == Phase::Draining) ? "Stopping"
             : phase == Phase::Release ? "Release keys" : "";
         return {phase, phase == Phase::Running, phase != Phase::Running, message};
     }
 
+    View view() const { return describe(phase_.load()); }
+
     void tick(runtime::Guard<ui::Adv>& guard, ui::Sample now, runtime::Signals s,
               const runtime::Result* completed, runtime::Dispatch& out) {
-        if (phase_ == Phase::Stopping || phase_ == Phase::Manual || phase_ == Phase::Failed) {
+        if (phase_ != Phase::Release && phase_ != Phase::Running) {
             out = {};
             out.ticket.mode = ui::Mode::Locked;
             if (now - last_draw_ >= 8000) {
@@ -77,16 +102,22 @@ public:
 
     template<class Backend>
     bool finish(runtime::Worker& worker, Backend backend, Cleanup hooks) {
-        if (phase_ != Phase::Stopping) return false;
-        phase_ = Phase::Failed;
-        if (!hooks.quiesce || !hooks.quiesce() || users_.load()) return false;
+        auto expected=Phase::Stopping;
+        if (!phase_.compare_exchange_strong(expected,Phase::Draining)) return false;
+        auto fail = [&] {
+            phase_ = Phase::Failed;
+            if (hooks.notice) hooks.notice(view().prompt);
+            return false;
+        };
+        if (!hooks.quiesce || !hooks.quiesce() || users_.load()) return fail();
         worker.~Worker();
         new (&worker) runtime::Worker{};
         audio::Snapshot snap{};
         const bool stopped = backend(audio::Action::reset, snap);
         const bool clear = stopped && snap.status.digital_clear && !snap.status.running && snap.frame &&
                            snap.frame->input == audio::Block{} && snap.frame->output == audio::Block{};
-        if (!clear || !hooks.release_peripherals || !hooks.release_peripherals()) return false;
+        if (!clear || !hooks.release_peripherals || !hooks.release_peripherals() || users_.load()) return fail();
+        if (hooks.notice && !hooks.notice(describe(Phase::Manual).prompt)) return fail();
         phase_ = Phase::Manual;
         return true;
     }

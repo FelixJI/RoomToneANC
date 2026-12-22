@@ -56,11 +56,17 @@ public:
         return read(dev_, 0x02, &status, 1) && !(status & 8) && write(dev_, 0x02, 1);
     }
     bool level() const { return true; }
-    void stop() {
-        if (dev_) i2c_master_bus_rm_device(dev_);
+    bool empty() {
+        std::uint8_t count{}, status{};
+        return read(dev_,0x03,&count,1) && !(count & 15) &&
+               read(dev_,0x02,&status,1) && !(status & 9);
+    }
+    bool stop() {
+        if (dev_ && i2c_master_bus_rm_device(dev_)!=ESP_OK) return false;
         dev_ = nullptr;
-        if (bus_) shared_bus::I2c<Board>::release(bus_);
+        if (bus_ && !shared_bus::I2c<Board>::release(bus_)) return false;
         bus_ = nullptr;
+        return true;
     }
 };
 }

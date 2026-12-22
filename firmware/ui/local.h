@@ -43,6 +43,7 @@ public:
         head_.store(h + 1, std::memory_order_release);
         return true;
     }
+    bool empty() const { return !esc_.load() && head_.load()==tail_.load(); }
     bool lost() const { return lost_.load(std::memory_order_acquire); }
     // Consumer: takes the pending Esc press, whatever its age.
     bool take_esc(Stamp& stamp) {
