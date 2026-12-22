@@ -276,6 +276,7 @@ public:
     bool calibrated() const { return calibrated_; }
     Sample transition() const { return transition_; }
     const char* reason() const { return reason_; }
+    Sample history_revision() const { return panel_.history_revision(); }
     const roomtone::Estimate& estimate() const { return estimate_; }
     Snapshot snapshot() const {
         return {mode_, single_, calibrated_, transition_, missing_, candidate_,

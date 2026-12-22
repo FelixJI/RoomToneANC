@@ -17,7 +17,7 @@ idf_component_register(SRCS "main.cpp" "${backend}.cpp" "../runtime/runtime.cpp"
                         "../../dsp/control/control.cpp" "../../dsp/tracker/tracker.cpp"
                         INCLUDE_DIRS "../audio" "../board" "../ui"
                         EMBED_TXTFILES "../web/index.html" "../web/app.js"
-                        PRIV_REQUIRES esp_wifi esp_netif esp_event esp_driver_usb_serial_jtag esp_timer esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash esp_driver_spi esp_driver_gpio)
+                        PRIV_REQUIRES fatfs sdmmc esp_driver_sdspi esp_wifi esp_netif esp_event esp_driver_usb_serial_jtag esp_timer esp_driver_i2c esp_driver_i2s esp_https_server esp_app_format esp_hw_support app_update bootloader_support esp_partition spi_flash esp_driver_spi esp_driver_gpio)
 if(ROOMTONE_INTEGRATED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ROOMTONE_INTEGRATED=1 ROOMTONE_LOCAL_IO=${ROOMTONE_LOCAL_IO})
 endif()

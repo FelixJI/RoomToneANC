@@ -68,4 +68,7 @@ jobs:
       - name: 验证合成关-开-关功率复算、分组拒绝与匿名台架预检
         run: python3 tests/evaluate/run.py -v
       - name: 验证三种模式、跨界复现、匿名摘要与禁用对照、故障静音、ADV 诊断隔离、30 分钟回放与双板逐样本一致性
-        run: python3 tests/integration/run.py
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/integration/diag_owner.cpp firmware/diagnostics/diagnostics.cpp -o /tmp/diag-owner
+          /tmp/diag-owner
+          python3 tests/integration/run.py

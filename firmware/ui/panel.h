@@ -225,6 +225,7 @@ public:
 #endif
     static constexpr int interrupt_gpio = 11;
 
+    Sample history_revision() const { return lit_ && choice_==Choice::History ? revision_ : 0; }
     unsigned age() const { return age_; }
 
     // Raw TCA8418 FIFO, bit 7 = down. Track each physical key across mode
