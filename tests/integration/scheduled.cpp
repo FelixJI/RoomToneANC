@@ -1,6 +1,7 @@
 // Host owners only. Use the firmware scheduler's queues, deadline checks,
 // protection and worker. The only TX observer is the in-memory bus.
 #include "rig.h"
+#include "../../firmware/main/protection.h"
 #include "../../firmware/runtime/scheduler.h"
 #include "../../firmware/web/owner.h"
 #if ROOMTONE_cardputer_adv
@@ -26,6 +27,7 @@ const web::Model model{trial::prefix,trial::current.c_str(),false,trial::target.
 #endif
 
 struct System : Fixture {
+    Protection<std::conditional_t<atom,ui::Atom,ui::Adv>> protection;
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
     bool missing{}, gap{}, joined{};
@@ -106,17 +108,15 @@ struct System : Fixture {
     }
     void protect(Sample n,Signals s,const Result* r,Dispatch& d) {
         require(n==at*block,"clock");
-        web::port.receive(n,s);
 #if ROOMTONE_LAUNCHER
-        launcher::Startup{true,panel.keys.empty(),s.ready}.apply(s);
-        life.tick(guard,n,s,r,d);
-        if(life.view().revoke || d.ticket.mode==Mode::Locked) web::port.shutdown();
-#else
-        if(web::port.exclusive) guard.maintenance_frame(n,web::port.notice(),d);
-        else guard.tick(n,s,r,d);
+        launcher::Startup{!s.key,panel.keys.empty(),s.ready}.apply(s);
 #endif
-        if(d.ticket.mode==Mode::Locked || d.ticket.mode==Mode::Muted) output_port.revoke();
-        web::port.publish(n,guard,d);
+        protection.tick(guard,web::port,
+#if ROOMTONE_LAUNCHER
+                        life,
+#endif
+                        [&]{output_port.revoke();},n,s,r,d);
+        if(close_station(s,d)) web::port.shutdown();
 #if ROOMTONE_cardputer_adv
         diagnostics::Peripherals p{};
         p.mounted=true;
@@ -294,6 +294,13 @@ void lifecycle() {
         s.step(Fault::none,false,!s.atom && at==240?195:0,s.atom && at>=240);
         if(s.out.maintenance) {
             require(at>=240 && trial::clear && trial::parked,"drain");
+            // Keep the protection clock alive while the serial owner is parked.
+            for(unsigned i=0;i<65;++i) {
+                ++at;
+                s.step(Fault::none,false);
+                require(web::port.enabled && s.out.ticket.mode==Mode::Muted &&
+                        s.sink.applied==audio::Block{},"maintenance hold");
+            }
             web::Request upload{"POST","/firmware",origin,s.token,"","",true};
             const auto target=s.site.authorize_upload(upload,at*block);
             require(target && !s.site.authorize_upload(upload,at*block),"one shot");
