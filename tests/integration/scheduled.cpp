@@ -1,7 +1,8 @@
 // Host owners only. Use the firmware scheduler's queues, deadline checks,
 // protection and worker. The only TX observer is the in-memory bus.
 #include "rig.h"
-#include "../../firmware/main/protection.h"
+#include "../../firmware/main/startup.h"
+#include "../../firmware/main/local_proof.h"
 #include "../../firmware/runtime/scheduler.h"
 #include "../../firmware/web/owner.h"
 #if ROOMTONE_cardputer_adv
@@ -27,7 +28,33 @@ const web::Model model{trial::prefix,trial::current.c_str(),false,trial::target.
 #endif
 
 struct System : Fixture {
-    Protection<std::conditional_t<atom,ui::Atom,ui::Adv>> protection;
+    using Panel = std::conditional_t<atom,ui::Atom,ui::Adv>;
+    Protection<Panel> protection;
+    local::Proof proof;
+    AudioStart owner;
+    unsigned opens{}, resets{};
+    bool authorize_open=true, path=true, fail_boot{}, held{}, display_ok=true;
+    sched::Request stale{};
+    StartEvidence evidence() const { return {guard.snapshot().session,authorize_open,true}; }
+    cardputer_adv::Fifo fifo() const { return cardputer_adv::Fifo::Empty; }
+    auto backend() {
+        return [this](auto a,const audio::Permit& p,const audio::Block& data,auto& snap){
+            if(a==audio::Action::start) {
+                require(guard.mode()==Mode::Muted && p.session==guard.snapshot().session &&
+                        !p.active && data==audio::Block{},"unsafe open");
+                ++opens;
+            }
+            resets+=a==audio::Action::reset;
+            return audio::run_output(output_port,a,p,data,snap);
+        };
+    }
+    void protect_audio_tick(Sample n,const Signals& s,const Result* r,Dispatch& d) {
+        protect_audio(protection,guard,web::port,
+#if ROOMTONE_LAUNCHER
+                      life,
+#endif
+                      owner,evidence(),[&]{return epoch();},[&]{output_port.revoke();},n,s,r,d);
+    }
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
     bool missing{}, gap{}, joined{};
@@ -46,7 +73,7 @@ struct System : Fixture {
 #endif
     sched::Scheduler<System> scheduler{*this};
     Sample now() const { return sink.now(); }
-    auto epoch() const { return output_port.epoch(); }
+    Sample epoch() const { return output_port.epoch(); }
     void* allocate(size_t n) { ++slots; return ::operator new(n); }
     void erase_free(void* p,size_t n) {
         require(!tasks && slots,"free before join");
@@ -57,7 +84,12 @@ struct System : Fixture {
     bool spawn(unsigned i,unsigned) { require(tasks==i,"spawn order"); ++tasks; return true; }
     void join(unsigned i) { require(joined && tasks==i+1,"join order"); --tasks; }
     bool boot(bool resources) {
-        return resources && tasks==2 && slots==2 && !web::port.enabled &&
+        proof.start();
+        const bool muted=muted_boot(signals.config.board,guard,
+            [&](auto n,const auto& s,const Result* r,auto& d){protect_audio_tick(n,s,r,d);});
+        guard.~Guard();
+        new (&guard) Guard<Panel>{};
+        return muted && !fail_boot && resources && tasks==2 && slots==2 && !web::port.enabled &&
             !guard.snapshot().grants && !guard.calibrated() && !sink.written &&
             output_port.status().digital_clear;
     }
@@ -108,14 +140,9 @@ struct System : Fixture {
     }
     void protect(Sample n,Signals s,const Result* r,Dispatch& d) {
         require(n==at*block,"clock");
-#if ROOMTONE_LAUNCHER
-        launcher::Startup{!s.key,panel.keys.empty(),s.ready}.apply(s);
-#endif
-        protection.tick(guard,web::port,
-#if ROOMTONE_LAUNCHER
-                        life,
-#endif
-                        [&]{output_port.revoke();},n,s,r,d);
+        proof.apply(s,n,keys,panel,screen,false);
+        protect_audio_tick(n,s,r,d);
+        proof.publish(d,keys,screen);
         if(close_station(s,d)) web::port.shutdown();
 #if ROOMTONE_cardputer_adv
         diagnostics::Peripherals p{};
@@ -131,12 +158,13 @@ struct System : Fixture {
 #endif
     }
     void compute(const Ticket& t,Result& r,const sched::Request* job) {
-        auto backend=[&](auto a,const auto& p,const auto& data,auto& snap){
-            return audio::run_output(output_port,a,p,data,snap);
-        };
         Input in{};
-        if(!output_port.status().running)
-            require(capture_output(backend,audio::Action::start,t,job->permit,{},in),"open");
+        if(t.session!=guard.snapshot().session) {
+            stale=*job;
+            require(!owner.capture(backend(),t,job->permit,job->output,epoch(),in),"stale capture");
+            r=worker.process(t,in);
+            return;
+        }
         sink.skip=gap;
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
@@ -146,17 +174,35 @@ struct System : Fixture {
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
         }
         const auto writes=sink.written;
-        const bool ok=capture_output(backend,audio::Action::tick,t,job->permit,job->output,in);
+        const bool ok=owner.capture(backend(),t,job->permit,job->output,epoch(),in);
         require(ok==!gap && sink.written==writes+unsigned(ok),"TX count");
         require(sink.applied==(ok?job->output:audio::Block{}),"TX permit");
         r=worker.process(t,in);
     }
-    void step(Fault f=Fault::none,bool gestures=true,unsigned key=0,bool pressed=false) {
+    void dispatch(Fault f,bool gestures,unsigned key,bool pressed) {
         gap=f==Fault::gap;
-        prepare(gap?Fault::none:f,gestures,key,pressed);
+        const auto round=proof.begin_poll();
+        queue(gap?Fault::none:f,gestures,key,pressed);
+        if constexpr(atom) proof.button(round,signals.high);
+        else require(proof.matrix(round,held ? +[]{return false;} : +[]{return true;},*this,panel),"matrix");
+        proof.path(signals,path ? +[](unsigned current){return current;} : nullptr);
+        preflight(signals,guard,evidence());
         require(scheduler.tick(signals,out),"missing tick");
-        display();
-        if(out.draw && out.frame.lit) ++receipts;
+        if(display_ok) display(true);
+    }
+    void service() {
+        service_audio(
+#if ROOMTONE_LAUNCHER
+            life,
+#else
+            web::port,
+#endif
+            owner,backend(),[&]{return epoch();});
+    }
+    void step(Fault f=Fault::none,bool gestures=true,unsigned key=0,bool pressed=false) {
+        dispatch(f,gestures,key,pressed);
+        service();
+        if(out.draw && out.frame.lit && display_ok) ++receipts;
         const bool queued=scheduler.process();
         if(!queued) {
             require(out.ticket.mode==Mode::Locked || out.ticket.mode==Mode::Muted,"lost job");
@@ -165,10 +211,10 @@ struct System : Fixture {
                 trial::retire(worker,[&](auto action,auto& snap) {
                     return audio::run_muted(output_port,action,snap);
                 });
-            } else
+            }
 #endif
-            require(output_port.reset(),"withdraw");
-            require(output_port.status().digital_clear,"pending DMA");
+            require(output_port.status().digital_clear ||
+                    (out.ticket.mode==Mode::Muted && output_port.status().running),"pending DMA");
         }
         if(sink.applied!=audio::Block{}) {
             require(ui::active(guard.mode()),"unarmed TX");
@@ -210,13 +256,68 @@ struct Trace {
         check(s.sink.applied,"TX sample");
     }
 };
+void startup_failures() {
+    scenario="failed boot";
+    at=0;
+    {
+        System s;
+        s.fail_boot=true;
+        require(!s.scheduler.start() && !s.scheduler.active() && !s.tasks && !s.slots &&
+                !s.opens && !s.sink.written && s.output_port.status().digital_clear,"boot cleanup");
+    }
+    scenario="withheld authorization, missing path, failed open";
+    System s;
+    require(s.scheduler.start(),"boot");
+    s.sink.fail_open=true;
+    for(;at<180;++at) {
+        s.display_ok=at>=10;
+        s.authorize_open=at<10 || at>=80;
+        s.path=at<80 || at>=100;
+        s.step();
+        if(at<100) require(!s.opens && s.guard.mode()==Mode::Muted,"open without proof");
+        require(!s.sink.written && s.sink.applied==audio::Block{} &&
+                s.output_port.status().digital_clear && !s.guard.calibrated() &&
+                !s.guard.snapshot().grants,"failed open leaked");
+    }
+    require(s.opens==1 && s.resets && s.guard.mode()==Mode::Locked,"startup fault ignored");
+    s.stop();
+}
+
+void reboot_pending() {
+    scenario="reset";
+    at=0;
+    System s;
+    require(s.scheduler.start(),"boot");
+    for(;at<event;++at) s.step();
+    s.dispatch(Fault::none,true,0,false); // Leave an authorized nonzero job in the real slot.
+    const auto writes=s.sink.written;
+    require(s.guard.calibrated() && s.guard.mode()==Mode::Controlling &&
+            s.out.output!=audio::Block{} && s.sink.applied!=audio::Block{},"no live job");
+    ++at;
+    s.step(Fault::reboot);
+    require(s.stale.permit.active && s.stale.output!=audio::Block{} && s.sink.written==writes &&
+            s.output_port.status().digital_clear && s.sink.applied==audio::Block{} &&
+            !s.guard.calibrated() && s.epoch()!=s.stale.permit.epoch,"queued frame survived reboot");
+    for(++at;at<3800;++at) {
+        s.step();
+        require(!s.guard.calibrated() && !s.out.ticket.enable && s.sink.applied==audio::Block{},
+                "reused grant");
+    }
+    Input input{};
+    require(s.opens==2 && s.guard.mode()==Mode::Listening &&
+            s.stale.ticket.session!=s.guard.snapshot().session &&
+            !s.owner.capture(s.backend(),s.stale.ticket,s.stale.permit,s.stale.output,s.epoch(),input) &&
+            s.sink.applied==audio::Block{},"replayed old permit");
+    s.stop();
+}
+
 void exercise(Trace& trace,Fault f,bool repeat) {
     scenario=f==Fault::none?(repeat?"continuous":"single"):"reset";
     System s;
     s.continuous=repeat;
     at=0;
     require(s.scheduler.start(),"boot");
-    const unsigned end=repeat?duration:f==Fault::none?4500:3800;
+    const unsigned end=repeat?duration+1:f==Fault::none?4500:3800;
     unsigned first_zero=0;
     for(at=0;at<=end;++at) {
         if(at==80) s.connect();
@@ -228,6 +329,9 @@ void exercise(Trace& trace,Fault f,bool repeat) {
         s.missing=f==Fault::none && at>=event && at<event+250;
         s.step(at==event?f:Fault::none);
         trace.compare(s);
+        if(at<calibration || (at>=verified && at<enable))
+            require(s.sink.applied==audio::Block{} && !s.guard.snapshot().grants,"early output");
+        if(at==enable) require(s.guard.snapshot().grants==1,"no local confirmation");
         if(at==500) require(s.guard.mode()==Mode::Listening && !s.guard.calibrated(),"boot listen");
         if(at==verified+1) require(s.guard.calibrated(),"calibration");
         if(at>=event && !first_zero && s.sink.applied==audio::Block{}) {
@@ -244,7 +348,7 @@ void exercise(Trace& trace,Fault f,bool repeat) {
     }
     require(first_zero && s.receipts>10,"missing evidence");
     if(f==Fault::none) {
-        require(s.guard.mode()==Mode::Controlling && s.sink.written==end,"lost blocks");
+        require(s.guard.mode()==Mode::Controlling && s.sink.written==end-1 && s.opens==1,"lost blocks");
         require(std::abs(s.out.ticket.applied)>.1,"empty tail");
     } else require(s.guard.mode()==Mode::Listening && !s.guard.calibrated() &&
                    s.last<event*block,"stale feedback after reset");
@@ -257,44 +361,28 @@ void exercise(Trace& trace,Fault f,bool repeat) {
 #if ROOMTONE_LAUNCHER
 void reboot_held_key() {
     scenario="reboot with held key";
-    Fixture s;
-    launcher::Lifecycle life;
-    AudioStart owner;
-    Protection<ui::Adv> protection;
-    web::Port port;
-    unsigned opens=0, resets=0;
-    auto backend=[&](audio::Action a,const audio::Permit& p,const audio::Block& b,audio::Snapshot& snap){
-        opens+=a==audio::Action::start;
-        resets+=a==audio::Action::reset;
-        return audio::run_output(s.output_port,a,p,b,snap);
-    };
-    auto service=[&]{life.service_audio(owner,backend,[&]{return s.output_port.epoch();});};
-    auto tick=[&]{
-        launcher::Startup{!s.signals.key,true,true}.apply(s.signals);
-        protection.tick(s.guard,port,life,[&]{owner.cancel();s.output_port.revoke();},
-                        at*block,s.signals,nullptr,s.out);
-    };
     at=0;
-    tick();
-    require(life.view().accept_commands,"release");
-    auto request=[&]{
-        return owner.request(s.out.ticket,{s.out.ticket.session,true,true},s.output_port.epoch());
-    };
-    require(request(),"start request");
-    service();
-    require(opens==1 && s.output_port.status().running,"open before reboot");
-    s.signals.key=195;
-    for(at=1;at<=8;++at) {
-        s.signals.reboot=at==1;
-        tick();
-        require(life.view().phase==launcher::Phase::Release,"unexpected key release");
-        service();
-        require(resets==1 && !s.output_port.status().running && s.output_port.status().digital_clear,
+    System s;
+    require(s.scheduler.start(),"boot");
+    s.step();
+    ++at;
+    s.step();
+    require(s.life.view().accept_commands && s.opens==1 && s.output_port.status().running,
+            "open before reboot");
+    s.held=true;
+    for(++at;at<=9;++at) {
+        s.step(at==2?Fault::reboot:Fault::none,false,at==2?195:0);
+        require(s.life.view().phase==launcher::Phase::Release,"unexpected key release");
+        require(s.resets==1 && !s.output_port.status().running && s.output_port.status().digital_clear,
                 "held key blocked audio cleanup");
     }
-    require(request(),"inject pending start while held");
-    service();
-    require(opens==1 && !s.sink.written && s.output_port.status().digital_clear,"start during release");
+    // Fault injection only: even a spurious pending request must not open during Release.
+    auto ticket=s.out.ticket;
+    ticket.mode=Mode::Muted;
+    require(s.owner.request(ticket,s.evidence(),s.epoch()),"inject pending start while held");
+    s.service();
+    require(s.opens==1 && !s.sink.written && s.output_port.status().digital_clear,"start during release");
+    s.stop();
 }
 
 System* exiting;
@@ -381,6 +469,9 @@ void lifecycle() {
 #endif
     ++at;
     next.step(Fault::none,false);
+    require(next.guard.mode()==Mode::Muted && next.opens==1 && !next.sink.written,"open");
+    ++at;
+    next.step(Fault::none,false);
     require(next.guard.mode()==Mode::Listening && !web::port.exclusive &&
             next.sink.written==1 && next.sink.applied==audio::Block{},"stale restart");
     next.stop();
@@ -389,6 +480,8 @@ void lifecycle() {
 int main(int argc,char** argv) {
     require(argc==2 || argc==3,"trace path");
     Trace trace(argv[1],argc==3);
+    startup_failures();
+    reboot_pending();
     exercise(trace,Fault::none,true);
     exercise(trace,Fault::none,false);
     exercise(trace,Fault::gap,false);

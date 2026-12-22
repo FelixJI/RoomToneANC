@@ -108,43 +108,29 @@ extern "C" void roomtone_process(const runtime::Ticket& ticket, const runtime::I
     result = worker.process(ticket, input);
 }
 
-#include "protection.h"
+#include "startup.h"
 extern "C" void roomtone_protect(ui::Sample now, const runtime::Signals& signals,
                                 const runtime::Result* completed, runtime::Dispatch& out) {
     static runtime::Protection<Panel> protection;
-    auto gated = signals;
-    auto proof = audio_evidence();
+    runtime::protect_audio(protection, guard, web::port,
 #if ROOMTONE_LAUNCHER
-    if (!lifecycle.view().accept_commands || !signals.path_verified) proof = {};
+                           lifecycle,
 #endif
-    if (!signals.ready || !signals.panel_ok) proof = {};
-    audio_start.gate(guard.snapshot(), proof, backend_epoch(), gated);
-    protection.tick(guard,web::port,
-#if ROOMTONE_LAUNCHER
-                    lifecycle,
-#endif
+                           audio_start, audio_evidence(), backend_epoch,
 #if ROOMTONE_INTEGRATED
-                    [&] {
-                        if (web::port.exclusive ||
-                            !audio_start.request_after_guard(guard, signals, out, proof, backend_epoch())) {
-                            audio_start.cancel();
-                            backend_revoke();
-                        }
-                    },
+                           backend_revoke,
 #else
-                    [] {},
+                           [] {},
 #endif
-                    now,gated,completed,out);
+                           now, signals, completed, out);
 }
 
 static bool self_test(bool resources) {
     // Memory-only startup. No task, key, audio or display I/O is started.
+    const bool muted = runtime::muted_boot(board, guard, roomtone_protect);
+#if ROOMTONE_STANDALONE
     runtime::Signals boot{{board, 1, audio::rate, 1, 1, 0}};
     runtime::Dispatch out{};
-    roomtone_protect(0, boot, nullptr, out);
-    const bool muted=out.ticket.mode==ui::Mode::Muted && out.ticket.applied==runtime::IQ{} &&
-                     out.output==audio::Block{} && !guard.calibrated() && !guard.snapshot().grants;
-#if ROOMTONE_STANDALONE
     // Exercise the real protection branch without invoking a transport.
     static runtime::Guard<Panel> probe;
     boot.stop=true;
@@ -251,13 +237,13 @@ struct IdFPort {
         local::publish(out);
     }
     void service_audio() {
+        runtime::service_audio(
 #if ROOMTONE_LAUNCHER
-        lifecycle.service_audio(audio_start, backend_output, backend_epoch);
+            lifecycle,
 #else
-        web::Port::Lease lease(web::port);
-        if (web::port.exclusive) return;
-        audio_start.service(backend_output, backend_epoch);
+            web::port,
 #endif
+            audio_start, backend_output, backend_epoch);
     }
     // The serial owner passes the protection owner's permit and output value
     // copies straight into the same transport call that reads the frame.
@@ -296,7 +282,7 @@ void IdFPort::run(void* arg) {
                 runtime::Dispatch out{};
                 if constexpr (local::keyboard_on && local::display_on)
                     local::proof.path(signals, local::roomtone_path_verified_round);
-                signals.ready = signals.ready && audio_evidence().valid(guard.snapshot().session);
+                runtime::preflight(signals, guard, audio_evidence());
                 scheduler.tick(signals, out);
             }
         }

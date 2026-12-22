@@ -54,6 +54,8 @@ constexpr const char* names[] = {"none", "stop", "overload", "nan", "gap", "bloc
 // Compare the muted backend with an independent, in-memory integrated TX.
 struct OutputBus : Bus {
     audio::Block applied{};
+    bool fail_open{};
+    bool open(Sample g) { return !fail_open && Bus::open(g); }
     Sample now() const { return Sample(at) * 8000; }
     audio::Reason write(const audio::Block& tx) {
         applied = tx;
@@ -102,7 +104,7 @@ struct Rig {
         }
     }
 
-    void prepare(Fault f, bool authorize, unsigned key=0, bool pressed=false) {
+    void queue(Fault f, bool authorize, unsigned key, bool pressed) {
         static_assert(Hardware::codec_address == 0x18);
         signals.ready = at > 0;
         signals.high = true;
@@ -152,6 +154,10 @@ struct Rig {
         const auto stamp = ui::local::Stamp((at + 68) * 8000u);
         panel.beat(signals.high);
         if (signals.key) require(panel.keys.push(signals.key, stamp), "key overflow");
+    }
+
+    void prepare(Fault f, bool authorize) {
+        queue(f, authorize, 0, false);
         const auto sample = keys.take((at + 68) * block, screen);
         signals.key = sample.key;
         signals.high = sample.high;
@@ -159,11 +165,13 @@ struct Rig {
         signals.panel_ok = signals.panel_ok && sample.panel_ok;
     }
 
-    void display() {
+    void display(bool offered=false) {
         const auto stamp = ui::local::Stamp((at + 68) * 8000u);
         if (out.draw) {
-            screen.offer(out.frame);
-            keys.offered(out.frame.revision);
+            if (!offered) {
+                screen.offer(out.frame);
+                keys.offered(out.frame.revision);
+            }
             ui::Frame frame{};
             require(screen.take(frame), "missing panel frame");
             const auto text = ui::render(frame);
@@ -174,7 +182,7 @@ struct Rig {
                     return true;
                 });
             require(painted && bool(ink) == frame.lit, "incomplete simulated draw");
-            if (frame.lit) screen.displayed(frame.revision, stamp + 1);
+            if (offered || frame.lit) screen.finish(true, stamp + 1);
         }
     }
 
