@@ -38,7 +38,13 @@
 
 预检的"实测"列恒为"待实测"，由台架流程另行填写，可用词汇只有 待实测/FAIL/UNVERIFIED，合成演练才允许 SIMULATED_PASS。`--retest 记录.json` 读取预检 JSON 给出重测判定；记录缺少 SIMULATED 标识或实测列填写 PASS/通过 时拒绝（退出码 1），禁止生成实机通过记录。含设备标识、绝对时间、位置或音频字段的记录同样被拒绝。样例记录使用原表头，备注写明 SIMULATED，可直接送入 `recompute` 验证 +6.02 dB。
 
-#7、#16 为各板台架实测，#30 为 ADV 基线（含 Launcher 停止、退出），#32 按板核对。具体板型与分工以各 Issue 为准，工具按板型参数化，不预设对应关系。
+#64 按[构建矩阵](build.md)限制生成和复检。#7 仅 Atom 独立版，#16 仅 ADV 独立版，#30 仅 ADV Launcher（构建目标 cardputer_adv_launcher），#32 两板分别使用独立版。复检接受完整生成结果或单独的 precheck 对象，完整结果中的 record 必须与该板该任务的原始合成样例一致。拒绝重复键、额外字段和配置错配。
+
+在生成的 JSON 中修改以下合成读数即可演练复检。预检与时间线的 real 保持待实测，只有 simulated 列可填 SIMULATED_PASS。全项模拟通过仍不证明实机通过。输出 failures 与 missing 分别保留失败和缺项，失败优先。
+
+- calibration 按[标定规则](implementation.md)演练单频点三次探测。每次 prominence_db ≥10，amplitude_db 极差 ≤2，phase_deg 按圆周最短包络弧 ≤20°。
+- resources 要求覆盖至少 225000 块，内部内存低水位和栈余量均大于零，CPU 负载在 0–100%，队列峰值非负，最大块耗时为正且严格小于 8000 µs（与[调度器](../firmware/runtime/scheduler.h)一致），分配失败、丢块、溢出与截止期违约均为零。短时覆盖单列缺项。
+- stops 分别核对撤源 source、急停 emergency 和硬故障 fault。trigger、last、zero 为非负整数样本，末个非零点须早于归零点，归零不得早于触发。撤源最多 32000 样本，另两项最多 1600 样本。
 
 ## 4. 输出与退出码
 
