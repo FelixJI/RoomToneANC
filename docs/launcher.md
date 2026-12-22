@@ -6,7 +6,7 @@
 
 - Launcher 固定 [3.1.0](https://github.com/bmorcelli/Launcher/blob/3.1.0/README.md)。启动画面按 **Sel (Enter)** 进入选单，无操作则自动启动已安装应用。
 - ADV 键盘为 TCA8418（地址 0x34，SDA 8、SCL 9、INT 11），见上游 [CardputerADV.md](https://github.com/bmorcelli/Launcher/blob/3.1.0/boards/m5stack-cardputer/CardputerADV.md) 与 [interface.cpp](https://github.com/bmorcelli/Launcher/blob/3.1.0/boards/m5stack-cardputer/interface.cpp)。普通 Cardputer 的按键行为不得套用到 ADV。
-- 安装格式仅默认版 `RoomToneANC-Cardputer-ADV-Launcher.bin`（`lnc-` 前缀，仅应用段）。集成版 `RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin`（`LNC-`）仅供无板构建核查。待实测时，默认版，经上游 WebUI 或 SD 导入。实际槽位、应用头与空间余量 UNVERIFIED，导入前待测。
+- 安装格式仅默认版 `RoomToneANC-Cardputer-ADV-Launcher.bin`（`lnc-` 前缀，仅应用段）。集成版 `RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin`（`LNC-`）仅供无板构建核查。待实测时，默认版经上游 WebUI 或 SD 导入。实际槽位、应用头与空间余量 UNVERIFIED，导入前待测。
 
 ## 操作
 

@@ -211,6 +211,22 @@ void replay() {
     assert(d.ticket.mode == Mode::Locked && !app.view().accept_commands);
     for (int i = 0; !d.draw && i < 64; ++i) key(0);
     assert(d.draw && std::strstr(ui::render(d.frame).lines, fail ? "failed" : "Launcher: Enter"));
+    // A fresh load must reject the previous token even after going online again.
+    if (!fail) {
+        Lifecycle next;
+        Guard<ui::Adv> fresh;
+        assert(session.configure("fixture","simulated") && session.online("https://room.local",true,200000));
+        session.handle({"GET","/state","",old,"","",true},0,reply);
+        assert(reply.code==403 && !port.pending() && !port.exclusive);
+        Signals boot{{Board::Adv,1,audio::rate,1,1,37}};
+        boot.key=195;
+        boot.displayed=d.frame.revision;
+        Startup{true,true,true}.apply(boot);
+        next.tick(fresh,0,boot,nullptr,d);
+        assert(next.view().revoke && !fresh.snapshot().grants && !fresh.calibrated());
+        assert(!d.exit_requested && !d.ticket.enable && d.output==audio::Block{});
+        session.close();
+    }
 }
 }
 
