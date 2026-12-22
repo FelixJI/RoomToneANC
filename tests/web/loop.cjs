@@ -64,9 +64,12 @@ async function test(home) {
         res.setHeader('Content-Type',url==='/'?'text/html; charset=utf-8':'application/javascript');
         return res.end(fs.readFileSync('firmware/web/'+(url==='/'?'index.html':'app.js')));
       }
-      if(!['/pair','/state','/command'].includes(url)) return res.writeHead(404).end();
+      if(!['/pair','/state','/command','/firmware'].includes(url)) return res.writeHead(404).end();
       let body='';
-      for await(const chunk of req) {body+=chunk; assert(body.length<=32);}
+      for await(const chunk of req) {
+        body+=url==='/firmware'?chunk.toString('hex'):chunk.toString();
+        assert(body.length<=(url==='/firmware'?8192:32));
+      }
       const h=req.headers;
       const [code,data]= (await call('http',req.socket.number,req.method,url,h.origin||'',
         h['x-sequence']||'',h['x-session']||'',body)).split('\t');
@@ -98,6 +101,29 @@ async function test(home) {
       await press(page,'/pair','button[type=submit]',200);
       await page.waitForSelector('#desk');
       return pin;
+    }
+    if(process.argv[3]) {
+      const prefix=process.argv[3];
+      await pair();
+      await page.waitForSelector('#prepare:enabled');
+      const buffer=Buffer.alloc(4096);
+      buffer[0]=0xe9;
+      buffer[1]=2;
+      buffer.writeUInt32LE(256,28);
+      buffer.writeUInt32LE(0xabcd5432,32);
+      buffer.writeUInt32LE(8,36);
+      buffer.write(prefix+'b'.repeat(27),48);
+      buffer.write('roomtone',80);
+      buffer[4095]=86;
+      await page.setInputFiles('#image',{name:'trial.bin',mimeType:'application/octet-stream',buffer});
+      await press(page,'/command','#prepare',204);
+      assert(await page.isDisabled('#upload'));
+      await call('maintain');
+      await press(page,'/firmware','#upload',200);
+      await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('手动重启'));
+      await call('boot');
+      console.log(prefix,'TLS maintenance, physical confirmation, audio drain, RAM upload and trial boot');
+      return;
     }
     const code=await call("pair");
     // Different port, same loopback address space. Chromium need not grant

@@ -6,6 +6,9 @@
 #include <iostream>
 #include <sstream>
 #include <memory>
+#if ROOMTONE_STANDALONE
+#include "../update/loop.h"
+#endif
 namespace web {extern Port port;}
 using namespace web;
 using namespace runtime;
@@ -23,6 +26,9 @@ struct Wire {
         static const unsigned char fixture[]{1};
         cfg={{[](Str,Str){return true;},[](){},nullptr},{},{},origin,
              fixture,fixture,1,1,[](){return samples;},true};
+#if ROOMTONE_STANDALONE
+        cfg.allowed=trial::target.c_str();
+#endif
         return origin.substr(0,18)=="https://127.0.0.1:";
     }
     bool connected(Str expected) {return up && expected==address;}
@@ -30,17 +36,25 @@ struct Wire {
     const char* invoke(Action a,const Local* c){return roomtone_web(a,c);}
     bool clear(){return true;}
 };
+#if ROOMTONE_STANDALONE
+Guard<trial::Panel> guard;
+constexpr auto board=trial::board;
+#else
 Guard<ui::Adv> guard;
+constexpr auto board=Board::Adv;
+#endif
 Result prior{};
 ui::Sample drawn{};
 void tick(unsigned key=0) {
-    Signals s{{Board::Adv,1,audio::rate,1,1,37}};
+    Signals s{{board,1,audio::rate,1,1,37}};
     s.ready=true;
-    s.key=key;
+    if(board==Board::Atom) s.high=!key;
+    else s.key=key;
     s.displayed=drawn;
     port.receive(samples,s);
     Dispatch out{};
-    guard.tick(samples,s,&prior,out);
+    if(port.exclusive) guard.maintenance_frame(samples,port.notice(),out);
+    else guard.tick(samples,s,&prior,out);
     port.publish(samples,guard,out);
     if (out.draw) {
         const auto text=ui::render(out.frame);
@@ -63,6 +77,9 @@ std::string read(std::istringstream& in) {
 }
 int main(int argc,char** argv) {
     assert(argc==2);
+#if ROOMTONE_STANDALONE
+    trial::failed_cleanup();
+#endif
     Wire wire{std::string("fixture\nsimulated\n")+argv[1]+"\n"};
     Owner<Wire> owner(wire,port);
     std::map<std::string,std::unique_ptr<httpd_req_t>> sockets;
@@ -92,6 +109,16 @@ int main(int argc,char** argv) {
             assert(ui::raster(text.lines,240,135,[&](auto,auto,auto){++rows;return true;}));
             assert(rows==135);
             result=label+5;
+#if ROOMTONE_STANDALONE
+        } else if(op=="maintain") {
+            advance();
+            assert(port.pending() && !port.exclusive && !trial::parked);
+            for(unsigned i=0;i<110 && !port.exclusive;++i) tick(195);
+            assert(port.exclusive && !guard.calibrated() && guard.mode()==Mode::Muted);
+            trial::retire();
+        } else if(op=="boot") {
+            trial::reboot(board==Board::Adv);
+#endif
         } else if(op=="listen") {
             advance();
             assert(guard.mode()==Mode::Listening);
@@ -128,11 +155,19 @@ int main(int argc,char** argv) {
             r.headers["X-Sequence"]=read(in);
             r.headers["X-Session"]=read(in);
             r.body=read(in);
+            if(path=="/firmware") {
+                std::string bytes;
+                for(size_t i=0;i<r.body.size();i+=2)
+                    bytes+=char(std::stoi(r.body.substr(i,2),nullptr,16));
+                r.body=bytes;
+            }
             r.content_len=r.body.size();
             r.status.clear();
             r.response.clear();
             if(path=="/state") advance();
-            assert(routes.at(path).handler(&r)==ESP_OK);
+            const auto status=routes.at(path).handler(&r);
+            assert(status==(path=="/firmware"?ESP_FAIL:ESP_OK));
+            if(path=="/firmware" && r.status.empty()) r.status="200 OK";
             result=r.status.substr(0,3)+"\t"+r.response;
         } else return 2;
         std::cout<<result<<std::endl;

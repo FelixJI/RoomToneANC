@@ -52,14 +52,7 @@ static runtime::Worker worker;
 #include "esp_heap_caps.h"
 #include <new>
 extern "C" bool roomtone_first_boot(bool test);
-extern "C" bool roomtone_release_audio() {
-    if (!web::port.exclusive || web::port.users.load()) return false;
-    worker.~Worker();
-    new (&worker) runtime::Worker{};
-    audio::Snapshot snap{};
-    return backend(audio::Action::reset,snap) && !snap.status.running && snap.status.digital_clear &&
-           snap.frame && snap.frame->input==audio::Block{} && snap.frame->output==audio::Block{};
-}
+#include "../update/quiesce.h"
 #endif
 
 // Separate single-owner entry points. Pass value copies across task boundaries.
@@ -198,12 +191,26 @@ struct IdFPort {
     TaskHandle_t handles[2]{};
     std::atomic<bool> retiring[2]{}, parked[2]{};
     static void run(void*);
+#if ROOMTONE_STANDALONE
+    std::atomic<bool> drained{};
+    bool join_audio() {
+        for (unsigned i=0; i<100 && !parked[1]; ++i) vTaskDelay(1);
+        if (!parked[1] || !handles[1]) return false;
+        join(1);
+#if ROOMTONE_cardputer_adv
+        for (unsigned i=0; i<100 && !adv_diag::parked; ++i) vTaskDelay(1);
+        if (!adv_diag::parked || !adv_diag::clean) return false;
+#endif
+        return drained.load();
+    }
+#endif
     bool spawn(unsigned i, unsigned stack) {
         retiring[i] = parked[i] = false;
         return xTaskCreatePinnedToCore(run, i ? "capture" : "protect", stack,
             &handles[i], i ? 10 : 20, &handles[i], 0) == pdPASS;
     }
     void join(unsigned i) {
+        if (!handles[i]) return;
         retiring[i] = true;
         while (!parked[i]) vTaskDelay(1);
         vTaskDelete(handles[i]);
@@ -278,6 +285,15 @@ void IdFPort::run(void* arg) {
     const unsigned i = arg == &platform.handles[1];
     while (!platform.retiring[i]) {
         if (scheduler.active()) {
+#if ROOMTONE_STANDALONE
+            if (i && web::port.exclusive) {
+#if ROOMTONE_cardputer_adv
+                adv_diag::owner.revoke();
+#endif
+                platform.drained = update::drain(web::port,worker,backend);
+                break;
+            }
+#endif
             if (i) scheduler.process();
             else {
                 // Panel readiness is never manufactured: ui::local sets it
@@ -301,6 +317,16 @@ void IdFPort::run(void* arg) {
 }
 extern "C" __attribute__((noinline)) void roomtone_start_integrated() {
     scheduler.start();
+}
+#endif
+
+#if ROOMTONE_STANDALONE
+extern "C" bool roomtone_release_audio() {
+#if ROOMTONE_INTEGRATED
+    return update::acquire(web::port, [] { return platform.join_audio(); });
+#else
+    return false; // no running owners or active panel in memory-only builds
+#endif
 }
 #endif
 
