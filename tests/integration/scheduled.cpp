@@ -255,6 +255,48 @@ void exercise(Trace& trace,Fault f,bool repeat) {
 }
 
 #if ROOMTONE_LAUNCHER
+void reboot_held_key() {
+    scenario="reboot with held key";
+    Fixture s;
+    launcher::Lifecycle life;
+    AudioStart owner;
+    Protection<ui::Adv> protection;
+    web::Port port;
+    unsigned opens=0, resets=0;
+    auto backend=[&](audio::Action a,const audio::Permit& p,const audio::Block& b,audio::Snapshot& snap){
+        opens+=a==audio::Action::start;
+        resets+=a==audio::Action::reset;
+        return audio::run_output(s.output_port,a,p,b,snap);
+    };
+    auto service=[&]{life.service_audio(owner,backend,[&]{return s.output_port.epoch();});};
+    auto tick=[&]{
+        launcher::Startup{!s.signals.key,true,true}.apply(s.signals);
+        protection.tick(s.guard,port,life,[&]{owner.cancel();s.output_port.revoke();},
+                        at*block,s.signals,nullptr,s.out);
+    };
+    at=0;
+    tick();
+    require(life.view().accept_commands,"release");
+    auto request=[&]{
+        return owner.request(s.out.ticket,{s.out.ticket.session,true,true},s.output_port.epoch());
+    };
+    require(request(),"start request");
+    service();
+    require(opens==1 && s.output_port.status().running,"open before reboot");
+    s.signals.key=195;
+    for(at=1;at<=8;++at) {
+        s.signals.reboot=at==1;
+        tick();
+        require(life.view().phase==launcher::Phase::Release,"unexpected key release");
+        service();
+        require(resets==1 && !s.output_port.status().running && s.output_port.status().digital_clear,
+                "held key blocked audio cleanup");
+    }
+    require(request(),"inject pending start while held");
+    service();
+    require(opens==1 && !s.sink.written && s.output_port.status().digital_clear,"start during release");
+}
+
 System* exiting;
 bool quiesce() { exiting->revoke(); return !web::port.enabled; }
 bool release() { exiting->stop(); return true; }
@@ -352,6 +394,9 @@ int main(int argc,char** argv) {
     exercise(trace,Fault::gap,false);
     exercise(trace,Fault::stop,false);
     if(!trace.record) require(trace.file.peek()==std::char_traits<char>::eof(),"unread trace");
+#if ROOMTONE_LAUNCHER
+    reboot_held_key();
+#endif
     lifecycle();
     std::cout<<"scheduled "<<model.board<<" launcher="<<model.launcher<<" blocks="<<duration
              <<" TX, shutdown and reload passed"<<std::endl;

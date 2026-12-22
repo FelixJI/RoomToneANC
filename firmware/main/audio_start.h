@@ -67,10 +67,10 @@ public:
     // Serial loop, outside Scheduler::process. While open blocks, Guard remains
     // muted and Scheduler has no pending capture or deadline for this session.
     template<class Backend, class Epoch>
-    void service(Backend backend, Epoch epoch) {
+    void service(Backend backend, Epoch epoch, bool allow_start = true) {
         audio::Snapshot snap{};
         auto phase = phase_.load();
-        if (phase == Phase::Pending) {
+        if (phase == Phase::Pending && allow_start) {
             const audio::Permit start{session_, 0, 0, false, epoch_};
             const bool ok = epoch() == epoch_ &&
                 backend(audio::Action::start, start, {}, snap) && snap.status.running &&

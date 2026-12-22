@@ -2,7 +2,7 @@
 #if !ROOMTONE_LAUNCHER
 #error "ADV Launcher only"
 #endif
-#include "../runtime/runtime.h"
+#include "audio_start.h"
 #include <new>
 #include <atomic>
 
@@ -66,6 +66,16 @@ public:
     }
 
     View view() const { return describe(phase_.load()); }
+
+    template<class Backend, class Epoch>
+    void service_audio(runtime::AudioStart& owner, Backend backend, Epoch epoch) {
+        Lease lease(*this);
+        const auto state = view();
+        // A held key can keep Release active indefinitely after reboot.
+        // Drain cancelled audio under this lease without admitting an open.
+        if (state.accept_commands || state.phase == Phase::Release)
+            owner.service(backend, epoch, state.accept_commands);
+    }
 
     void tick(runtime::Guard<ui::Adv>& guard, ui::Sample now, runtime::Signals s,
               const runtime::Result* completed, runtime::Dispatch& out) {

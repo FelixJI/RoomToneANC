@@ -255,13 +255,12 @@ struct IdFPort {
     }
     void service_audio() {
 #if ROOMTONE_LAUNCHER
-        launcher::Lifecycle::Lease lease(lifecycle);
-        if (!lifecycle.view().accept_commands) return;
+        lifecycle.service_audio(audio_start, backend_output, backend_epoch);
 #else
         web::Port::Lease lease(web::port);
         if (web::port.exclusive) return;
-#endif
         audio_start.service(backend_output, backend_epoch);
+#endif
     }
     // The serial owner passes the protection owner's permit and output value
     // copies straight into the same transport call that reads the frame.
