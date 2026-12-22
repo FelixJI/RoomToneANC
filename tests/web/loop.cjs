@@ -127,13 +127,19 @@ async function test(home) {
     assert.equal(await replay(),403);
     await page.reload();
     await pair();
+    for (const change of ['renumber','disconnect']) {
+      await command('listen');
+      assert.equal(await replay(),409); // live session, duplicate sequence
+      await call(change);
+      await call('start');
+      assert.equal(await replay(),403); // old authorization cannot recover
+      await page.reload();
+      await pair();
+    }
     await call('expire');
     assert.equal(await replay(),403);
-    await call('disconnect');
-    await call('start');
-    assert.equal(await replay(),403);
     assert(await page.evaluate(()=>!localStorage.length && !sessionStorage.length && !document.cookie));
-    console.log('Verified loopback TLS, firmware handler, two clients, replay, physical confirmation, stop, revoke and expiry');
+    console.log('Verified loopback TLS, firmware handler, two clients, replay, physical confirmation, stop, revoke, address change, reconnect and expiry');
   } finally {
     if(browser) await browser.close();
     foreign.close();

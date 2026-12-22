@@ -16,6 +16,7 @@ struct Wire {
     size_t at{};
     unsigned pin{};
     bool up{true};
+    Str address{};
     bool begin() {at=0;return true;}
     int read() {return at<data.size()?data[at++]:-1;}
     bool verify(Str origin,Local& cfg) {
@@ -24,7 +25,7 @@ struct Wire {
              fixture,fixture,1,1,[](){return samples;},true};
         return origin.substr(0,18)=="https://127.0.0.1:";
     }
-    bool connected(Str) {return up;}
+    bool connected(Str expected) {return up && expected==address;}
     void display(unsigned value){pin=value;}
     const char* invoke(Action a,const Local* c){return roomtone_web(a,c);}
     bool clear(){return true;}
@@ -72,6 +73,7 @@ int main(int argc,char** argv) {
         std::string result="ok";
         if(op=="start") {
             wire.up=true;
+            wire.address=argv[1];
             owner.step(samples,true,false);
             assert(port.enabled && wire.pin);
             advance();
@@ -107,8 +109,9 @@ int main(int argc,char** argv) {
         } else if(op=="revoke") {
             owner.step(samples,false,true);
             assert(!port.pending());
-        } else if(op=="disconnect") {
-            wire.up=false;
+        } else if(op=="disconnect" || op=="renumber") {
+            if(op=="renumber") wire.address="https://127.0.0.2";
+            else wire.up=false;
             owner.step(samples,false,false);
             assert(owner.off());
             assert(!port.enabled && !port.pending());
