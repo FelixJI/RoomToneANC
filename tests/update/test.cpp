@@ -26,7 +26,8 @@ struct Stream {
     Blob bytes;
     unsigned pos{}, limit=4096;
     bool connected=true;
-    bool live() const {return connected;}
+    unsigned live_until=~0u; // authorization drops once this many bytes were consumed
+    bool live() const {return connected && pos<live_until;}
     int read(Byte* p,unsigned n) {
         if (pos>=limit || pos>=bytes.size()) return -1;
         n=std::min({n,limit-pos,unsigned(bytes.size())-pos,97u});
@@ -40,7 +41,8 @@ struct Flash {
     Blob trusted;
     Blob slots[2]{{7,8},{9,10}};
     unsigned running{},boot{},writes{},wrong_layout{},fail_at{};
-    bool valid=true, aborted=false;
+    bool valid=true, aborted=false, rollback_fails=false;
+    Stream* disconnect_after_verify{}; // models the 120 s window expiring during esp_ota_end
     explicit Flash(const Blob& fixture):trusted(fixture){}
     bool safe() const {return valid && !wrong_layout && running==boot;}
     bool begin(unsigned n) {
@@ -56,7 +58,9 @@ struct Flash {
     void abort(){aborted=true;}
     bool verify(unsigned size,const Policy&) {
         // Inject the platform verifier's verdict. This fixture is never a trust root.
-        return fail_at!=3 && size==trusted.size() && slots[1-running]==trusted;
+        const bool ok=fail_at!=3 && size==trusted.size() && slots[1-running]==trusted;
+        if (ok && disconnect_after_verify) disconnect_after_verify->connected=false;
+        return ok;
     }
     bool select() {
         if (fail_at==4) return false;
@@ -64,7 +68,8 @@ struct Flash {
     }
     bool recoverable() const {return valid;}
     bool confirm(){return fail_at!=5;}
-    bool rollback(){boot=1-running;return true;}
+    // A failed rollback neither switches slots nor reboots.
+    bool rollback(){if (rollback_fails) return false;boot=1-running;return true;}
 };
 
 // Bootloader contract: a reset with an unconfirmed trial discards it.
@@ -124,21 +129,50 @@ void simulate(Str prefix) {
             if (fault>=5 && fault!=12) assert(!flash.writes);
             if (fault==2) assert(flash.aborted);
         }
-        for (unsigned cut:{0u,100u,287u,288u,1312u,2336u,3360u,4095u}) {
+        // Interrupted transmission before the header, between and inside writes: nothing is selected.
+        for (unsigned cut:{0u,100u,287u,288u,500u,1312u,2000u,2336u,3000u,3360u,4000u,4095u}) {
             Flash flash(fixture);
             flash.boot=flash.running=slot;
             Stream stream{fixture,0,cut};
+            const auto old=flash.slots[slot];
             assert(Str(install(flash,stream,policy,4096))!="restart");
-            assert(flash.boot==slot && (cut<288 || flash.aborted));
+            assert(flash.boot==slot && flash.slots[slot]==old && (cut<288 || flash.aborted));
         }
-        for (unsigned fail=0;fail<4;++fail) {
+        // live() is gated before every write; 288/1312/2336/3360 are the byte counts after writes 1..4.
+        for (unsigned until:{289u,1312u,1313u,2336u,2337u,3360u,3361u,4096u}) {
+            Flash flash(fixture);
+            flash.boot=flash.running=slot;
+            Stream stream{fixture};
+            stream.live_until=until;
+            const auto old=flash.slots[slot];
+            assert(Str(install(flash,stream,policy,4096))=="write");
+            assert(flash.writes && flash.slots[1-slot].size()<fixture.size());
+            assert(flash.aborted && flash.boot==slot && flash.slots[slot]==old);
+        }
+        // Authorization lost after the verifier accepted the full image but before selection.
+        {
+            Flash flash(fixture);
+            flash.boot=flash.running=slot;
+            Stream stream{fixture};
+            flash.disconnect_after_verify=&stream;
+            const auto old=flash.slots[slot];
+            assert(Str(install(flash,stream,policy,4096))=="selection");
+            assert(flash.slots[1-slot]==fixture && !flash.aborted);
+            assert(flash.boot==slot && flash.slots[slot]==old);
+        }
+        // First boot of the trial in the other slot: confirm, rollback, rollback failure and no recovery.
+        for (unsigned fail=0;fail<6;++fail) {
             Flash flash(fixture);
             flash.running=flash.boot=1-slot;
-            if (fail==2) flash.fail_at=5;
+            const auto old=flash.slots[slot], trial=flash.slots[1-slot];
+            if (fail==2 || fail==4) flash.fail_at=5;
             if (fail==3) flash.valid=false;
-            const auto state=first_boot(flash,true,fail!=1);
-            assert(state==(fail==0?Boot::Confirmed:fail==3?Boot::Recovery:Boot::Rollback));
-            assert(flash.boot==((fail==1 || fail==2)?slot:1-slot));
+            if (fail>=4) flash.rollback_fails=true;
+            const bool rollback=fail==1 || fail==2;
+            const auto state=first_boot(flash,true,fail!=1 && fail!=5);
+            assert(state==(fail==0?Boot::Confirmed:rollback?Boot::Rollback:Boot::Recovery));
+            assert(flash.boot==(rollback?slot:1-slot));
+            assert(flash.slots[slot]==old && flash.slots[1-slot]==trial);
         }
     }
 }
@@ -222,5 +256,5 @@ int main(){
     maintenance<ui::Adv>(true);
     maintenance<ui::Adv>(false);
     maintenance<ui::Atom>(false);
-    std::puts("V17 both boards x both slots: faults, interrupted writes, local confirmation, rollback passed");
+    std::puts("V17 both boards x both slots: faults, interrupted writes, lost authorization, local confirmation, rollback passed");
 }
