@@ -6,7 +6,7 @@
 
 - Launcher 固定 [3.1.0](https://github.com/bmorcelli/Launcher/blob/3.1.0/README.md)。启动画面按 **Sel (Enter)** 进入选单，无操作则自动启动已安装应用。
 - ADV 键盘为 TCA8418（地址 0x34，SDA 8、SCL 9、INT 11），见上游 [CardputerADV.md](https://github.com/bmorcelli/Launcher/blob/3.1.0/boards/m5stack-cardputer/CardputerADV.md) 与 [interface.cpp](https://github.com/bmorcelli/Launcher/blob/3.1.0/boards/m5stack-cardputer/interface.cpp)。普通 Cardputer 的按键行为不得套用到 ADV。
-- 安装格式仅 `RoomToneANC-Cardputer-ADV-Launcher.bin`（`lnc-` 前缀，仅应用段），经上游 WebUI 或 SD 导入。实际槽位、应用头与空间余量 UNVERIFIED，导入前待测。
+- 安装格式仅默认版 `RoomToneANC-Cardputer-ADV-Launcher.bin`（`lnc-` 前缀，仅应用段）。集成版 `RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin`（`LNC-`）仅供无板构建核查。待实测时，默认版经上游 WebUI 或 SD 导入。实际槽位、应用头与空间余量 UNVERIFIED，导入前待测。
 
 ## 操作
 
@@ -31,6 +31,6 @@
 
 ## 离线复核
 
-[保护适配](../firmware/main/launcher.h)要求调用方确认按键矩阵释放且 FIFO 已排空，path_verified 须来自本轮自检，默认均为假。启动不读卡、不尝试发现或修复配置区。Esc 后沿用锁止态，在独立的退出确认后立即停止接单。所有者用 roomtone_launcher_finish(nullptr) 获取阶段和提示，revoke 为真须作废外部会话。停机时仅所有者调用一次带钩子的入口，先撤权、排空票据并等待工作任务退出，随后重建工作对象，调用双工 reset 销毁 DMA、释放音频总线并复核静音，最后释放其余外设。任何失败均无选单提示。硬件挂起、软件复位和 ROM 在 GPIO43 上的瞬态不能靠应用的控制台配置排除。
+[保护适配](../firmware/main/launcher.h)要求调用方确认按键矩阵释放且 FIFO 已排空，path_verified 须来自本轮自检，默认均为假。默认版启动不读卡、不尝试发现或修复配置区。集成版从 app_main 启动调度。按键任务在硬件队列排空后还需本轮 roomtone_matrix_idle 证明矩阵释放，保护任务检查本地队列与按键心跳。roomtone_path_verified 只能读取本轮锁存结果，显示未核实时不采信。两项外部证明均无默认提供方，启动键不能靠超时放行。Esc 后沿用锁止态，在独立的退出确认后立即停止接单。所有者用 roomtone_launcher_finish(nullptr) 获取阶段和提示，revoke 为真须作废外部会话。集成版的 app_main 等待独立确认，调用固定清理钩子。先撤权并通知网络、诊断和面板停止，等保护及采放任务停驻并检查在途访问，重建工作对象，再调用双工 reset 销毁 DMA、释放音频总线并复核收发帧全零。网络、卡、键盘与屏幕都停驻后，回收任务与队列，核对释放回执。两次等待各限 2000 个系统 tick。超时保留仍被使用的资源，禁止重用。重复退出不重新进入清理。独立的 roomtone_launcher_notice 回执用于显示手动重启或 USB 恢复提示，不得借用释放失败的总线。缺回执保持 Failed，可查询提示。重新载入仅指完整应用重启，禁止原地复用失败对象。硬件挂起、软件复位和 ROM 在 GPIO43 上的瞬态不能靠应用的控制台配置排除。
 
-仓库根执行 [required](../.github/workflows/ci.yml) 中 ADV Launcher 的 C++17 命令。[回放](../tests/launcher/test.cpp)核对上电按住、软件复位、自检缺失、Esc 与退出竞争、七种释放失败（包括排空后仍有在途访问）及五类模拟写入口的哨兵。[链接检查](../.github/build_matrix.py)比对三形态入口和自刷符号。上电仍只做内存自检，未连接硬件调度器、屏幕或实际启动选单。
+仓库根执行 [required](../.github/workflows/ci.yml) 中 ADV Launcher 的 C++17 命令。[回放](../tests/launcher/test.cpp)核对上电按住、软件复位、自检缺失、Esc 与退出竞争、十三种清理及提示失败（包括排空后仍有在途访问）及五类模拟写入口的哨兵。[链接检查](../.github/build_matrix.py)比对三形态入口和自刷符号。默认版仍只做内存自检。集成版交叉编译调度与清理路径，实物矩阵、声路、屏幕与独立提示提供者未验证，未连接实际启动选单。

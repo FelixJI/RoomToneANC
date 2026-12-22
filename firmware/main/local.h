@@ -50,6 +50,12 @@ inline std::atomic<bool> keys_parked{true}, display_parked{true};
 
 inline ui::local::Stamp stamp() { return ui::local::Stamp(esp_timer_get_time()); }
 
+#if ROOMTONE_LAUNCHER
+extern "C" bool roomtone_matrix_idle() __attribute__((weak));
+extern "C" bool roomtone_path_verified() __attribute__((weak));
+inline std::atomic<bool> released{}, clean{true};
+#endif
+
 inline void keys_loop(void*) {
     Keys driver;
     bool ok = driver.start() && driver.self_test();
@@ -61,17 +67,27 @@ inline void keys_loop(void*) {
     while (running && ok) {
         vTaskDelay(pdMS_TO_TICKS(10));
         const auto started = stamp();
+#if ROOMTONE_LAUNCHER
+        released=false;
+#endif
         if (!driver.drain(&exchange.keys, previous) || exchange.keys.lost()) {
             exchange.fail();
             ok = driver.self_test();
             if (ok) exchange.resync(driver.level());
             continue;
         }
+#if ROOMTONE_LAUNCHER
+        released=roomtone_matrix_idle && roomtone_matrix_idle() && driver.empty();
+#endif
         previous = started;
         exchange.beat(driver.level());
     }
     if (!ok) exchange.fail();
+#if ROOMTONE_LAUNCHER
+    if (!driver.stop()) clean=false;
+#else
     driver.stop();
+#endif
     keys_parked = true;
     vTaskSuspend(nullptr);
 }
@@ -100,7 +116,11 @@ inline void display_loop(void*) {
         if (frame.lit && current_sample.load() - unsigned(frame.sampled) < 16000)
             screen.displayed(frame.revision, stamp());
     }
+#if ROOMTONE_LAUNCHER
+    if (!lcd.stop()) clean=false;
+#else
     lcd.stop();
+#endif
     display_parked = true;
     vTaskSuspend(nullptr);
 }
@@ -121,6 +141,10 @@ inline void publish(const runtime::Dispatch& out) {
 inline bool start() {
     // Re-entry occurs only after joining both tasks. Discard every old
     // key, fault generation, frame and receipt before revision numbers repeat.
+#if ROOMTONE_LAUNCHER
+    if (!clean) return false;
+    released=false;
+#endif
     exchange.~Exchange();
     new (&exchange) ui::local::Exchange{};
     screen.~Screen();

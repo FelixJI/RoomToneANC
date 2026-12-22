@@ -74,10 +74,11 @@ public:
         if constexpr (Display::backlight >= 0) return pin(Display::backlight, on);
         return !on; // LP5562 route is unverified
     }
-    void stop() {
-        if (spi_) spi_bus_remove_device(spi_);
-        if (owned_) spi_bus_free(SPI2_HOST);
-        if (Display::verified) backlight(false);
+    bool stop() {
+        bool ok = !spi_ || spi_bus_remove_device(spi_) == ESP_OK;
+        if (owned_ && spi_bus_free(SPI2_HOST) != ESP_OK) ok=false;
+        if (Display::verified && !backlight(false)) ok=false;
+        return ok;
     }
 };
 }

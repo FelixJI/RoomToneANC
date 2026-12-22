@@ -19,14 +19,29 @@ namespace {
 unsigned step;
 int fail;
 bool remote;
+const char* shown{};
+bool notice(const char* message) {
+    shown=message;
+    return fail!=13 || std::strstr(message,"failed");
+}
+bool reset(audio::Action, audio::Snapshot&);
+Lifecycle* late{};             // a lease arriving after the owner began stopping
+runtime::Worker* late_worker{};
+Lifecycle::Lease* held{};
 audio::Frame frame;
 bool drain() {
     assert(++step == 1);
     remote = false;
+    if (late) {
+        Lifecycle::Lease straggler(*late);
+        assert(!late->finish(*late_worker, reset, {}) && step == 1); // repeated exit during cleanup never re-enters
+        if (fail == 8) held = new Lifecycle::Lease(*late);
+    }
     return fail != 1;
 }
 bool reset(audio::Action a, audio::Snapshot& snap) {
     assert(++step == 2 && !remote && a == audio::Action::reset);
+    if (late) { Lifecycle::Lease straggler(*late); assert(!late->view().accept_commands); } // past the drain check: still refused
     snap.status.digital_clear = fail != 2;
     snap.status.running = fail == 3;
     frame = {};
@@ -34,9 +49,26 @@ bool reset(audio::Action a, audio::Snapshot& snap) {
     snap.frame = &frame;
     return fail != 5;
 }
+struct Owners {
+    bool revoked{},joined{};
+    unsigned ticks{}, active=4;
+    void revoke_all() { revoked=true; }
+    bool idle() const { return !active; }
+    void wait_tick() {
+        assert(revoked && !joined);
+        ++ticks;
+        // Network, card, keyboard and display each get a turn to stall.
+        if (active && unsigned(fail)!=active+8) --active;
+    }
+    void join_all() { assert(!active && revoked); joined=true; }
+};
 bool release() {
     assert(++step == 3);
-    return fail != 6;
+    Owners owners;
+    bool ok=retire(owners);
+    assert(owners.revoked && owners.joined==ok && ok==(fail<9 || fail==13));
+    assert(owners.ticks==(ok?4u:2000u));
+    return ok && fail != 6;
 }
 
 void reentry() {
@@ -89,11 +121,17 @@ void replay() {
     for (unsigned i = 0; i < 100; ++i) key(0);
     assert(guard.mode() == Mode::Muted && app.view().revoke);
     key(67);
-    s.keys_released = true;
+    Startup{false,true,false}.apply(s);
+    key(0);
+    assert(app.view().phase==Phase::Release);
+    Startup{true,false,true}.apply(s);
+    key(0);
+    assert(app.view().phase==Phase::Release);
+    Startup{true,true,false}.apply(s);
     key(0);
     key(0);
     assert(guard.mode() == Mode::Muted); // no verified audio path
-    s.path_verified = true;
+    Startup{true,true,true}.apply(s);
     key(0);
     assert(guard.mode() == Mode::Listening);
     s.reboot = true;
@@ -117,7 +155,7 @@ void replay() {
     key(1);
     key(195);
     key(67);
-    assert(!app.finish(worker, reset, {drain, release}) && !step);
+    assert(!app.finish(worker, reset, {drain, release, notice}) && !step);
     key(173);
     key(45);
     while (!d.draw) key(0);
@@ -148,28 +186,56 @@ void replay() {
     session.close();
     key(67);
     assert(!d.exit_requested && d.ticket.mode == Mode::Locked);
+    shown=nullptr;
+    late = &app; late_worker = &worker;
     if (fail == 7) {
         Lifecycle::Lease busy(app);
-        assert(!app.finish(worker, reset, {drain, release}));
-    } else assert(app.finish(worker, reset, {drain, release}) == !fail);
+        assert(!app.finish(worker, reset, {drain, release, notice}));
+    } else assert(app.finish(worker, reset, {drain, release, notice}) == !fail);
+    late = nullptr;
+    assert((held != nullptr) == (fail == 8)); // late lease held across the hook blocks worker and backend
+    delete held;
+    held = nullptr;
+    {
+        Lifecycle::Lease straggler(app); // lease after cleanup cannot resurrect commands
+        assert(!app.view().accept_commands && app.view().revoke);
+    }
     assert(app.view().phase == (fail ? Phase::Failed : Phase::Manual));
-    assert(fail || std::strstr(app.view().prompt, "Enter"));
-    assert(!remote && step == (fail == 1 || fail == 7 ? 1u : fail >= 2 && fail <= 5 ? 2u : 3u));
-    assert(!app.finish(worker, reset, {drain, release}));
+    assert(shown && !std::strcmp(app.view().prompt,shown));
+    assert(std::strstr(shown,fail?"USB recovery":"Enter"));
+    const unsigned stopped = fail == 1 || fail == 7 || fail == 8 ? 1u : fail >= 2 && fail <= 5 ? 2u : 3u;
+    assert(!remote && step == stopped);
+    assert(!app.finish(worker, reset, {drain, release, notice}) && step == stopped); // repeated exit: no second pass
     s.reboot = true;
     key(0);
     assert(d.ticket.mode == Mode::Locked && !app.view().accept_commands);
     for (int i = 0; !d.draw && i < 64; ++i) key(0);
     assert(d.draw && std::strstr(ui::render(d.frame).lines, fail ? "failed" : "Launcher: Enter"));
+    // A fresh load must reject the previous token even after going online again.
+    if (!fail) {
+        Lifecycle next;
+        Guard<ui::Adv> fresh;
+        assert(session.configure("fixture","simulated") && session.online("https://room.local",true,200000));
+        session.handle({"GET","/state","",old,"","",true},0,reply);
+        assert(reply.code==403 && !port.pending() && !port.exclusive);
+        Signals boot{{Board::Adv,1,audio::rate,1,1,37}};
+        boot.key=195;
+        boot.displayed=d.frame.revision;
+        Startup{true,true,true}.apply(boot);
+        next.tick(fresh,0,boot,nullptr,d);
+        assert(next.view().revoke && !fresh.snapshot().grants && !fresh.calibrated());
+        assert(!d.exit_requested && !d.ticket.enable && d.output==audio::Block{});
+        session.close();
+    }
 }
 }
 
 int main() {
     reentry();
     const auto before = sentinels;
-    for (fail = 0; fail <= 7; ++fail) {
+    for (fail = 0; fail <= 13; ++fail) {
         replay();
         assert(!writes && before == sentinels);
     }
-    std::puts("Launcher: re-entry, held keys, stop race, manual return and seven cleanup failures passed");
+    std::puts("Launcher: re-entry, held keys, stop race, manual return, late lease, repeated exit and thirteen cleanup failures passed");
 }
