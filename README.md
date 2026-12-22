@@ -6,6 +6,7 @@
 
 | 从这里开始 | 用途 |
 | --- | --- |
+| [三形态离线验收](docs/offline.md) | 复跑主机与无板构建，核对分板实测缺口和停止条件 |
 | [需求规格](docs/requirements.md) | 范围、用户操作、V1–V10 基线与 V11–V17 扩展门槛 |
 | [实施方案](docs/implementation.md) | 选型、接线、算法、保护和试验步骤 |
 | [测量记录表](docs/measurements.csv) | 按耳位和对照点填写每组关–开–关数据 |

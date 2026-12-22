@@ -1,0 +1,46 @@
+# 双板三形态离线验收
+
+适用于 [#42](https://github.com/FelixJI/RoomToneANC/issues/42)。只验合成数据、主机调度回放与无板构建。禁止根据本页刷机、启用声音、接入实际网络或签发台架通过。
+
+## 从干净检出复跑
+
+以根目录同一提交为准，先记录 `git rev-parse HEAD`。Linux 需要 Python 3、C++17 与 Docker。完整命令和依赖版本见 [required](../.github/workflows/ci.yml)。依次运行以下主机检查，再按[断网构建步骤](build.md)运行构建和负例。浏览器另按工作流准备 Playwright Core 1.51.1、Chromium、OpenSSL 和 NSS，使用临时用户目录和回环 TLS。不要关闭证书检查。
+
+```sh
+python3 .github/test_check_repository.py -v
+python3 .github/check_repository.py
+python3 tests/tracker/run.py
+python3 tests/control/run.py
+python3 tests/evaluate/run.py -v
+python3 tests/integration/run.py
+```
+
+[调度回放](../tests/integration/scheduled.cpp)与固件共用 [Scheduler::start、tick、process、stop](../firmware/runtime/scheduler.h)。主机替换分配、任务与时钟，使用真实输入队列、屏幕栅格回执、保护、处理和双工许可检查。按键扫描预热后从零开始。输入参数见[合成路径](runtime.md)。每形态启动后运行 225000 个 8 ms 块，合计 28800000 个样本。额外短回放覆盖单次、断号、急停和重新自检。三次编译使用同一工具链，临时目录保存 ADV 合成基准，逐块比较授权、模式、校准、切换时刻、原因、有效频率和模拟总线实际写入的每个样本。首差报场景与块号，结束移除临时基准。
+
+第 3000 块撤源时同时断开模拟站点，检查旧会话失效、静音和重捕获。ADV 另延后消费写卡请求，超时停写，检查退出后无迟写及原文件不变。独立版在监听时请求维护，经本机确认、双工清空、一次性上传、内存槽选择后重新启动。Launcher 在远端申请同块按 Esc，清除待确认请求，另选退出并确认。重新载入的第一块必须静音，下一块仅监听，旧授权、校准和待写数据不能复用。
+
+主机用模拟站点和内存存储，任务按确定顺序执行。按键和声路自检由虚拟板提供，未运行 FreeRTOS、真实 DMA 或引导器。回环浏览器、签名工具、资源故障与时间边界由独立用例补充。集成构建没有默认信任来源、已核实显示或可用声路，未在设备上运行。
+
+## 按提交核对
+
+| 门槛 | 复核证据 | 仍缺的证据 |
+| --- | --- | --- |
+| V1、V2 | [跟踪](tracker.md)与[闭环](control.md)的识别、拒识、衰减与撤出 | 只限合成输入 |
+| V3、V4 | [匿名功率复算](evaluate.md)拒绝无效组与配置混用 | 目标耳位、邻点和房间对照均 EVIDENCE_MISSING |
+| V5、V6、V9、V10 | 调度时间线按 trigger、last、zero 核对 1600 样本硬故障上限和 32000 样本撤源上限；30 分钟为虚拟时间 | 各板急停、尾音、有人值守稳定性、内存低水位、栈、CPU 和截止期均 EVIDENCE_MISSING |
+| V7、V8 | 六份应用、工具链、版本、布局、入口反汇编与内存预算，负例恢复；有效频差 ≤0.001 Hz、样本差 ≤0.00001 | 不推断板间实测一致性 |
+| V11–V13 | [模式](modes.md)的静默等待、跨界复现、撤权与人工恢复 | 实物按键与重新锁定待测 |
+| V14、V15 | [临时站点](web.md)、[诊断](diagnostics.md)与回环双客户端 | 真实握手峰值、断链和慢卡并发待测 |
+| V16、V17 | [Launcher](launcher.md)退出清理、[维护](update.md)故障注入与临时测试签验 | 实际切换、引导、掉电与 USB 恢复待测 |
+
+## 分板检查与停止条件
+
+用 [bench](evaluate.md) 为每板生成匿名记录模板，例如 `python3 -m host.evaluate bench --board cardputer_adv --issue "#30"`。分开保存板型、形态、提交、相对时钟及配置，不使用个人信息或原始录音。由 Actions 对应提交的构建记录读取 size、compiler、idf、defaults、layout、memory.margin。三形态默认版均仅做内存自检。集成版文件名追加 -Integrated，保留线为 128 KiB，负余量即拒绝。
+
+| 形态与版本前缀 | 另获授权后先核对 | 停止与恢复 |
+| --- | --- | --- |
+| ADV 独立 adv- / ADV- | TCA8418 读回、屏幕偏移和背光、共享 I²C、GPIO43、声路、卡及电量证据 | 未核实则停用相应能力；双槽或回退不明时保持静音，核实 USB 备份，见 #16、#32 |
+| AtomS3R V1B + A166 独立 a16- / A16- | 底座版本、按键、128×128 显示与 LP5562、采放方向和增益 | 接触、时钟、恢复条件不明即停止，单独核对 USB 与旧槽，见 #7、#32 |
+| ADV Launcher lnc- / LNC- | 3.1.0 槽位、应用段、矩阵释放、队列排空、独立提示和非自有文件 | 清理或提示缺回执时禁止重用，不自刷，不声称已回菜单，见 #30 |
+
+任何实测缺口均保持 EVIDENCE_MISSING。出现非预期输出、授权残留、断流未静音、超时、版本或布局不符时标记 NOT_ACCEPTED，停止该板后续步骤。修复后从相同配置的离线门禁和静音自检重新开始。现场准入另按[需求](requirements.md)逐板判断。

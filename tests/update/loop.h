@@ -53,11 +53,15 @@ void failed_cleanup() {
     }
     assert(!update::acquire(p,[&]{p.shutdown();return true;}));
 }
-void retire() {
+template<class Backend>
+void retire(runtime::Worker& owner, Backend backend) {
     assert(!parked);
-    frame.input[0]=frame.output[0]=.01f;
-    clear=update::drain(web::port,worker,reset);
+    clear=update::drain(web::port,owner,backend);
     parked=true;
+}
+void retire() {
+    frame.input[0]=frame.output[0]=.01f;
+    retire(worker,reset);
 }
 struct Slots {
     std::string slot[2]{"prior",""};
