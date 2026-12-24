@@ -79,18 +79,12 @@ def load_rows(source):
 def refuse_output(path):
     if not path:
         return "需提供输出文件名"
-    try:
-        resolved = Path(path).resolve()
-        temp = Path(tempfile.gettempdir()).resolve()
-    except (OSError, RuntimeError, ValueError):
-        # Older Python versions include the path in a symlink loop error.
-        return "无法解析输出路径"
+    resolved = Path(path).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
     if temp not in resolved.parents:
         return "仅允许系统临时目录"
     if resolved.name == "measurements.csv" or "docs" in resolved.parts:
         return "正式测量表或 docs/ 不写入"
-    if resolved.exists():
-        return "不覆盖已有文件"
     return None
 
 
@@ -130,17 +124,19 @@ def emit(args, text):
     if args.output is None:
         print(text)
         return 0
-    reason = refuse_output(args.output)
-    if reason:
-        print("拒绝写入: " + reason, file=sys.stderr)
-        return 2
     try:
-        with open(args.output, "x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text + "\n")
-    except OSError:
-        print("拒绝写入: 无法新建文件", file=sys.stderr)
-        return 2
-    return 0
+        reason = refuse_output(args.output)
+        if not reason:
+            with open(args.output, "x", encoding="utf-8", newline="\n") as stream:
+                stream.write(text + "\n")
+            return 0
+    except FileExistsError:
+        reason = "不覆盖已有文件"
+    except (OSError, RuntimeError, ValueError):
+        # Path resolution (including symlink loops) is an output error too.
+        reason = "无法新建文件"
+    print("拒绝写入: " + reason, file=sys.stderr)
+    return 2
 
 
 def render_bench(data, issue, board):

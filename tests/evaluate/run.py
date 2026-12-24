@@ -1159,11 +1159,15 @@ class BenchRetestBatch(unittest.TestCase):
                 loop = Path(tmp) / "PRIVATE_loop"
                 loop.symlink_to(loop.name)
                 destinations.append(loop)
+            if sys.platform == "linux":
+                destinations.append(Path(tmp) / ("PRIVATE_" + "x" * 248))
             for destination in destinations:
                 with self.subTest(destination=destination):
                     run = self.retests(base, [paths["fail"], paths["ok"]], output=destination)
                     self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
                     self.assertIn("请停测。--retest 1 判 FAIL", run.stderr)
+                    self.assertIn("拒绝写入", run.stderr)
+                    self.assertNotIn("无法判定", run.stderr)
                     self.assertNotIn("PRIVATE", run.stderr)
                     self.assertNotIn(tmp, run.stderr)
             run = self.retests(base, [paths["ok"], paths["fail"]], output=target)
