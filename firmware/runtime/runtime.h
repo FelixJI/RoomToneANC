@@ -3,6 +3,7 @@
 #include "../ui/panel.h"
 #include "../../dsp/control/control.h"
 #include <type_traits>
+#include <string_view>
 #include <atomic>
 
 namespace runtime {
@@ -255,8 +256,8 @@ class Guard {
         if (mode_ == Mode::Locked) {
             // A real panel or transport failure can still prevent recovery
             // after a manual stop. An obsolete reply cannot.
-            if (std::strcmp(reason_, "stop") != 0 ||
-                (std::strcmp(why, "panel") != 0 && std::strcmp(why, "transport") != 0))
+            const std::string_view cause = why;
+            if (std::string_view(reason_) != "stop" || (cause != "panel" && cause != "transport"))
                 why = reason_;
         } else if (dropped) ++drops_;
         enter(Mode::Locked, now, why);
@@ -273,9 +274,10 @@ class Guard {
         enter(Mode::Listening, now, why);
     }
 
-    bool recognized(const Config& c) const {
-        return c.board == board && c.format == audio::rate && c.path && c.revision &&
-               c.gain && c.delay >= 0 && c.delay <= roomtone::Control::max_delay;
+    const char* config_fault(const Config& c) const {
+        if (c.board != board || c.format != audio::rate || !c.path || !c.revision ||
+            !c.gain || c.delay < 0 || c.delay > roomtone::Control::max_delay) return "config";
+        return mode_ != Mode::Muted && !(config_ == c) ? "changed" : nullptr;
     }
 
     ui::Event read(Sample now, const Signals& s) {
@@ -381,13 +383,23 @@ public:
         const bool complete = pending_ && result && result->session == session_ && result->first == now - block;
         const char* rejected = complete ? result->fault : nullptr;
         if (complete && !rejected && result->output_denied) rejected = "output";
+        // A timely quiet-check failure explains a simultaneous manual exit.
+        // The block was delivered, so this mismatch does not count as a drop.
+        const bool quiet_due = mode_ == Mode::Withdraw && now - transition_ > tail_ * block;
+        const char* manual_exit = quiet_due && complete && !result->quiet ? "mismatch" : "stop";
         const bool failed = s.failure != audio::Reason::none;
         const bool bad_block = rejected || (pending_ && s.stop.lost_block()) ||
             (failed && s.failure != audio::Reason::initialization && s.failure != audio::Reason::cleanup);
         if (!s.panel_ok || s.stop || request == ui::Request::Stop || s.command == Command::Stop) {
             if (!s.panel_ok && !s.awaiting_release) lock(now, "panel", bad_block);
             else if (failed) lock(now, "transport", bad_block);
-            else lock(now, rejected ? rejected : s.stop.reason(), bad_block);
+            else if (rejected || s.stop.automatic()) lock(now, rejected ? rejected : s.stop.reason(), bad_block);
+            else {
+                // Once running, a changed or invalid path is independent of
+                // the user's stop. Do not infer one at startup or after lock.
+                const auto fault = mode_ == Mode::Muted || mode_ == Mode::Locked ? nullptr : config_fault(s.config);
+                lock(now, fault ? fault : manual_exit, bad_block);
+            }
         } else if (s.reboot) enter(Mode::Muted, now, "boot");
         else if (failed) lock(now, "transport", bad_block);
         else if (late) lock(now, "clock");
@@ -396,7 +408,7 @@ public:
             out.exit_requested = request == ui::Request::Exit;
 #endif
             if (request == ui::Request::Reset) enter(Mode::Muted, now, "reset");
-        } else if (!recognized(s.config)) enter(Mode::Locked, now, "config");
+        } else if (const auto fault = config_fault(s.config)) enter(Mode::Locked, now, fault);
         else if (mode_ == Mode::Muted) {
             // Input can change the selection or turn the panel off between
             // throttled frames, including during this very tick.
@@ -404,8 +416,7 @@ public:
                 config_ = s.config;
                 enter(Mode::Listening, now, "listen");
             }
-        } else if (!(config_ == s.config)) enter(Mode::Locked, now, "changed");
-        else if (!complete) lock(now, "deadline", true);
+        } else if (!complete) lock(now, "deadline", true);
         else if (rejected) lock(now, rejected, true);
         else if (mode_ == Mode::Listening && request == ui::Request::Maintain && remote) {
             enter(Mode::Muted, now, "maintenance");
@@ -417,7 +428,7 @@ public:
             const bool cancel = request == ui::Request::Cancel || s.command == Command::Cancel;
             const bool arm_single = request == ui::Request::Enable;
             const bool arm_continuous = request == ui::Request::Continuous;
-            if (cancel && (ui::active(mode_) || mode_ == Mode::Withdraw)) enter(Mode::Locked, now, "stop");
+            if (cancel && (ui::active(mode_) || mode_ == Mode::Withdraw)) enter(Mode::Locked, now, manual_exit);
             else if (cancel && mode_ == Mode::Listening) revoke(now, "cancel");
             else if (mode_ == Mode::Calibrating) {
                 if (probe_ == probes) enter(Mode::Listening, now, "verify");
@@ -439,7 +450,7 @@ public:
             } else if (ui::armed(mode_) && cancel) {
                 revoke(now, "cancel");
             } else if (mode_ == Mode::Withdraw) {
-                if (now - transition_ > tail_ * block) {
+                if (quiet_due) {
                     quiet_ = result->quiet ? quiet_ + 1 : 0;
                     if (!result->quiet) enter(Mode::Locked, now, "mismatch");
                     else if (quiet_ >= quiet_blocks) {

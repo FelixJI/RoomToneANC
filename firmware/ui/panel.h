@@ -314,13 +314,15 @@ protected:
         }
     }
 
+    // A physical Esc on ADV also requests the next status frame. Atom
+    // keeps its screen setting. Neither action waits for a draw or receipt.
     Event stop(Sample now) {
-        select(Choice::Status, lit_);
+        select(Choice::Status, lit_ || !button_);
         return {Request::Stop, now};
     }
 
     Event cancel(Sample now) {
-        select(Choice::Status, lit_);
+        select(Choice::Status, lit_ || !button_);
         return {Request::Cancel, now};
     }
 

@@ -295,7 +295,7 @@ void startup_failures() {
 void stop_reports() {
     // Same active synthetic signal, different reasons to revoke the live permit.
     for (std::string test : {"manual", "web", "capture", "capture+path", "capture+permission",
-                             "missed", "path", "permission"}) {
+                             "missed", "path", "permission", "key+gain", "web+board"}) {
         scenario=test;
         at=0;
         System s;
@@ -306,12 +306,15 @@ void stop_reports() {
         const bool manual=test=="manual" || test=="web";
         const bool missed=test=="missed";
         const bool capture=test=="capture" || test=="capture+path" || test=="capture+permission";
-        const char* reason=manual?"stop":missed?"deadline":capture?"transport":"output";
+        const char* reason=test=="key+gain"?"changed":test=="web+board"?"config":
+                           manual?"stop":missed?"deadline":capture?"transport":"output";
         const auto dropped=unsigned(missed || capture);
-        if (test=="web") web::port.revoke(true);
+        if (test=="web" || test=="web+board") web::port.revoke(true);
         s.path=test!="path";
         s.authorize_open=test!="permission";
         if (missed) s.dispatch(Fault::none,true,0,false);
+        else if (test=="key+gain") s.step(Fault::gain,true,System::atom?0:129,System::atom);
+        else if (test=="web+board") s.step(Fault::board);
         else s.step(test=="manual"?Fault::stop:capture?Fault::gap:Fault::none);
         if (dropped) {
             ++at;
@@ -338,6 +341,95 @@ void stop_reports() {
                 status.reason==std::string(reason) && status.summary.faults==unsigned(!manual) &&
                 status.summary.drops==dropped,"drawn stop evidence");
         require(std::strstr(ui::render(s.out.frame).lines,reason),"reason not visible");
+        s.stop();
+    }
+}
+
+#if ROOMTONE_cardputer_adv
+void dark_exit() {
+    // ADV can go dark after arming. Exercise the normal keypad, disconnect,
+    // guard, sink and screen paths, including the Launcher Esc override.
+    struct Case { Mode from; unsigned loss; };
+    for (auto c : {Case{Mode::Calibrating,0}, Case{Mode::Controlling,0},
+                   Case{Mode::Withdraw,event}, Case{Mode::Waiting,verified}, Case{Mode::Recur,event-300}}) {
+        scenario="local exit in the dark";
+        at=0;
+        System s;
+        s.continuous=c.from==Mode::Waiting;
+        require(s.scheduler.start(),"boot");
+        const unsigned earliest=c.from==Mode::Calibrating?calibration+150:event;
+        const unsigned dark=earliest-116;
+        bool off=false;
+        for (;;++at) {
+            if (at==80) s.connect();
+            if (at==earliest-10) s.disconnect();
+            s.missing=c.loss && at>=c.loss;
+            if (at>=earliest && s.guard.mode()==c.from) break;
+            require(at<earliest+16,"exit state never reached");
+            s.step(Fault::none,true,at==dark?128+25:at==dark+1?25:0);
+            if (s.out.draw) off=!s.out.frame.lit;
+        }
+        require(off && !web::port.enabled,"expected a dark screen without a phone");
+        if (ui::active(c.from)) require(s.sink.applied!=audio::Block{},"no active block");
+        const bool cancel=!model.launcher && (c.from==Mode::Waiting || c.from==Mode::Recur);
+        const auto grants=s.guard.snapshot().grants;
+        const unsigned keydown=at;
+        for (;at<keydown+80;++at) {
+            s.step(Fault::none,true,at==keydown?129:0);
+            require(s.guard.mode()==(cancel?Mode::Listening:Mode::Locked) && s.sink.applied==audio::Block{} &&
+                    s.guard.snapshot().grants==grants && !s.out.ticket.enable,"key must win before drawing");
+            if (!s.out.draw) continue;
+            const std::string text=ui::render(s.out.frame).lines;
+            require(s.out.frame.lit && s.out.frame.choice==ui::Choice::Status &&
+                    text.find(cancel?"Wait cancelled":"Lockout")!=std::string::npos &&
+                    text.find(cancel?"Listening":"stop")!=std::string::npos &&
+                    text.find(cancel?"2 Cal":"Check cause first")!=std::string::npos,"missing exit result");
+            break;
+        }
+        require(at<keydown+80,"exit frame not drawn");
+        s.stop();
+    }
+}
+#endif
+
+void withdrawal_exit() {
+    // A source returning during the raw-mic check is a mismatch even
+    // when the user stops on the same tick. A quiet check is not a fault.
+    scenario="exit during withdrawal check";
+    for (std::string op : {"none","key","web stop","web cancel","quiet"}) {
+        at=0;
+        System s;
+        const bool local=op=="key" || op=="quiet";
+        require(s.scheduler.start(),"boot");
+        for (;at<event+16 && s.guard.mode()!=Mode::Withdraw;++at) {
+            if (at==80) s.connect();
+            if (at==event-10 && local) s.disconnect();
+            s.missing=at>=event;
+            const bool dark=local && !System::atom;
+            s.step(Fault::none,true,dark && at==event-116?128+25:dark && at==event-115?25:0);
+        }
+        require(s.guard.mode()==Mode::Withdraw && s.sink.applied==audio::Block{},"missing withdrawal");
+        // The rig has one tail block. Supply the first check before the key.
+        s.missing=op=="quiet";
+        s.step();
+        ++at;
+        require(s.guard.mode()==Mode::Withdraw,"missed quiet check");
+        if (op=="web stop" || op=="web cancel") web::port.revoke(op=="web stop");
+        const auto when=at;
+        const bool fault=op!="quiet";
+        const char* cause=fault?"mismatch":"stop";
+        for (;at<when+80;++at) {
+            const bool key=local && at==when;
+            s.step(Fault::none,true,key && !System::atom?129:0,key && System::atom);
+            require(s.guard.mode()==Mode::Locked && s.guard.reason()==std::string(cause) &&
+                    !s.guard.calibrated() && s.sink.applied==audio::Block{},"wrong withdrawal result");
+            if (!s.out.draw) continue;
+            const auto& status=s.out.frame.status;
+            require(status.summary.faults==unsigned(fault) && !status.summary.drops &&
+                    std::strstr(ui::render(s.out.frame).lines,cause),"wrong visible withdrawal result");
+            break;
+        }
+        require(at<when+80,"missing withdrawal frame");
         s.stop();
     }
 }
@@ -682,6 +774,10 @@ int main(int argc,char** argv) {
     Trace trace(argv[1],argc==3);
     startup_failures();
     stop_reports();
+    withdrawal_exit();
+#if ROOMTONE_cardputer_adv
+    dark_exit();
+#endif
     reboot_pending();
     exercise(trace,Fault::none,true);
     exercise(trace,Fault::none,false);
