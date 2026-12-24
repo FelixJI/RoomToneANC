@@ -32,6 +32,9 @@ const reasons = {
   retry_peak:'上轮主峰不突出，正在重新采样', retry_range:'上轮主峰超出范围，正在重新采样',
   retry_unstable:'上轮主频不稳，正在重新采样', retry_ambiguous:'上轮无法确认单峰，正在重新采样',
   cal_frequency:'主频与校准不匹配', event_frequency:'主频与上次控制频率不符',
+  low_level:'当前幅度未过初筛，保持静音', low_cal:'幅度未过初筛，主峰与校准不符',
+  low_event:'幅度未过初筛，主峰与上次控制频率不符',
+  low_check:'幅度未过初筛，仍在检查主峰', low_peaks:'幅度未过初筛，正在排查相近双音',
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
   source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
@@ -109,14 +112,15 @@ function explain(s) {
   if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
   if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
   if (s.mode==='recur') {
-    if (!s.remaining && !s.candidate) return '单次复现窗口已到期，不再接受新候选。可随时取消。';
+    if (!s.remaining && (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur')))
+      return '单次复现窗口已到期，不再接受新候选。可随时取消。';
     const window=s.remaining>0?'单次复现窗口还剩 '+s.remaining+' 秒。':
       '复现窗口已到期，仅截止前的候选可继续静音复核。';
     return window+'同频复核通过后可能自动渐入，可随时取消。';
   }
   if (s.mode==='wait') {
     const history=s.afterQuiet?'信号曾减弱，已撤出控制。':'';
-    const check=s.reason==='frequency'?'可取消后核对主频与校准。':
+    const check=s.reason==='frequency' || s.reason==='low_cal'?'可取消后核对主频与校准。':
       s.reason==='peak_check'?'仍在分辨主峰，暂不输出。':'';
     return history+check+(s.single?'单次已就绪。':'持续等待中。')+'复核通过后可能自动渐入，可随时取消。';
   }
@@ -143,10 +147,12 @@ function clearReadings() {
   for (const id of ['freq','level']) el(id).replaceChildren();
 }
 
+const belowTrigger=['low_level','low_cal','low_event','low_check','low_peaks'];
 const levelOnly=['warmup','weak_tone','silence','retry_peak','retry_range','retry_unstable','retry_ambiguous'];
 const waitingDetector=[...levelOnly,'low_prominence','out_of_band','unstable','stabilizing'];
 
 function sourceText(s,waiting) {
+  if (belowTrigger.includes(s.reason)) return s.valid?'最近锁定的麦克风主频':'主峰未确认';
   if (s.valid) return s.external?'推定外源主频':'麦克风主频';
   if (!s.candidate) return '尚无锁定读数';
   if (waiting && levelOnly.includes(s.reason)) return '仅过幅度初筛 · 主峰未确认';
@@ -157,7 +163,11 @@ function sourceText(s,waiting) {
 
 function calibrationText(s) {
   if (!s.cal) return checkingCalibration(s)?'复核中':'无效';
+  if (s.reason==='low_level' || s.reason==='low_event') return '与最近主峰相符';
+  if (s.reason==='low_cal') return '已有，与最近主峰不符';
   if (s.reason==='event_frequency') return '与当前主频相符';
+  if (['cancel','expired','listen','low_check','low_peaks'].includes(s.reason) ||
+      (s.valid && ['wait','recur'].includes(s.reason))) return '已有，待核对';
   if (s.reason==='frequency' && s.mode==='recur') return '已有，待核对';
   if (s.reason==='frequency' || s.reason==='cal_frequency') return '已有，当前不适用';
   return '有效';
@@ -213,32 +223,30 @@ function consistentLocks(s,priorControl) {
   return ended>0 && elapsed>=(ended+(priorControl?1:0))*8;
 }
 
-function validWaitingReason(s) {
-  const recurrence=['event_frequency','cal_frequency'].includes(s.reason);
-  if (recurrence && s.mode!=='recur') return false;
-  if (!['wait','recur'].includes(s.mode)) return !s.reason.startsWith('retry_');
-  const mismatch=recurrence || s.reason==='frequency';
-  if (!mismatch && !waitingDetector.includes(s.reason)) return true;
-  return s.cal && s.candidate && s.valid===mismatch && !s.external && !s.pending &&
-    (s.verifying===undefined || s.verifying===false) && s.outcome===undefined &&
-    (s.mode==='recur'?s.single:!s.remaining) && consistentLocks(s,s.mode==='recur');
-}
-
-function validQuietWait(s) {
-  // Old versions do not report a withdrawal. Never infer one from the
-  // number of locks, elapsed time, or a previous connection.
-  if (s.afterQuiet===undefined || s.afterQuiet===false) return true;
-  if (s.afterQuiet!==true || s.mode!=='wait' || s.single || !s.cal || s.output ||
-      s.external || s.pending || s.remaining || s.outcome!==undefined ||
-      (s.verifying!==undefined && s.verifying!==false)) return false;
-  if (!consistentLocks(s,true)) return false;
+function validWaiting(s) {
+  // Never infer a withdrawal from a previous connection or the lock count.
+  if (s.afterQuiet!==undefined && typeof s.afterQuiet!=='boolean') return false;
+  const recur=s.mode==='recur';
+  if (s.afterQuiet && (s.mode!=='wait' || s.single)) return false;
+  if (!recur && s.mode!=='wait')
+    return !s.reason.startsWith('retry_') && !belowTrigger.includes(s.reason) &&
+      !['event_frequency','cal_frequency'].includes(s.reason);
+  if (!s.cal || s.output || s.external || s.pending || s.outcome!==undefined ||
+      (s.verifying!==undefined && s.verifying!==false) || (recur?!s.single:s.remaining!==0) ||
+      !consistentLocks(s,recur || s.afterQuiet===true)) return false;
   switch (s.reason) {
-    case 'quiet': return !s.candidate && !s.valid;
-    case 'wait': return !s.valid || s.candidate;
-    case 'frequency': return s.candidate && s.valid;
+    case 'quiet': return !s.candidate && !s.valid && (recur?s.remaining>0:!s.single && s.afterQuiet!==false);
+    case 'wait': case 'recur': return s.reason===s.mode && (!s.valid || s.candidate);
     case 'recheck': return s.candidate;
+    // Without a level trigger the previous lock may still be visible
+    // for the final block. No new recurrence can start at that point.
+    case 'low_level': case 'low_cal': return s.candidate && s.valid;
+    case 'low_event': return recur && s.candidate && s.valid;
+    case 'frequency': return s.candidate && s.valid && (!recur || s.remaining>0);
+    case 'cal_frequency': case 'event_frequency': return recur && s.remaining>0 && s.candidate && s.valid;
+    case 'low_check': case 'low_peaks':
     case 'ambiguous': case 'peak_check': return s.candidate && !s.valid;
-    default: return waitingDetector.includes(s.reason);
+    default: return waitingDetector.includes(s.reason) && s.candidate && !s.valid;
   }
 }
 
@@ -259,7 +267,7 @@ function validState(s) {
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
     (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
-    validWaitingReason(s) && validQuietWait(s) && (s.reason!=='ok' || s.valid) &&
+    validWaiting(s) && (s.reason!=='ok' || s.valid) &&
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&

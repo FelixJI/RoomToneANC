@@ -354,7 +354,7 @@ class Guard {
     // frames. Remember why the current uninterrupted check is sampling
     // again, only until the next spectrum or the end of this run.
     const char* retry_{};
-    void explain_wait(ui::Status& status) {
+    void explain_wait(ui::Status& status, bool present) {
         const bool waiting = mode_ == Mode::Waiting || mode_ == Mode::Recur;
         if (!waiting || run_ <= 1 || status.valid || !status.candidate) retry_ = nullptr;
         if (!waiting || !reason_) return;
@@ -366,6 +366,14 @@ class Guard {
             status.summary.current = 0;
             status.hz = status.prominence_db = status.confidence = 0;
             status.reason = "warmup";
+            return;
+        }
+        // A long-window lock can outlive (or never pass) the current
+        // 128-sample level screen. It is not a trigger for control.
+        if (!present && status.candidate) {
+            if (!status.valid) status.reason = estimate_.peak_pending ? "low_peaks" : "low_check";
+            else status.reason = !roomtone::Control::matches(hz_, estimate_.hz) ? "low_cal" :
+                                 !compatible() ? "low_event" : "low_level";
             return;
         }
         const std::string_view why = reason_;
@@ -648,7 +656,7 @@ public:
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);
         }
-        explain_wait(status);
+        explain_wait(status, complete && result->present);
         out.draw = panel_.frame(now, status, out.frame);
     }
 

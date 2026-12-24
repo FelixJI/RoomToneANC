@@ -53,13 +53,20 @@ void guidance(Board& board, bool atom) {
                 assert(ui::raster(paused.lines,atom?128:240,atom?128:135,
                                   [](unsigned,const auto*,unsigned){return true;}));
                 assert(!std::strcmp(ui::render(frame,frame.sampled+16000).lines,"Stale"));
+                frame.status.reason="low_cal";
+                auto weak=ui::render(frame);
+                web::show_pin(frame,weak,10000001);
+                assert(std::strstr(weak.lines,"Below trigger") && std::strstr(weak.lines,"Cal set Hz mismatch"));
+                assert(std::strstr(weak.lines,cue) && std::strstr(weak.lines,"Pair 10000000"));
+                assert(ui::raster(weak.lines,atom?128:240,atom?128:135,
+                                  [](unsigned,const auto*,unsigned){return true;}));
                 frame.status.relative_db=frame.status.prominence_db=1e30f;
                 const auto overflow=ui::render(frame);
                 assert(std::strstr(overflow.lines,"Check reading") && std::strstr(overflow.lines,cue));
                 assert(!std::strstr(overflow.lines,"110.00 Hz"));
                 frame.status.valid=false;
                 frame.status.candidate=true;
-                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_peak"}) {
+                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_peak","low_check","low_peaks"}) {
                     frame.status.reason=why;
                     auto pending=ui::render(frame);
                     web::show_pin(frame,pending,10000001);

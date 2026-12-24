@@ -210,11 +210,16 @@ inline Text render(const Frame& frame) {
         ? "Control paused\nSignal was low\nMay auto-resume" : outcome(frame);
     const bool waiting = s.mode == Mode::Waiting || s.mode == Mode::Recur;
     const std::string_view why = reason;
-    const bool mismatch = s.calibrated && (why == "frequency" || why == "cal_frequency");
+    const bool below = waiting && (why == "low_level" || why == "low_cal" || why == "low_event" ||
+                                    why == "low_check" || why == "low_peaks");
+    const bool mismatch = s.calibrated && (why == "frequency" || why == "cal_frequency" || why == "low_cal");
+    const bool check_cal = s.calibrated && s.mode == Mode::Listening &&
+                           (why == "expired" || why == "cancel" || why == "listen");
     const char* cause = reason;
     if (why == "ok") cause = "Tone detected";
     else if (why == "peak_check") cause = "Checking peaks";
     else if (why == "ambiguous") cause = "Unclear peak";
+    else if (below) cause = "Below trigger";
     else if (mismatch) cause = "Cal Hz mismatch";
     else if (why == "event_frequency") cause = "Prior Hz differ";
     else if (waiting) {
@@ -231,8 +236,12 @@ inline Text render(const Frame& frame) {
         else if (why == "silence") cause = "No band signal";
     }
     const char* peak = shown ? "Peak locked" : s.valid ? "Check reading" : s.candidate ? "Candidate" : "--";
+    if (shown && below && why == "low_cal") peak = "Hz mismatch";
+    if (shown && below && why == "low_event") peak = "Not prior Hz";
     if (waiting && s.candidate && !s.valid) {
-        if (why.substr(0,6) == "retry_") peak = "Sampling again";
+        if (why == "low_peaks") peak = "Checking peaks";
+        else if (why == "low_check") peak = "Checking lock";
+        else if (why.substr(0,6) == "retry_") peak = "Sampling again";
         else if (why == "warmup" || why == "weak_tone" || why == "silence") peak = "Level only";
         else if (why == "low_prominence" || why == "unstable" || why == "out_of_band" || why == "ambiguous")
             peak = "No lock";
@@ -245,7 +254,7 @@ inline Text render(const Frame& frame) {
                   "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nLock runs %s%s\nDrop %s Fault %s%s",
                   mode, window, message ? "" : "> ", message ? message : action,
                   cause, shown ? data : "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --",
-                  mismatch ? "set" : s.calibrated ? "Y" : "N", peak,
+                  mismatch || check_cal ? "set" : s.calibrated ? "Y" : "N", peak,
                   events.text, candidates,
                   drops.text, faults.text, next_step(frame));
     return text;

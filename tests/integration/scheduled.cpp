@@ -58,7 +58,7 @@ struct System : Fixture {
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
     double frequency=tone;
-    bool missing{}, gap{}, joined{};
+    bool missing{}, gap{}, joined{}, faint{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
         [](void* p,unsigned n){static unsigned serial;std::memset(p,++serial,n);return true;}}};
@@ -177,8 +177,8 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=.12*std::cos(simulation::tau*frequency*n/audio::rate+.7)
-                +(double(noise())/4294967296.0-.5)*.0002;
+            const double x=(faint?.005:.12)*std::cos(simulation::tau*frequency*n/audio::rate+.7)
+                +(double(noise())/4294967296.0-.5)*(faint?0.:.0002);
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
         }
         const auto writes=sink.written;
@@ -415,7 +415,7 @@ void repeat_memory(bool fresh_session) {
 // An amplitude projection can pass even with no usable peak. A recurrence
 // also has a second frequency reference, unlike continuous waiting.
 void waiting_evidence() {
-    struct Case { double first, heard; bool repeat; const char *reason, *cue; };
+    struct Case { double first, heard; bool repeat; const char *reason, *cue; bool faint=false; };
     for (auto c : {Case{93,120,false,"weak_tone","Level only"},
                    Case{93,200,true,"weak_tone","Level only"},
                    Case{93,88,true,"retry_peak","Peak was unclear"},
@@ -424,6 +424,9 @@ void waiting_evidence() {
                    Case{93,100,false,"cal_frequency","Cal Hz mismatch"},
                    Case{92.96,93.04,false,"event_frequency","Prior Hz differ"},
                    Case{93.04,92.96,false,"event_frequency","Prior Hz differ"},
+                   Case{93,93,false,"low_level","Peak locked",true},
+                   Case{93,100,true,"low_cal","Cal set Hz mismatch",true},
+                   Case{92.96,93.04,false,"low_event","Not prior Hz",true},
                    Case{92.96,93.04,true,"control","Peak locked"}}) {
         scenario="waiting evidence "+std::to_string(c.heard);
         at=0;
@@ -436,10 +439,11 @@ void waiting_evidence() {
         const bool locked=c.heard>=90 && c.heard<=110;
         std::string panel;
         unsigned nonzero=0;
-        for (;at<back+1250;++at) {
+        const unsigned blocks=c.faint?2500:1250;
+        for (;at<back+blocks;++at) {
             if (at==80) s.connect();
             if (at==verified) s.frequency=c.first;
-            if (at==back) s.frequency=c.heard;
+            if (at==back) { s.frequency=c.heard; s.faint=c.faint; }
             s.missing=at>=event && at<back;
             s.step();
             const bool tx=s.sink.applied!=audio::Block{};
@@ -455,16 +459,18 @@ void waiting_evidence() {
         const auto& r=report.state;
         require(r.mode==(resume?Mode::Controlling:c.repeat?Mode::Waiting:Mode::Recur) &&
                 r.candidate && r.valid==locked && r.after_quiet==(c.repeat && !resume) &&
-                r.remaining==(c.repeat?0u:17u),"wrong waiting evidence");
+                r.remaining==(c.repeat?0u:c.faint?7u:17u),"wrong waiting evidence");
         require(panel.find(c.cue)!=std::string::npos && (panel.find("-- Hz")==std::string::npos)==locked,
                 "wrong explanation on panel");
-        if (!c.repeat) require(panel.find("Recur 17s once")==0,"lost countdown");
+        if (!c.repeat) require(panel.find(c.faint?"Recur 7s once":"Recur 17s once")==0,"lost countdown");
+        if (c.faint) require(!s.guard.snapshot().candidate && panel.find("Below trigger")!=std::string::npos,
+                             "locked peak confused with an amplitude trigger");
         require(std::string_view(r.reason)==c.reason,"wrong published reason");
         web::Response reply{};
         s.site.handle({"GET","/state","",s.token,"","",true},(at-1)*block,reply);
         require(reply.code==200 && std::string_view(reply.body).find(
                 std::string("\"reason\":\"")+c.reason+"\"")!=std::string_view::npos,"wrong phone reason");
-        if (c.heard==100) {
+        if (c.heard==100 && !c.faint) {
             // Align a short break and a 93 Hz return with the next LCD
             // refresh. The tracker is still reporting the previous 100 Hz.
             constexpr auto draw=back+1288;
@@ -494,6 +500,33 @@ void waiting_evidence() {
                 require(s.sink.applied==audio::Block{},"early return after retry");
             }
         }
+        s.stop();
+    }
+    // Align expiry with a draw. Both have a long-window candidate, but
+    // only the stronger one has a pre-deadline trigger to recheck.
+    constexpr unsigned end=6741, start=end-recurrence/block;
+    for (bool faint : {false,true}) {
+        scenario="screen at expiry"; at=0;
+        System s; s.frequency=93;
+        require(s.scheduler.start(),"boot");
+        for (;at<=end+63;++at) {
+            if (at==80) s.connect();
+            if (at==end-200) s.faint=faint;
+            s.missing=at>=start && at<end-200;
+            s.step();
+            if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
+            if (at>=start+250) require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early restart");
+            if (at!=end) continue;
+            web::Report report{};
+            require(s.out.draw && web::port.copy(at*block,report) && report.at==at*block,"expiry not drawn");
+            const auto& r=report.state;
+            require(r.mode==Mode::Recur && !r.remaining && r.candidate && !r.valid &&
+                    bool(s.guard.snapshot().candidate)==!faint,"wrong expiry fixture");
+            require(std::string_view(r.reason)==(faint?"low_check":"recheck") &&
+                    bool(std::strstr(ui::render(s.out.frame).lines,"Below trigger"))==faint,
+                    "wrong deadline eligibility");
+        }
+        require(s.guard.mode()==(faint?Mode::Listening:Mode::Recur),"wrong expiry decision");
         s.stop();
     }
 }
