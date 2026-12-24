@@ -29,13 +29,17 @@ NEEDED = {
 
 
 def review_bench(data, board, issue, commit):
-    if "precheck" in data:
-        if set(data) != {"precheck", "record"} or data["record"] != bench.record(board, issue, commit=commit):
-            raise Refused("合成样例与指定提交、板型或形态不符")
-        data = data["precheck"]
-    if data.get("board") != board or data.get("issue") != issue:
+    pre = data.get("precheck", data)
+    if not isinstance(pre, dict) or pre.get("board") != board or pre.get("issue") != issue:
         raise Refused("预检与指定板型或 Issue 不符")
-    return bench.assess(data, commit)
+    result = bench.assess(pre, commit)
+    if "precheck" in data:
+        expected = bench.record(board, issue, commit=commit)
+        # assess verified the entire config against the current or legacy template.
+        expected["rows"][0]["校准代号"] = pre["config"]["calibration"]
+        if set(data) != {"precheck", "record"} or data["record"] != expected:
+            raise Refused("合成样例与指定提交、板型或形态不符")
+    return result
 
 
 def review_batch(results):

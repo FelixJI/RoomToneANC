@@ -8,14 +8,13 @@ import math
 import re
 
 from .attenuation import FIELDS
-from .groups import SIMULATED
+from .groups import ADV, SIMULATED, UNMARKED_CALIBRATION
 
 RATE = 16000
 BLOCK = 128
 VERDICTS = ("FAIL", "EVIDENCE_MISSING", "SIMULATED_PASS")
 PENDING = "待实测"
 STATUS = (PENDING, "SIMULATED_PASS", "FAIL", "UNVERIFIED")
-ADV = "cardputer_adv"
 ATOM = "atoms3r_v1b_a166"
 ALLOWED = {"#7": (ATOM,), "#16": (ADV,), "#30": (ADV,), "#32": (ADV, ATOM)}
 FORBIDDEN_KEYS = ("绝对时间", "时间戳", "timestamp", "设备id", "serial", "mac", "ssid", "音频", "wav",
@@ -53,6 +52,10 @@ def check_commit(commit):
 
 def precheck(board, issue, commit=None):
     """Anonymous pre-check list. Real column is always 待实测; only the simulated column is filled."""
+    return _precheck(board, issue, commit, legacy=False)
+
+
+def _precheck(board, issue, commit, *, legacy):
     if not isinstance(issue, str) or board not in ALLOWED.get(issue, ()):
         raise Refused("未知板型或 Issue")
     if commit is not None:
@@ -68,11 +71,12 @@ def precheck(board, issue, commit=None):
         cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin", prefix="LNC-",
                    keys="等待或控制中按 Esc 急停并锁止。正常取消等待可用网页取消")
         scope += "Launcher 禁止自刷。"
+    calibration = UNMARKED_CALIBRATION if legacy else cfg["prefix"] + UNMARKED_CALIBRATION
     items = [
         _item("C1", "核对板型、集成目标、固件名、版本前缀、提交与编解码器配置",
               f"{board} / {target} / {cfg['firmware']} / {cfg['prefix']} / {revision}",
               "同提交构建记录与集成入口检查"),
-        _item("C2", "校准代号绑定板型、音频配置、增益、音箱输入与摆位", "校准代号占位 <校准代号>", "校准日志"),
+        _item("C2", "校准代号绑定板型、音频配置、增益、音箱输入与摆位", f"校准代号占位 {calibration}", "校准日志"),
         _item("C3", "音量最低起、固定音量档，增益固定，音箱 LINE 输入", "音量档占位 <音量档>", "操作者确认"),
         _item("C4", cfg["audio"], "模拟：插线后麦克风连续采集，扬声器不参与", "插线与底噪复测"),
         _item("L1", "控制麦与音箱固定，独立复测设备每次只移动自身", "P0/PL/PR/P1 相对横移 0/-20/+20 cm，P1 室内对照", "布局记录"),
@@ -98,7 +102,7 @@ def precheck(board, issue, commit=None):
     return dict(
         mode=SIMULATED, issue=issue, purpose=ISSUES[issue], board=board, firmware=cfg["firmware"],
         config=dict(firmware_commit=revision, build_target=target, version_prefix=cfg["prefix"],
-                    variant="launcher" if launcher else "standalone", calibration="<校准代号>", volume="<音量档>",
+                    variant="launcher" if launcher else "standalone", calibration=calibration, volume="<音量档>",
                     gain_fixed="是", authorization=scope),
         layout=[dict(point=p, offset_cm=o, role=r) for p, o, r in LAYOUT],
         items=items, timeline=rows,
@@ -122,11 +126,11 @@ def precheck(board, issue, commit=None):
 
 def record(board, issue, event="SIM-E1", group=1, point="P0", commit=None):
     """Synthetic measurement record using the formal header, clearly marked as simulated."""
-    precheck(board, issue, commit)
+    config = precheck(board, issue, commit)["config"]
     row = {name: "" for name in FIELDS}
     row.update(事件代号=event, 组号=str(group), 测点=point,
                相对横移_cm=str(dict((p, o) for p, o, _ in LAYOUT)[point] or 0), 板型=board,
-               固件提交=commit or "<固件提交>", 校准代号="<校准代号>", 音量档="<音量档>", 增益固定="是",
+               固件提交=config["firmware_commit"], 校准代号=config["calibration"], 音量档=config["volume"], 增益固定="是",
                关前主峰_Hz="99.6", 关后主峰_Hz="99.6", 中心_Hz="99.6",
                关前窄带功率="1", 开启窄带功率="0.25", 关后窄带功率="1", 窄带衰减_dB="6.02",
                关前宽带功率="1", 开启宽带功率="0.5", 关后宽带功率="1", 宽带衰减_dB="3.01",
@@ -150,7 +154,10 @@ def assess(data, commit=None):
     if not isinstance(data, dict) or data.get("mode") != SIMULATED:
         raise Refused("禁止生成实机通过记录: 缺少 SIMULATED 标识")
     board, issue = data.get("board"), data.get("issue")
-    template = precheck(board, issue, commit)
+    config = data.get("config")
+    # Only the calibration placeholder and its C2 description used to differ.
+    legacy = isinstance(config, dict) and config.get("calibration") == UNMARKED_CALIBRATION
+    template = _precheck(board, issue, commit, legacy=legacy)
     _subset(data, template)
     if data.get("firmware") != template["firmware"] or data.get("config") != template["config"]:
         raise Refused("固件或配置不符，勿改名套用")

@@ -18,6 +18,8 @@ TARGET_GROUP_DB = 3.0
 NEIGHBOR_MAX_RISE_DB = 3.0
 EPS = 1e-9
 SIMULATED = "SIMULATED"
+ADV = "cardputer_adv"
+UNMARKED_CALIBRATION = "<校准代号>"
 DEFAULT_TARGET = "P0"
 DEFAULT_NEIGHBORS = ("PL", "PR", "P1")
 # Template offsets only. A single lateral coordinate cannot locate the room control.
@@ -83,10 +85,12 @@ def _worst(valid):
     return min(valid, key=lambda g: min(g["narrow_db"], g["wide_db"]))["key"] if valid else None
 
 
-def _position_entry(name, groups, role, target):
+def _position_entry(name, groups, role, target, unmarked_adv):
     valid = [g for g in groups if g["valid"]]
     events = sorted({g["key"][5] for g in valid})
     missing = []
+    if unmarked_adv:
+        missing.append("旧 ADV 校准占位无法区分独立版与 Launcher")
     if len(valid) < MIN_GROUPS:
         missing.append(f"有效组不足{MIN_GROUPS}")
     if name == target and len(events) < MIN_EVENTS:
@@ -136,6 +140,12 @@ def _missing_position(name, role):
 def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="linear"):
     """Summarize by position. Verdicts are simulated and never close a real goal."""
     results = evaluate_groups(rows, unit)
+    # One configuration per batch. Legacy ADV examples lost their variant
+    # when copied out of the precheck. Keep measurements and adverse evidence.
+    unmarked_adv = False
+    if results:
+        board, _, calibration, *_ = results[0]["key"]
+        unmarked_adv = board == ADV and calibration == UNMARKED_CALIBRATION
     positions = {}
     for result in results:
         name = result["key"][4]
@@ -144,7 +154,8 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         positions.setdefault(name, []).append(result)
     report = dict(mode=SIMULATED, target=target, groups=results, positions={})
     for name, groups in positions.items():
-        report["positions"][name] = _position_entry(name, groups, "target" if name == target else "neighbor", target)
+        role = "target" if name == target else "neighbor"
+        report["positions"][name] = _position_entry(name, groups, role, target, unmarked_adv)
     for name in (target, *neighbors):
         if name not in report["positions"]:
             report["positions"][name] = _missing_position(name, "target" if name == target else "neighbor")
@@ -163,4 +174,6 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     else:
         report["action"] = "POSSIBLE"
         report["next_step"] = "合成对照显示可能有效。实测仍缺证据，须另行核对本板台架准入和现场授权。"
+    if unmarked_adv:
+        report["next_step"] += "旧占位缺少 ADV 形态，核对原记录，分形态重新演练。"
     return report
