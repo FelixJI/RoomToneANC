@@ -50,7 +50,7 @@
 - 时间线（相对 16 kHz 样本，无绝对时间）：V5 自检、校准、锁定复核、渐入、仿真外源停止 ≤32000 样本归零、急停/硬故障 ≤1600 样本归零、声学尾音、人工复位后重新自检且校准作废；V6 30 min 28800000 样本有人监测与掉块/断开输入演练；V9 资源与时序；V10 按键、断流、复位、错误校准、旧帧残留。
 - 缺项与重测判定：任一 FAIL 阻止该板进入现场并整改重测；缺项为 EVIDENCE_MISSING；只有模拟证据时最多为 SIMULATED_PASS。
 
-预检的"实测"列恒为"待实测"，由台架流程另行填写，可用词汇只有 待实测/FAIL/UNVERIFIED，合成演练才允许 SIMULATED_PASS。`--retest 记录.json` 读取预检 JSON 给出重测判定；记录缺少 SIMULATED 标识或实测列填写 PASS/通过 时拒绝（退出码 1），禁止生成实机通过记录。含设备标识、绝对时间、位置或音频字段的记录同样被拒绝。样例记录使用原表头，备注写明 SIMULATED，可直接送入 `recompute` 验证 +6.02 dB。
+预检的"实测"列恒为"待实测"，由台架流程另行填写，可用词汇只有 待实测/FAIL/UNVERIFIED，合成演练才允许 SIMULATED_PASS。`--retest 记录.json` 读取预检 JSON 给出重测判定，可一次复检同一目标的多份记录。缺少 SIMULATED 标识或实测列填写 PASS/通过 时拒绝（退出码 1），禁止生成实机通过记录。含设备标识、绝对时间、位置或音频字段的记录同样被拒绝。样例记录使用原表头，备注写明 SIMULATED，可直接送入 `recompute` 验证 +6.02 dB。
 
 #64 按[构建矩阵](build.md)限制生成和复检。#7 仅 Atom 独立版，#16 仅 ADV 独立版，#30 仅 ADV Launcher（构建目标 cardputer_adv_launcher），#32 两板分别使用独立版。复检接受完整生成结果或单独的 precheck 对象，完整结果中的 record 必须与该板该任务的原始合成样例一致。拒绝重复键、额外字段和配置错配。
 
@@ -82,28 +82,49 @@
 
 [整链回放](offline.md)的 V5 数值行标明 variant 和 mode。source_loss 对应 source，stop 对应 emergency，gap 对应 fault。逐次使用同一行的四个点，单次与持续撤源分别复检。仅为数值演练。取得独立台架许可后，先隔离输出并验证急停通道。按板和形态分别观察活动、触发、归零与后续是否再输出。没有活动证据时保持静音，检查授权和观测位置后另行重测。出现超限、意外再输出或无法确认停止时立即停止测试、隔离输出并排查。实机尾音和实听停止时间另测。
 
-### 绑定提交并纳入离线报告
+### 复检同一目标的多份记录
 
-[分板报告](offline.md) 要求完整提交号。普通未绑定模板仍可单独复检。用同一提交生成匿名 JSON，在临时目录修改合成读数后，可在根目录依次运行复检与汇总。报告读取原始 bench JSON 或其中的 precheck，重新计算各项，不能用只含结论的复检输出替代。
+一批记录共用同一板型、Issue 和提交。每份文件各用一个 `--retest`，可以是原始 bench JSON 或其中的 `precheck`。按发生顺序列出，方便用序号复查。单份沿用原格式。多份在 `records` 中按 `source` 序号保留各次失败、缺项、停止时序和门槛结论。
+
+以下命令在临时目录做两次合成急停演练。首次归零用 1601 点，第二次 1600 点。[分板报告](offline.md)使用同一提交和原始记录，可逐项对照 ADV 的 V5、V6、V9、V10。它还要评估其他门槛和实测缺口。仅含复检结论的输出不能替代原始记录。
 
 ```sh
 rev=$(git rev-parse HEAD)
 tmp=$(mktemp -d)
-python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --json --output "$tmp/adv.json"
-python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --retest "$tmp/adv.json"
-python3 -m host.evaluate report --commit "$rev" --bench adv "$tmp/adv.json" --recovery build/integration/recovery.json
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --json --output "$tmp/template.json"
+python3 - "$tmp" <<'PY'
+import json, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+demo = json.loads((folder / "template.json").read_text(encoding="utf-8"))["precheck"]
+for row in demo["items"] + demo["timeline"]:
+    row["simulated"] = "SIMULATED_PASS"
+stop = demo["stops"]["emergency"]
+for attempt, delay in enumerate((1601, 1600), 1):
+    stop["zero"] = stop["trigger"] + delay
+    with (folder / f"adv-{attempt}.json").open("x", encoding="utf-8") as out:
+        json.dump(demo, out)
+PY
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --retest "$tmp/adv-1.json" --retest "$tmp/adv-2.json"
+python3 -m host.evaluate report --commit "$rev" --bench adv "$tmp/adv-1.json" --bench adv "$tmp/adv-2.json"
 ```
 
-`--bench 形态 文件` 可重复，按输入序号保留所有复检，禁止与 `--templates` 混用。adv 接受 #16、#32，atom 接受 #7、#32，launcher 仅接受 #30。示例中 Atom 与 Launcher 的台架项保持缺失。预检失败计入该形态最差结论，时间线、校准、资源及停止样本另按对应门槛列出模拟状态。
+先看批次 `verdict`，再看各次 `failures`、`missing` 和 `stop_checks`。批次与每个门槛各自取最差，交换顺序不影响结论。
+
+- **FAIL 即停测。** 示例中第一次超限 1 点，V5 和 V10 均为 FAIL。第二次恰好达标也不能消除已有故障。保留触发和归零证据，整改后重测，该板不得进入现场。指定 `--output` 时，标准错误仍会显示停测提示及失败序号，写入被拒时同样可见。
+- **EVIDENCE_MISSING 要补测。** 例如另一次只运行 224999 块，V6 和 V9 就缺证据。整批已有 FAIL 时仍保留该缺项。全部完整且合格也最多是 SIMULATED_PASS，不能据此上板或宣称实测通过。
+- 只要有一份记录身份错配、无法读取、损坏、重复键、含敏感字段或声称实测通过，整批拒绝。按 `--retest 2` 这样的序号定位，保持静音并核对所有记录。工具不回显路径，不写部分结果。
+
+分板报告的 `--bench 形态 文件` 也可重复，不能与 `--templates` 混用。adv 接受 #16、#32，atom 接受 #7、#32，launcher 仅接受 #30。示例中 Atom 与 Launcher 的台架项保持缺失。若已有同一提交的联合故障记录，可另加 `--recovery build/integration/recovery.json`。
 
 ## 4. 输出与退出码
 
 - 结果默认只写 stdout。`--output` 仅允许在系统临时目录排他新建文件，拒绝已有文件、docs/ 与任何 measurements.csv。原表保持只有表头。
 - `--json` 输出结构化结果。
-- 退出码：0 已完成复算（结论见输出）；1 输入被拒绝；2 用法错误或输出路径被拒绝。
+- 退出码 0 仅表示计算完成，须另看结论。1 表示输入被拒绝。2 表示用法错误或输出路径被拒绝。`bench` 的 `--board`、`--issue`、`--commit` 各只能指定一次。
 
 ## 5. 验证与证据缺口
 
-根目录运行 `python3 tests/evaluate/run.py -v`，已接入 required。测试覆盖 1/0.25/1 得 +6.02 dB、dB 输入、零值、非有限值、缺列、重复/未知/敏感列、列数不符、增益变化、频差与基线差等号、时长、掉块、保护触发、中心频率、符号写反、不被升级的无效记录、行不被修改、分组隔离、混用与重复拒绝、V3/V4 边界、失败组保留、预检匿名与禁止实机通过、触发前活动与空载反例、停止时限和分板隔离、CLI 退出码、原表内容不变与输出路径拒绝。
+根目录运行 `python3 tests/evaluate/run.py -v`，已接入 required。测试覆盖 1/0.25/1 得 +6.02 dB、dB 输入、零值、非有限值、缺列、重复/未知/敏感列、列数不符、增益变化、频差与基线差等号、时长、掉块、保护触发、中心频率、符号写反、不被升级的无效记录、行不被修改、分组隔离、混用与重复拒绝、V3/V4 边界、失败组保留、预检匿名与禁止实机通过、触发前活动与空载反例、停止时限和分板隔离、同一目标多份 `--retest` 的正反顺序与 `report --bench` 逐项对照、三份混合保留失败与缺项、整批拒绝、身份参数重复、`--output` 下的停测提示与单份形状不变、CLI 退出码、原表内容不变与输出路径拒绝。
 
 以上均为主机合成证据。台架 V5/V6/V9/V10、声学尾音、插线与底噪、现场 V3/V4 以及 #8 的独立复算仍未覆盖，标 EVIDENCE_MISSING。
