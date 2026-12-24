@@ -1027,6 +1027,33 @@ class OfflineReport(unittest.TestCase):
                     for secret in ("PRIVATE", tmp, "muted", "--recovery atom"):
                         self.assertNotIn(secret, run.stderr)
 
+    def test_broken_stdout_is_a_write_failure_even_for_buffered_text(self):
+        with TemporaryDirectory() as tmp:
+            recovery = Path(tmp) / "PRIVATE_replay.json"
+            self.recovery["results"][0]["muted"] = False
+            recovery.write_text(json.dumps(self.recovery), encoding="utf-8")
+            bad = Path(tmp) / "PRIVATE_record.json"
+            bad.write_text(json.dumps(dict(self.complete(), verdict="FAIL")), encoding="utf-8")
+            for args, hint in [(("report", "--commit", self.commit, "--templates", "--recovery", str(recovery)),
+                                "--recovery atom"),
+                               (("report", "--commit", self.commit), "补证"),
+                               (("bench", "--board", bench.ADV, "--issue", "#16", "--commit", self.commit,
+                                 "--retest", str(bad)), "--retest 1"),
+                               (("recompute", "-"), "保护记录")]:
+                # Close the consumer before starting the CLI, independent of pipe capacity.
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as output, self.subTest(command=args[0], hint=hint):
+                    run = subprocess.run([sys.executable, "-m", "host.evaluate", *args], stdout=output,
+                                         input=to_csv([make_row(保护原因="急停")]), stderr=subprocess.PIPE,
+                                         text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                    self.assertEqual(run.returncode, 2, run.stderr)
+                    self.assertIn("拒绝写入", run.stderr)
+                    self.assertIn(hint, run.stderr)
+                    self.assertEqual("停测" in run.stderr, hint != "补证")
+                    for forbidden in ("无法判定", "无法复算", "PRIVATE", "Traceback", "Exception ignored"):
+                        self.assertNotIn(forbidden, run.stderr)
+
     def test_report_cli(self):
         with TemporaryDirectory() as tmp:
             recovery = Path(tmp) / "recovery.json"

@@ -13,6 +13,7 @@ import argparse
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -120,10 +121,32 @@ def render(report):
     return "\n".join(lines)
 
 
-def emit(args, text):
-    if args.output is None:
-        print(text)
+def write_stdout(text):
+    if sys.stdout is None:
+        return False
+    try:
+        print(text, flush=True)
+        return True
+    except (OSError, ValueError):
+        # Keep the CLI's write-error exit code. Python otherwise retries a
+        # failed flush at shutdown, potentially replacing the code with 120.
+        if __name__ == "__main__" and sys.stdout is sys.__stdout__:
+            try:
+                with open(os.devnull, "wb") as sink:
+                    os.dup2(sink.fileno(), sys.stdout.fileno())
+            except (OSError, ValueError):
+                pass
+        return False
+
+
+def emit(args, text, notice=None):
+    if args.output is None and write_stdout(text):
         return 0
+    if notice:
+        print(notice, file=sys.stderr)
+    if args.output is None:
+        print("拒绝写入: 标准输出不可用", file=sys.stderr)
+        return 2
     try:
         reason = refuse_output(args.output)
         if not reason:
@@ -227,11 +250,9 @@ def main(argv=None):
     try:
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
-            # The operator must see a stop even if the destination refuses the report.
-            if args.output is not None and report["action"] == "STOP":
-                print(report["next_step"], file=sys.stderr)
+            notice = report["next_step"] if report["action"] == "STOP" else None
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
-            return emit(args, text)
+            return emit(args, text, notice)
         if args.command == "report":
             if len(args.commit) != 1 or len(args.recovery or []) > 1:
                 raise Refused("提交号与联合故障报告各只能指定一次")
@@ -239,19 +260,21 @@ def main(argv=None):
             inputs = [(name, read_object(path)) for name, path in args.bench or ()]
             report = generate(args.commit[0], recovery, inputs, args.templates)
             # Preserve the decision even when the JSON is redirected or refused.
-            if args.output is not None or report["action"] == "STOP":
-                print(report["next_step"], file=sys.stderr)
+            notice = report["next_step"]
+            if report["action"] == "STOP":
+                print(notice, file=sys.stderr)
+                notice = None
                 for stop in report["stop_sources"]:
                     print("  " + stop["source"] + "　" + "，".join(stop["failures"]), file=sys.stderr)
-            return emit(args, json.dumps(report, ensure_ascii=False, indent=2))
+            return emit(args, json.dumps(report, ensure_ascii=False, indent=2), notice)
         if args.retest:
             results = review_retests(args.retest, args.board, args.issue, args.commit)
             result = review_batch(results) if len(results) > 1 else results[0]
-            # The operator must see a stop even if the destination refuses the report.
-            if args.output is not None and result["verdict"] == "FAIL":
+            notice = None
+            if result["verdict"] == "FAIL":
                 failed = "、".join(f"--retest {i}" for i, r in enumerate(results, 1) if r["verdict"] == "FAIL")
-                print(f"请停测。{failed} 判 FAIL。{result['retest_rule']}", file=sys.stderr)
-            return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
+                notice = f"请停测。{failed} 判 FAIL。{result['retest_rule']}"
+            return emit(args, json.dumps(result, ensure_ascii=False, indent=2), notice)
         data = dict(precheck=precheck(args.board, args.issue, args.commit),
                     record=record(args.board, args.issue, commit=args.commit))
         assert_anonymous(data)
