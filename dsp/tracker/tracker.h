@@ -66,6 +66,7 @@ private:
         unsigned reports{};
         bool resolved{};
         std::uint8_t refill{};  // 100 ms reports needed after a revoked peak
+        std::uint16_t residual_reports{};  // includes the refill, unlike the decision clock
 
         // Check the crest and its tip separately. Both see the same input.
         Crest broad{}, narrow{};

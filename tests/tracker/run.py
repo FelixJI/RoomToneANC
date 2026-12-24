@@ -73,7 +73,9 @@ def seeded_cases():
         result[f"single_midpoint_{snr}"] = dict(hz=99.995, snr_db=snr, seed=8609)
     for hz in (93, 100):
         for name, jitter, pulse in (("on_time", .025, 0), ("late", .025, .035), ("revoke", .024, .035)):
-            result[f"deadline_{name}_{hz}"] = dict(hz=hz, jitter=jitter, pulse=pulse)
+            result[f"deadline_{name}_{hz}"] = dict(hz=hz, jitter=jitter, pulse=pulse, seed=None)
+    for onset in (25, 29.9, 30):
+        result[f"deadline_noise_{onset}"] = dict(result["deadline_revoke_100"], onset=onset, seconds=31)
     return result
 
 
@@ -85,7 +87,16 @@ def samples(case):
     # In the pulse trials the first half-second of the final five
     # seconds differs. The short trend may vanish one report too late.
     data = array("f")
-    for i in range(SECONDS * 100):
+    for i in range(case.get("seconds", SECONDS) * 100):
+        # After revocation at 25 s, compare a steady background with
+        # the same line added at the very end of (or after) the refill.
+        if "onset" in case and i >= 2500:
+            level = 1 + .002 * (-1)**i * (i >= 3000)
+            noise = .1 if i >= round(100 * case["onset"]) else 0
+            for j in range(i * 160, (i + 1) * 160):
+                t = math.tau * j / RATE
+                data.append(.12 * (level * math.cos(100*t) + noise * math.cos(1000*t)))
+            continue
         level = (1 + case["jitter"] * (-1)**i + .02 * math.sin(math.tau*i/50)
                  + .04 * (i == 212) + case["pulse"] * (2000 <= i < 2050))
         for j in range(i * 160, (i + 1) * 160):
@@ -126,7 +137,7 @@ def evaluate(name, params, lines, writer):
     evaluated = 0
     events = {}
     step = RATE // 10
-    ends = list(range(step, SECONDS * RATE + 1, step))
+    ends = list(range(step, params.get("seconds", SECONDS) * RATE + 1, step))
     if name in ("gap", "invalid"):
         event = 10 * RATE + BLOCK
         ends = ends[:100] + list(range(event, SECONDS * RATE + 1, step))
@@ -189,6 +200,9 @@ def evaluate(name, params, lines, writer):
                 failures.append("expired peak evidence reused")
         elif not checked or checked[0] != 24.5 or any(25 <= t < 30 for t in checked):
             failures.append("lost earlier confirmation or reused a revoked peak")
+        if "onset" in params:
+            if 30 not in checked or ((30.1 in checked) != (params["onset"] == 25)):
+                failures.append("background baseline lost during peak recheck")
     elif name in ("stop", "jump", "gap", "invalid"):
         restart = {"stop": 16, "jump": 10, "gap": 10.008, "invalid": 10.008}[name]
         lost = next((t for t in unlocked if t > 10), None)
@@ -235,7 +249,8 @@ def main():
                 minimum = math.floor(SECONDS / expected + 1e-9) - 2
                 if len(intervals) < minimum or any(abs(x-expected) > 0.05 for x in intervals):
                     failures.append("beat interval")
-            report[name] = dict(params=params, rate=RATE, block=BLOCK, seconds=SECONDS, failures=failures, **stats)
+            report[name] = dict(params=params, rate=RATE, block=BLOCK,
+                                seconds=params.get("seconds", SECONDS), failures=failures, **stats)
             print(name, stats, failures, flush=True)
     (BUILD / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
     if any(r["failures"] for r in report.values()):

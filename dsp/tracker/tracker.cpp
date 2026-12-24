@@ -98,7 +98,10 @@ void Tracker::PeakCheck::update(Phasor fit, int cycles, double offset, double co
 // and the clean-signal floor so a new off-band line alone is insufficient.
 bool Tracker::PeakCheck::changed(double unmatched, double short_jitter) {
     if (!resolved) {
-        residual += (unmatched - residual) / (reports + 1);
+        // The half-second decision clock pauses while rebuilding a
+        // revoked peak. Every 100 ms still contributes to the baseline.
+        ++residual_reports;
+        residual += (unmatched - residual) / residual_reports;
         return false;
     }
     return unmatched > 2 * residual &&
