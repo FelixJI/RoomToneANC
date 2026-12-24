@@ -31,7 +31,7 @@ async function replay(browser,width,failedUpload=false) {
   let token=crypto.randomBytes(24).toString('hex');
   const pin=String(crypto.randomInt(10000000,100000000));
   const calls=[];
-  let uploads=0, finishUpload;
+  let uploads=0, finishUpload, loseMaintenance=false;
   const uploading=new Promise(resolve=>{finishUpload=resolve;});
   let offline=false, delay=false, sendLate, signalHeld;
   const held = new Promise(resolve=>{signalHeld=resolve;});
@@ -62,6 +62,9 @@ async function replay(browser,width,failedUpload=false) {
     }
     if (url.pathname==='/state') {
       if (s.reboot) return route.fulfill({status:403});
+      // An in-flight normal read can observe pending=false just as the
+      // local owner grants exclusive maintenance. Lose the following poll.
+      if (loseMaintenance && calls.includes('maintain')) s.reboot=true;
       const json=s.maintenance?{maintenance:true}:s.expired?{expired:true}:{...s,next:calls.length+1};
       if (delay) {
         delay=false;
@@ -73,12 +76,17 @@ async function replay(browser,width,failedUpload=false) {
     assert.equal(url.pathname,'/command');
     calls.push(req.postData());
     assert.equal(Number(req.headers()['x-sequence']),calls.length);
+    if (loseMaintenance && failedUpload && req.postData()==='maintain') {
+      s.reboot=true;
+      return route.abort();
+    }
     s.pending=req.postData()==='single';
     if (req.postData()==='stop') Object.assign(s,{mode:'locked',valid:false,candidate:false,cal:false,current:0,reason:'stop'});
     return route.fulfill({status:204});
   });
   page.setDefaultTimeout(5500);
   await page.goto('https://room.test/');
+  assert(await page.isVisible('#local-stop') && !await page.isVisible('#recovery ol'));
   const good={...s};
   Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,current:0,afterQuiet:true,
                    history:Array(16).fill(null)},
@@ -179,6 +187,11 @@ async function replay(browser,width,failedUpload=false) {
     assert.equal(await page.locator('#level path').count(),0);
     assert(await page.isDisabled('#export'));
     assert(await page.isEnabled('#upload'));
+    offline=true;
+    await page.waitForSelector('#stale');
+    assert.match(await page.innerText('#guard'),/维护.*请勿断电/);
+    assert(!await page.isVisible('#recovery') && await page.isDisabled('#upload'));
+    offline=false;
     s.maintenance=false;
     s.expired=true;
     await page.locator('#notice').filter({hasText:'过期'}).waitFor();
@@ -186,6 +199,9 @@ async function replay(browser,width,failedUpload=false) {
     s.expired=false;
     s.reboot=true;
     await page.waitForSelector('#pair');
+    await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    assert.match(await page.innerText('#guard'),/会话.*输出未知.*维护.*请勿断电/);
+    assert.doesNotMatch(await page.locator('body').innerText(),/Clear network|USB setup|手动重启|本机退出/);
     token=crypto.randomBytes(24).toString('hex');
     calls.length=0;
     s.reboot=s.maintenance=false;
@@ -211,17 +227,34 @@ async function replay(browser,width,failedUpload=false) {
     if (failedUpload) {
       await page.locator('#notice').filter({hasText:'更新未确认'}).waitFor();
       assert.doesNotMatch(await page.innerText('#guard'),/手动重启|启动槽已提交|签名已通过/);
-      assert.match(await page.innerText('#guard'),/请勿断电/);
+      assert.match(await page.innerText('#guard'),/会话.*输出未知.*手机无法停止.*更新未确认.*请勿断电、重启、清网或重复上传/);
       assert(await page.isDisabled('#upload'));
     } else {
       await page.locator('#progress').filter({hasText:'启动槽已提交，首启失败时尝试回滚'}).waitFor();
       assert.match(await page.textContent('#notice'),/手动重启/);
     }
+    assert(!await page.isVisible('#recovery') && !await page.isVisible('#local-stop'));
     assert.equal(uploads,1);
     assert(await page.isVisible('#pair') && !await page.isVisible('#desk'));
     assert.equal(await page.inputValue('#image'),'');
     assert.equal(await page.textContent('#board'),'');
     assert.equal(await page.textContent('#target'),'');
+    // Fresh session. Lose access before the first maintenance state, with
+    // and without the receipt. Neither proves entry nor safe teardown.
+    token=crypto.randomBytes(24).toString('hex');
+    calls.length=0;
+    s.maintenance=false;
+    await page.fill('#code',pin);
+    await page.click('#pair button');
+    await page.waitForSelector('#prepare:enabled');
+    await page.setInputFiles('#image',{name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(4096)});
+    loseMaintenance=true;
+    await page.click('#prepare');
+    await page.waitForSelector('#pair');
+    assert.match(await page.innerText('#guard'),/输出未知.*维护结果未知.*请勿断电/s);
+    assert(await page.isVisible('#local-stop') && !await page.isVisible('#recovery'));
+    assert.deepEqual(calls,['maintain']);
+    assert.equal(uploads,1);
   }
   await page.close();
   console.log(width,'pair, graphs, confirmation, disconnect, stop, anonymous export passed');
@@ -260,6 +293,7 @@ async function delayedReplies(browser) {
     if(url.pathname==='/app.js') return route.fulfill({path:'firmware/web/app.js'});
     if(url.pathname==='/favicon.ico') return route.fulfill({status:204});
     if(url.pathname==='/pair') {
+      if (revoke) return route.fulfill({status:403});
       next=1;
       return route.fulfill({body:String(++session).repeat(48)});
     }
@@ -568,12 +602,15 @@ async function delayedReplies(browser) {
   await previous.started;
   revoke=true;
   await page.waitForSelector('#pair');
+  assert(await page.isVisible('#recovery ol') && !await stop.isVisible());
+  assert.match(await page.innerText('#guard'),/本机退出.*Esc.*屏幕键.*输出未知.*可能自动开始/s);
   revoke=false;
   Object.assign(s,{board:'AtomS3R V1B + A166',version:'a16-test',mode:'listen',output:false,valid:false,
     cal:false,limit:0,reason:'ambiguous',history:[],target:'',single:false,external:false,candidate:false,remaining:0});
   const first=holdState=gate();
   await pair();
   await first.started;
+  assert(!await page.isVisible('#recovery') && !await page.isVisible('#local-stop'));
   assert.doesNotMatch(await page.textContent('#desk'),/Cardputer|adv-test|100\.00 Hz|持续 · 控制/);
   assert.equal(await page.locator('#freq path').count(),0);
   assert(await button('continuous').isDisabled() && await page.isDisabled('#export'));
@@ -955,6 +992,7 @@ async function delayedReplies(browser) {
     }
     await failedRead;
     assert(await page.isVisible('#stale'));
+    assert.match(await page.innerText('#guard'),/可能自动开始/);
     dropped=false;
     const finalStop=heldStop=gate();
     await stop.click();
@@ -980,10 +1018,35 @@ async function delayedReplies(browser) {
   await slowStop.started;
   await page.waitForSelector('#stale');
   assert.match(await page.textContent('#notice'),/正在请求停止/);
+  assert.match(await page.innerText('#guard'),/可能自动开始/);
   assert.match(await page.textContent('#explain'),/请勿确认/);
   slowStop.release();
   oldRead.release();
   await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
+  assert.match(await page.innerText('#guard'),/可能自动开始/);
+  // The stop receipt is not proof of silence. Expiry must not replace the
+  // uncertainty with a generic prompt or clear it on a failed new pairing.
+  const previousCount=commands.length;
+  revoke=true;
+  await page.waitForSelector('#pair');
+  for (const reject of [false,true]) {
+    if (reject) {
+      await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+      await page.fill('#code','12345678');
+      await page.click('#pair button');
+      await page.waitForSelector('#pair-error:not(:empty)');
+    }
+    assert.match(await page.innerText('#notice'),/会话.*输出未知.*手机无法停止.*停止未确认.*可能自动开始/);
+    assert.match(await page.innerText('#local-stop'),/Esc.*屏幕键/);
+    const bounds=await page.locator('#guard').boundingBox();
+    assert(bounds && bounds.y>=0 && bounds.y+bounds.height<=740);
+    assert(!await stop.isVisible() && await page.isDisabled('#export'));
+    assert.equal(await page.textContent('#hz'),'—');
+    assert.equal(await page.inputValue('#code'),'');
+    assert(await page.isVisible('#recovery ol'));
+    assert.match(await page.innerText('#recovery'),/Listening.*Web: no code.*Clear network.*Web closing.*Web off.*USB setup/s);
+    assert.equal(commands.length,previousCount);
+  }
   assert(!upload);
   assert.deepEqual(errors,[]);
   await page.close();

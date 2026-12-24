@@ -378,13 +378,32 @@ function controls() {
   el('upload').disabled=!(c?.fresh && c.exclusive==='maintenance' && !c.uploading && el('image').files.length);
 }
 
+// A normal response may straddle local confirmation: the service checks
+// exclusive before reading the pending flag. A second ordinary poll requires
+// the protection clock to advance, after that tick has published its result.
+const maintenanceReads=2;
+const maintenanceWarning='请核对本机维护状态。请勿断电、重启、清网或重复上传。';
+const mayStart='已授权时仍可能自动开始。';
+
+function recovery(c) {
+  // A lost maintenance request might still reach the owner. This caution
+  // cannot enable maintenance, make a command retry, or disable Stop.
+  const unclear=c.checkMaintenance && !c.exclusive;
+  el('check-maintenance').hidden=!unclear;
+  el('recovery').hidden=!!c.exclusive || !!unclear;
+}
+
 function reset() {
-  clearOutcome(session);
-  clearTimeout(session?.timer);
-  clearTimeout(session?.expiry);
-  session=pairing=undefined;
+  const c=session;
+  pairing=undefined;
   el('code').value=el('image').value='';
   el('pair').querySelector('button').disabled=false;
+  // A second pagehide must not erase the last stop or maintenance warning.
+  if (!c) return;
+  clearOutcome(c);
+  clearTimeout(c.timer);
+  clearTimeout(c.expiry);
+  session=undefined;
   el('desk').hidden=el('quick').hidden=el('maintenance').hidden=el('stale').hidden=true;
   el('pair').hidden=false;
   el('desk').removeAttribute('data-alert');
@@ -396,7 +415,17 @@ function reset() {
   show('link','局域网 · 未配对');
   show('mode','等待读数');
   show('exit',localKeys);
-  notice('会话已失效，输出未知。请查看本机并重新配对。',true);
+  const pendingStop=c.command==='stop' || c.stopNotice || c.stopUncertain;
+  const maintenance=!!c.exclusive || !!c.uploading;
+  el('pair-exit').hidden=true;
+  el('local-stop').hidden=maintenance;
+  recovery(c);
+  el('recovery').open=!el('recovery').hidden;
+  const uncertain=pendingStop?'停止未确认，请勿确认旧请求。':'';
+  const update=c.uploading?'更新未确认。':'';
+  notice('本页会话已结束，输出未知。手机无法停止。'+(maintenance?update+maintenanceWarning:
+    uncertain+mayStart),true);
+  window.scrollTo(0,0);
   controls();
 }
 
@@ -410,14 +439,19 @@ function stale(c) {
   show('candidateOnly','—');
   show('mode','状态未知');
   show('source','上次读数 · 已过期');
-  show('exit',localKeys);
+  // The notice may change as an outstanding stop succeeds or times out.
+  show('exit',localKeys+'。'+mayStart);
   show('output','未知');
   show('cal','未知');
   show('reason','无法确认当前状态');
   const stopping=c.command==='stop';
   show('explain',stopping || c.stopNotice?'输出状态待核对，请勿确认此前的操作。':'请查看本机。断网不会自动停止已确认的控制。');
   show('confirm','连接恢复后只同步状态，不会重发操作。');
-  if (!stopping) notice(c.stopNotice || '读数失效，输出未知。需要停机请按本机键。',true);
+  recovery(c);
+  if (c.exclusive) {
+    show('explain',maintenanceWarning);
+    notice('读数失效，输出未知。'+maintenanceWarning,true);
+  } else if (!stopping) notice(c.stopNotice || '读数失效，输出未知。请优先用本机键停止。',true);
   controls();
 }
 
@@ -428,6 +462,7 @@ function receive(c,s,requested) {
         (c.exclusive==='expired' && s.maintenance)) throw Error();
     clearOutcome(c);
     c.exclusive=s.expired?'expired':'maintenance';
+    el('quick').hidden=true;
     clearReadings();
     show('mode','维护静音');
     show('output','否');
@@ -458,6 +493,8 @@ function receive(c,s,requested) {
       show('reason',conflict);
       return;
     }
+    if (c.checkMaintenance)
+      c.checkMaintenance=s.pending || c.superseded?maintenanceReads:c.checkMaintenance-1;
     c.report=s;
     showState(s);
     showOutcome(c,s,requested);
@@ -473,7 +510,8 @@ function receive(c,s,requested) {
     } else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
       s.mode==='locked'?'已报告锁止，请在本机核对。':'已连接 · 约每秒更新一次');
   }
-  el('stale').hidden=true;
+  el('check-maintenance').hidden=el('recovery').hidden=el('stale').hidden=true;
+  el('recovery').open=false;
   el('desk').removeAttribute('data-stale');
   el('link').setAttribute('data-live','');
   show('link','已连接');
@@ -510,6 +548,7 @@ async function poll(c) {
 el('pair').onsubmit=async event=>{
   event.preventDefault();
   if (pairing || session) return;
+  show('pair-error','');
   const attempt=pairing={};
   const code=el('code').value;
   el('code').value='';
@@ -521,7 +560,9 @@ el('pair').onsubmit=async event=>{
     if (pairing!==attempt) return;
     if (!/^[a-f0-9]{48}$/.test(token)) throw Error();
     session={token,seq:0,consumed:0,superseded:0,revision:0};
-    el('pair').hidden=true;
+    el('check-maintenance').hidden=el('local-stop').hidden=el('recovery').hidden=el('pair').hidden=true;
+    el('recovery').open=false;
+    window.scrollTo(0,0);
     el('desk').hidden=el('quick').hidden=false;
     show('exit',localKeys);
     show('progress','');
@@ -530,7 +571,7 @@ el('pair').onsubmit=async event=>{
     controls();
     poll(session);
   } catch {
-    if (pairing===attempt) notice('配对失败，请核对设备地址与限时配对码。',true);
+    if (pairing===attempt) show('pair-error','配对未确认。核对设备地址和证书，不要重用旧码。');
   } finally {
     if (pairing===attempt) {
       pairing=undefined;
@@ -551,6 +592,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     const current=()=>c===session && revision===c.revision;
     clearOutcome(c);
     c.command=cmd;
+    if (cmd==='maintain') c.checkMaintenance=maintenanceReads;
     c.maintenanceRequested=false;
     show('progress','');
     c.stopNotice='';
@@ -646,9 +688,9 @@ el('upload').onclick=()=>{
     if (session!==c) return;
     const ok=xhr.status===200 && xhr.responseText==='restart';
     reset();
-    notice(ok?'签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。':
-      '更新未确认，请勿断电或重复提交。先在本机核对更新状态和引导结果。',!ok);
-    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
+    // A lost reply does not end maintenance. Keep the warning from reset().
+    if (ok) notice('签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。');
+    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'请先在本机核对更新和引导结果。');
   };
   xhr.send(file);
 };

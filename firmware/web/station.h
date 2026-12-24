@@ -78,7 +78,7 @@ class Station {
 public:
     inline static std::atomic<unsigned> code{},sample{};
     static Clock clock() {
-        // Only the serialized service and owner read the extended clock.
+        // The LCD also checks the current block before drawing an invitation.
         return Clock(sample.load())*runtime::block;
     }
     static bool begin() {

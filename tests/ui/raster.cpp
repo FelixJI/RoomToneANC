@@ -130,7 +130,61 @@ void listen(bool atom) {
     }
 }
 
+void station(bool atom) {
+    ui::Frame frame{};
+    frame.button=atom;
+    frame.lit=true;
+    auto& s=frame.status;
+    s.mode=ui::Mode::Listening;
+    frame.feedback=ui::Feedback::NoPeak;
+    s.reason="frequency";
+    s.calibrated=s.candidate=s.valid=true;
+    s.hz=110; s.relative_db=-200; s.prominence_db=180; s.confidence=1;
+    s.summary.faults=s.summary.events=s.summary.candidate_only=UINT64_MAX;
+    s.summary.drops=UINT32_MAX;
+    web::Port port;
+    port.enabled=true;
+    port.station=web::StationView::Online;
+    port.invitation_end=60*web::second/runtime::block;
+    auto suffix=[&]{
+        auto text=ui::render(frame);
+        const auto before=std::strlen(text.lines);
+        web::decorate(frame,text,port,10000001,0);
+        assert(ui::raster(text.lines,atom?128:240,atom?128:135,[](auto,auto,auto){return true;}));
+        return std::string_view(text.lines+before).size();
+    };
+    auto text=ui::render(frame);
+    web::decorate(frame,text,port,10000001,0);
+    assert(std::strstr(text.lines,"Pair 10000000") || std::strstr(text.lines,"PIN 10000000"));
+    assert(std::strstr(text.lines,"Cal blocked") && std::strstr(text.lines,"Fault 9999999+"));
+#if ROOMTONE_LAUNCHER
+    if(!atom) assert(std::strstr(text.lines,"Esc to stop and lock"));
+#endif
+    assert(suffix()>=13);
+    for (auto choice:{ui::Choice::Forget,ui::Choice::Network,ui::Choice::WebOnce,ui::Choice::Maintain}) {
+        frame.choice=choice;
+        assert(!suffix());
+    }
+    frame.choice=ui::Choice::Status;
+    frame.lit=false; assert(!suffix()); frame.lit=true;
+    port.exclusive=1; assert(!suffix()); port.exclusive=0;
+    s.notice="Maintenance"; assert(!suffix()); s.notice=nullptr;
+    frame.feedback=ui::Feedback::None;
+    for(auto mode:{ui::Mode::Muted,ui::Mode::Locked}) {s.mode=mode; assert(!suffix());}
+    s.mode=ui::Mode::Listening;
+    frame.feedback=ui::Feedback::NoPeak;
+    port.invitation_end=0;
+    using View=web::StationView;
+    for(auto state:{View::Off,View::Reading,View::Starting,View::Online,View::Closing,
+                    View::Unavailable,View::Lost,View::Failed}) {
+        port.station=state;
+        assert(suffix()==1+std::strlen(web::station_hint(state)));
+    }
+}
+
 int main() {
+    station(true);
+    station(false);
     listen(true);
     listen(false);
     ui::Atom atom;

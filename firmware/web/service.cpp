@@ -35,6 +35,7 @@ bool Service::online(Str origin, bool identity_verified, unsigned free_internal)
 }
 
 void Service::revoke() {
+    port_.invitation_end = 0;
     port_.withdraw();
     std::memset(token_, 0, sizeof token_);
     std::memset(code_, 0, sizeof code_);
@@ -55,7 +56,11 @@ const char* Service::pair(Clock now) {
     if (port_.exclusive || !port_.enabled || !net_.random(&random, sizeof random)) return nullptr;
     std::snprintf(code_, sizeof code_, "%08u", random % 100000000);
     tries_ = 5;
-    pair_end_ = now + 60*second;
+    pair_end_ = now + pair_window;
+    // The station clock advances in whole blocks. Suppress an invitation
+    // that cannot be represented instead of publishing a wrapped deadline.
+    const auto end = pair_end_ / runtime::block;
+    port_.invitation_end = end <= UINT32_MAX ? unsigned(end) : 0;
     return code_;
 }
 
@@ -135,7 +140,7 @@ void Service::handle(const Request& r, Clock now, Response& out) {
     if ((post || !r.origin.empty()) && r.origin != origin_) return;
     if (post && r.path == "/pair") {
         if (now >= pair_end_ || !tries_ || token_[0]) return;
-        --tries_;
+        if (!--tries_) port_.invitation_end = 0;
         if (!same(r.body,code_)) return;
         revoke();
         unsigned char bytes[24]{};

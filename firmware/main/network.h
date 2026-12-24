@@ -47,6 +47,6 @@ inline void publish(ui::Sample sample,const runtime::Signals& signals,const runt
     } else if(out.setup) request=true;
 }
 inline void decorate(const ui::Frame& frame,ui::Text& text) {
-    if(web::port.enabled) web::show_pin(frame,text,station.code.load());
+    web::decorate(frame,text,web::port,station.code,station.clock());
 }
 }
