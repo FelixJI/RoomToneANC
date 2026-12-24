@@ -301,6 +301,257 @@ void changing_conditions() {
     }
 }
 
+// Join the two tones at the deadline, so even the wrong one can have
+// continuous phase. Also try a partial block and a phase step at equal Hz.
+void boundary_evidence() {
+    constexpr unsigned end=event+recurrence/block;
+    struct Case {
+        unsigned early;
+        double hz, jump;
+        unsigned skip;
+        bool resume, reset=false;
+        double background=0;
+        bool reverse=false;
+    };
+    for(auto c : {Case{12,100.1,0,0,false},Case{2,103,0,0,false},
+                  Case{2,100.051,0,0,false},Case{12,100.04,0,0,true},
+                  // A phase reset of 0.005 rad per block hides the detuning.
+                  Case{2,100.1,0,0,false,true},Case{12,100.1,0,0,false,true},
+                  // A periodic background is correlated across the 40-sample
+                  // lag. It cannot be subtracted as independent noise.
+                  Case{20,100.1,0,0,false,true,.0012,true},
+                  Case{30,100.1,0,0,false,true,.0033},
+                  Case{30,100,0,0,true,true,.0012},
+                  Case{1,100,.25,0,false},Case{1,100,0,48,false},
+                  // The final confirmation and expiry can share a tick.
+                  Case{warmup_blocks+steady_blocks,100,0,48,false},
+                  Case{warmup_blocks+steady_blocks,100,0,0,true},
+                  Case{1,100,0,0,true},Case{12,100.03,0,0,true}}) {
+        scenario="boundary "+std::to_string(c.hz)+" "+std::to_string(c.jump)+" "+std::to_string(c.skip);
+        Pair p;
+        p.withdraw=event;
+        p.silence_blocks=end-c.early-event;
+        unsigned expired=0;
+        for(at=0;at<end+1000;++at) {
+            if(at>=end-c.early && at<end) {
+                audio::Block x{};
+                for(unsigned j=at==end-c.early?c.skip:0;j<block;++j) {
+                    double dt=(double(at)*block+j-end*block)/audio::rate;
+                    const double delta=(c.reverse && at>=end-c.early/2 ? -1 : 1)*(c.hz-tone);
+                    const double turns=c.reset ? tone*dt+delta*(j-63.5)/audio::rate : c.hz*dt+c.jump;
+                    x[j]=float(.12*std::cos(.7+simulation::tau*turns)+(j%2?-c.background:c.background));
+                }
+                p.step(Fault::none,true,&x);
+            } else p.step();
+            if(at==end-100)
+                require(p.a.guard.mode()==Mode::Recur && p.a.guard.snapshot().missing==event*block,
+                        "wrong return window");
+            if(at<end-c.early) continue;
+            if(std::string_view(p.a.guard.reason())=="expired") expired=at;
+            if(!c.resume || at<end-c.early+warmup_blocks+steady_blocks)
+                require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                        p.b.sink.applied==audio::Block{},"unqualified return");
+        }
+        if(c.resume)
+            require(!expired && p.a.guard.mode()==Mode::Controlling &&
+                    p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"lost good prefix");
+        else
+            require(expired && expired<=end-c.early+warmup_blocks+steady_blocks+1 &&
+                    p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().single,"no expiry");
+    }
+}
+
+// Each interruption must be observed after real control, withdrawal
+// and return. Any enable is a failure even if TX stayed silent.
+template<typename Step>
+void reject_return(unsigned early, Step step) {
+    constexpr unsigned end=event+recurrence/block;
+    Pair p;
+    p.withdraw=event;
+    p.silence_blocks=end-early-event;
+    p.noise=0;
+    bool expired=false;
+    for(at=0;at<end+810;++at) {
+        step(p);
+        if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
+        if(at==end-early) require(p.a.guard.mode()==Mode::Recur,"missing window");
+        if(at<end-early) continue;
+        require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                p.b.sink.applied==audio::Block{},"interrupted candidate resumed");
+        if(std::string_view(p.a.guard.reason())=="expired") expired=true;
+    }
+    require(expired && p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().single,"not expired");
+}
+
+void interrupted_return() {
+    constexpr unsigned end=event+recurrence/block;
+    // Opposite frequency errors cancel in the average. Keep the phase
+    // continuous through both changes.
+    for(unsigned early : {12u,126u}) {
+        scenario="opposite detuning "+std::to_string(early);
+        reject_return(early,[&](Pair& p) {
+            if(at>=end-early && at<end) {
+                const double delta=at<end-early/2?.1:-.1;
+                p.frequency=tone+delta;
+                p.phase=.7-simulation::tau*delta*(end-early/2)*block/audio::rate;
+                p.phase+=simulation::tau*.1*(early/2)*block/audio::rate;
+            }
+            if(at==end) { p.frequency=tone; p.phase=.7; }
+            p.step();
+        });
+    }
+
+    // A louder remainder can hide the interruption in a full-period fit.
+    struct Gap { unsigned early, offset=0; double floor=0; unsigned erased=48; };
+    for(auto c : {Gap{1},Gap{12},Gap{126},Gap{1,0,.002},Gap{1,160},Gap{1,80000,.002},
+                  Gap{warmup_blocks+steady_blocks},Gap{1,0,.002,16}}) {
+        scenario="gap "+std::to_string(c.erased)+" at "+std::to_string(c.offset)+
+                 " after "+std::to_string(c.early)+" with "+std::to_string(c.floor);
+        reject_return(c.early,[&](Pair& p) {
+            p.phase=simulation::tau*(.25-(c.erased-1)/320.);
+            if(at<end+c.offset/block || at>end+(c.offset+159)/block) return p.step();
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const unsigned n=(at-end)*block+i;
+                const unsigned j=n-c.offset;
+                const double gain=c.erased==48 && j<160?1.174:1;
+                if(j<c.erased) x[i]=float(i%2?-c.floor:c.floor);
+                else x[i]=float(.12*gain*std::cos(simulation::tau*n/160+p.phase));
+            }
+            p.step(Fault::none,true,&x);
+        });
+    }
+
+    for(unsigned offset : {0u,625u}) {
+        scenario="change after deadline "+std::to_string(offset);
+        reject_return(1,[&](Pair& p) {
+            if(at==end+offset) {
+                p.frequency=103;
+                p.phase=.7-simulation::tau*3*at*block/audio::rate;
+            }
+            if(at==end+offset+1) {
+                p.frequency=tone;
+                p.phase=.7+simulation::tau*3*block/audio::rate;
+            }
+            p.step();
+        });
+    }
+
+    // Each full block fits 100 Hz. The phase can nevertheless walk
+    // between blocks, including within the final tracker update.
+    for (unsigned spacing : {1u,5u}) {
+        const unsigned first=end+(spacing==1?738:730);
+        scenario="phase steps "+std::to_string(spacing);
+        reject_return(1,[&](Pair& p) {
+            if (at>=first && at<=end+748)
+                p.phase=.7+.08*(1+(at-first)/spacing);
+            else if (spacing==1) p.phase=.7;
+            p.step();
+        });
+    }
+
+    // Change frequency with center phase unchanged. Test a single
+    // interruption and repeated resets masked by a coherent background.
+    struct Detune {
+        unsigned early, start, count;
+        double offset, alternating=0, beat=0, overtone=0, high=1000;
+        bool centered=false, continuous=false;
+    };
+    for(auto c : {Detune{125,end-1,1,.5,0},Detune{1,end+625,1,.5,.0033},
+                  Detune{30,end-30,30,.1,0,.00022},Detune{1,end+718,30,.1,0,.00022},
+                  // A weak coherent tone can bias both short fits.
+                  Detune{1,end+748,1,.06,0,.00012},Detune{1,end+748,1,-.06,0,.00022},
+                  Detune{1,end+748,1,.06,.0002,.00012},
+                  Detune{1,end+718,30,.06,0,.00036},
+                  // The last block before enable, with a background
+                  // that cancels in 1 ms averages but not in raw pairs.
+                  Detune{1,end+748,1,.5,0,0,.0014},
+                  // A new high-frequency background can enlarge the
+                  // fit residuals without increasing the allowed detuning.
+                  Detune{1,end+748,1,.06,0,0,.0002,7200},
+                  Detune{1,end+748,1,.1,0,0,.0014,7600,true},
+                  Detune{1,end+748,1,.06,0,0,.0002,7200,false,true}}) {
+        scenario="local detuning "+std::to_string(c.offset)+" at "+std::to_string(c.start);
+        reject_return(c.early,[&](Pair& p) {
+            if(at<(c.continuous?end-c.early:c.start) || at>=c.start+c.count) return p.step();
+            const double offset=at<c.start?0:c.offset;
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const double t=(double(at)*block+i-end*block)/audio::rate;
+                const double overtone=c.centered
+                    ?std::sin(simulation::tau*(i-63.5)*c.high/audio::rate)
+                    :std::cos(simulation::tau*(c.continuous?t:i/double(audio::rate))*c.high);
+                const double noise=c.beat*std::cos(.7+simulation::tau*(225*t+1./256))+
+                                   c.overtone*overtone+
+                                   (i%2?-c.alternating:c.alternating);
+                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+offset*(i-63.5)/audio::rate))+noise);
+            }
+            p.step(Fault::none,true,&x);
+        });
+    }
+}
+
+// A block can be inside the calibration tolerance but outside the
+// tolerance around the previous capture. Check both directions.
+void different_capture() {
+    constexpr unsigned end=event+recurrence/block;
+    for(double sign : {-1.,1.}) for(unsigned change : {end-1,end+748}) for(bool wrong : {false,true}) {
+        scenario="capture "+std::to_string(sign)+" at "+std::to_string(change);
+        Pair p;
+        p.noise=0;
+        p.withdraw=event;
+        const unsigned back=change<end?end-125:end-1;
+        p.silence_blocks=back-event;
+        bool expired=false;
+        for(at=0;at<end+810;++at) {
+            if(at==verified) p.frequency=tone+sign*.04;
+            if(at==event) p.frequency=tone;
+            if(at==change) {
+                audio::Block x{};
+                const double shift=-sign*(wrong?.04:.005);
+                for(unsigned i=0;i<block;++i) {
+                    const double t=(double(at)*block+i-end*block)/audio::rate;
+                    x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+shift*(i-63.5)/audio::rate)));
+                }
+                p.step(Fault::none,true,&x);
+            } else p.step();
+            if(at==event-1)
+                require(p.a.sink.applied!=audio::Block{} && std::abs(p.a.out.ticket.hz-p.frequency)<.001,
+                        "wrong first capture");
+            if(at==back) require(p.a.guard.mode()==Mode::Recur && p.a.out.ticket.hz==tone,"no recurrence");
+            if(at<back) continue;
+            if(std::string_view(p.a.guard.reason())=="expired") expired=true;
+            if(wrong || at<back+warmup_blocks+steady_blocks)
+                require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                        p.b.sink.applied==audio::Block{},"outside previous capture tolerance");
+        }
+        if(wrong) require(expired && p.a.guard.mode()==Mode::Listening,"single retained");
+        else require(!expired && p.a.sink.applied!=audio::Block{} &&
+                     p.b.sink.applied!=audio::Block{},"lost compatible capture");
+    }
+}
+
+// One noisy edge close to a turning point is insufficient to infer
+// a phase reset. Keep the two good blocks and their original start.
+void shifted_return() {
+    constexpr unsigned end=event+recurrence/block;
+    scenario="two blocks near a turning point";
+    Pair p;
+    p.withdraw=event;
+    p.silence_blocks=recurrence/block-2;
+    for(at=0;at<end+810;++at) {
+        if(at==end-2) p.phase+=simulation::tau/4;
+        p.step();
+        if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
+        if(at==end) require(p.a.guard.snapshot().candidate==(end-2)*block,"lost start");
+        if(at>=end-2 && at<end-2+warmup_blocks+steady_blocks)
+            require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                    p.b.sink.applied==audio::Block{},"early return");
+    }
+    require(p.a.guard.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{} &&
+            p.b.sink.applied!=audio::Block{},"lost shifted return");
+}
+
 void noisy_return() {
     // The event reappears just before 30 s. It may cross the boundary
     // for one re-check, never to extend single mode until a peak passes.
@@ -1027,6 +1278,10 @@ int main() {
         cold_competition();
         changing_conditions();
         noisy_return();
+        boundary_evidence();
+        interrupted_return();
+        shifted_return();
+        different_capture();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();
