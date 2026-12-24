@@ -605,6 +605,21 @@ class CommandLine(unittest.TestCase):
                     self.assertNotIn(str(path), p.stderr)
             self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
 
+    def test_locate_target_failure_even_when_another_group_is_worst(self):
+        for affected in (1, 2):
+            rows = qualified_set() + [qualified("E3", i, "P0", "-2.999dB" if i == affected else "-3.000dB")
+                                      for i in (1, 2)]
+            rows[0]["开启宽带功率"] = "1"
+            rows += [qualified("E3", 3, "PL", 1), dict(qualified("E3", 4, "P0", 1), 掉块数="1")]
+            p = cli("recompute", "-", stdin=to_csv(rows))
+            markers = [line for line in p.stdout.splitlines() if "narrow=" in line and "V3单组" in line]
+            self.assertEqual(len(markers), 1)
+            self.assertIn(f"P0/E3/{affected} 有效 narrow=+3.00（V3单组<3dB）", markers[0])
+            report = json.loads(cli("recompute", "-", "--json", stdin=to_csv(rows)).stdout)
+            self.assertEqual((report["verdict"], report["action"]), ("FAIL", "STOP"))
+            self.assertEqual([g["key"][4:] for g in report["groups"] if g["v3_group_failure"]],
+                             [["P0", "E3", str(affected)]])
+
     def test_locate_rounded_rise_by_group_and_band(self):
         for affected in (1, 2):
             rows = qualified_set() + [dict(qualified("E3", i, "PR"), 掉块数="1",

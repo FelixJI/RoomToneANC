@@ -106,7 +106,7 @@ def _position_entry(name, groups, role, target):
     if name == target:
         if narrow and median(narrow) < TARGET_MEDIAN_DB - EPS:
             failures.append("V3中位数<6dB")
-        if narrow and min(narrow) < TARGET_GROUP_DB - EPS:
+        if any(g["v3_group_failure"] for g in valid):
             failures.append("V3单组<3dB")
         if any("wide" in g["rise_bands"] for g in valid):
             warnings.append("警告：目标宽带增噪>3dB，V3 仅评价窄带")
@@ -115,7 +115,8 @@ def _position_entry(name, groups, role, target):
         failures.append("V4增噪>3dB")
     entry = dict(
         role=role,
-        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands")} for g in groups],
+        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands",
+                                  "v3_group_failure")} for g in groups],
         valid_groups=len(valid), events=events,
         median_narrow_db=median(narrow), median_wide_db=median(wide),
         worst_group=_worst(valid),
@@ -137,7 +138,10 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     results = evaluate_groups(rows, unit)
     positions = {}
     for result in results:
-        positions.setdefault(result["key"][4], []).append(result)
+        name = result["key"][4]
+        result["v3_group_failure"] = (name == target and result["valid"] and
+                                      result["narrow_db"] < TARGET_GROUP_DB - EPS)
+        positions.setdefault(name, []).append(result)
     report = dict(mode=SIMULATED, target=target, groups=results, positions={})
     for name, groups in positions.items():
         report["positions"][name] = _position_entry(name, groups, "target" if name == target else "neighbor", target)

@@ -70,6 +70,8 @@ def render(report):
             reading = "None" if value is None else format(value, "+.2f")
             if band in result["rise_bands"]:
                 reading += "（增噪>3dB）" if result["valid"] else "（疑似增噪>3dB）"
+            if band == "narrow" and result["v3_group_failure"]:
+                reading += "（V3单组<3dB）"
             parts.append(band + "=" + reading)
         state = "有效" if result["valid"] else "无效"
         lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
