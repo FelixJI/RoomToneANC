@@ -248,6 +248,8 @@ class Guard {
     bool pending_{}, calibrated_{}, release_{};
     bool single_{}, window_match_{};
     bool saw_lock_{};  // display only, within one uninterrupted recurrence check
+    static_assert(warmup_blocks <= 255);
+    std::uint8_t recent_level_{}; // display only, expires after one second below the trigger
     unsigned probe_{}, drops_{}, steady_{}, run_{}, quiet_{}, tail_{};
     unsigned events_{}, grants_{};
     double hz_{}, pursuit_{};
@@ -360,6 +362,13 @@ class Guard {
     void explain_wait(ui::Status& status, bool present, Mode previous) {
         const bool waiting = mode_ == Mode::Waiting || mode_ == Mode::Recur;
         if (!waiting || run_ <= 1 || status.valid || !status.candidate) retry_ = nullptr;
+        // Preserve only the fact that this same wait passed the block
+        // screen recently. No samples or old lock carry into a new run.
+        if (!waiting) recent_level_ = 0;
+        else if (run_ == 1) {
+            if (recent_level_) retry_ = "retry_level";
+            recent_level_ = warmup_blocks;
+        } else if (!run_ && recent_level_) --recent_level_;
         // Both a trigger and revocation discard the spectrum on the
         // NEXT block. Even when expiry or cancellation already cleared
         // run_, the last observation belongs only in history.
@@ -370,7 +379,7 @@ class Guard {
             status.candidate = !ended;
             status.summary.current = 0;
             status.hz = status.prominence_db = status.confidence = 0;
-            if (!ended) status.reason = "warmup";
+            if (!ended) status.reason = retry_ ? retry_ : "warmup";
             return;
         }
         if (!waiting || !reason_) return;

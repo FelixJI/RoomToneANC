@@ -84,7 +84,7 @@ void guidance(Board& board, bool atom) {
                 assert(!std::strstr(overflow.lines,"110.00 Hz"));
                 frame.status.valid=false;
                 frame.status.candidate=true;
-                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_peak","low_check","low_peaks"}) {
+                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_level","retry_peak","low_check","low_peaks"}) {
                     frame.status.reason=why;
                     auto pending=ui::render(frame);
                     web::show_pin(frame,pending,10000001);

@@ -36,9 +36,10 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | Listening、Tone detected、Peak locked | 仍在监听。锁定了主峰，不能据此判定降噪。Mic 是麦克风，Ext 是推定外源。没有锁定时用占位符，Candidate 仍在复核 |
 | Checking peaks、Candidate | 听到候选音，噪声可能掩盖两个相近的峰。暂不显示频率或输出。一次复核可到 25 秒，条件变化后可能重来。若在等待或复现中，不想自动渐入就按下表所述取消或急停 |
 | Level only、Weak in band 或 Need samples | 只通过幅度初筛。带内信号太弱或还在取样，不能认定听到了目标主峰。不要因此调大音量 |
+| Level was low、Sampling again | 刚才幅度初筛短暂中断，现在重新取样，还没有锁定。即使一直听得到嗡声也可能出现。不打算继续就取消或急停，勿调高音量 |
 | Below trigger | 这块信号的幅度未过初筛。Checking lock 或 Checking peaks 表示尚未锁定。有主频时看最近锁定的读数。Cal set Hz mismatch 表示与校准不符，Cal Y Not prior Hz 表示只与上次控制频率不符。仍在等待时可以取消。不要调大音量 |
 | No lock、Peak not clear、Peak unstable 或 Peak out of band | 本轮主峰证据不够。没有锁定频率时按占位符处理 |
-| Sampling again | 上一轮没有确认，当前正在重新取样。Peak was unclear 表示上轮峰不突出，Was out of band 表示上轮越界，Was unstable 表示上轮频率不稳，Was ambiguous 表示上轮无法确认单峰 |
+| 其他 Sampling again | 上一轮没有确认，当前正在重新取样。Peak was unclear 表示上轮峰不突出，Was out of band 表示上轮越界，Was unstable 表示上轮频率不稳，Was ambiguous 表示上轮无法确认单峰 |
 | Checking lock、Candidate only | 仍在检查候选，须等主峰稳定和单峰复核完成。检查中也可以退出 |
 | Cal Hz mismatch | 已有校准，当前主频不匹配。若仍在等待，先取消，回到监听核对配置与声源 |
 | Prior Hz differ | 通过了校准频差条件，但与上次控制频率不符。单次按 Recur 剩余秒数继续等待，仍可取消 |
