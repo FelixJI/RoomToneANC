@@ -102,11 +102,10 @@ function explain(s) {
   if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
   if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
-  if (s.verifying===true && !s.cal) return '校准探测已结束，正在静音复核。请等待结果，无需再次探测。';
+  if (checkingCalibration(s)) return '校准探测已结束，正在静音复核。请等待结果，无需再次探测。';
   if (s.reason==='peak_check') return s.cal
     ? '校准有效。已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成。'
     : '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
-  if (s.reason==='verify') return '校准探测结束，等待静音复核。确认结果前不能启动控制。';
   if (s.reason==='ambiguous') return '可能存在竞争峰，也可能是噪声干扰。继续监听，等主峰稳定后再核对校准。';
   if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
   if (!s.cal) return '保持仅监听。需稳定锁定并在本机单独确认校准，才可申请控制。';
@@ -136,7 +135,7 @@ function showState(s) {
   show('explain',explain(s));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
-  show('cal',s.cal?'有效':s.mode==='listen' && s.verifying===true?'复核中':'无效');
+  show('cal',s.cal?'有效':checkingCalibration(s)?'复核中':'无效');
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
   show('source',s.valid?(s.external?'推定外源主频':'麦克风主频'):s.candidate?'候选主峰 · 复核中':'尚无锁定读数');
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
@@ -153,7 +152,7 @@ function showState(s) {
   show('confirm',s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
     s.mode==='locked'?'仅监听和取消都不能解除锁止，请在本机排查。':
     s.mode!=='listen'?'停止可撤销控制，进入监听后才可申请新模式。':
-    !s.cal && s.verifying===true?'正在复核校准，结果出来后再选择模式。':
+    checkingCalibration(s)?'正在复核校准，结果出来后再选择模式。':
     !s.cal?'未校准，单次与持续不可用。':
     '单次和持续须在本机限时确认。'+(atom?'看清选项后另长按屏幕键 800 毫秒。':'看清选项后另按 Enter。'));
 }
@@ -177,11 +176,22 @@ function validState(s) {
       Number.isFinite(point[0]) && Number.isFinite(point[1]) && [0,1].includes(point[2])));
 }
 
+function checkingCalibration(s) {
+  // Older firmware has only the instantaneous reason.
+  return s.mode==='listen' && (s.verifying===true || s.reason==='verify');
+}
+
 function listeningConflict(s) {
   if (s.mode!=='listen') return '';
+  // The worker verifies against a quiet background before starting the
+  // tracker. A pending peak is possible later, once tracking has resumed.
+  const needsCal=['frequency','relock','expired'].includes(s.reason);
+  const afterCal=['single_frequency','continuous_frequency','cancelled','expired'].includes(s.outcome);
   if ((s.verifying!==undefined && typeof s.verifying!=='boolean') ||
-      (s.verifying && s.valid) || (s.reason==='verify' && s.verifying===false) ||
-      (s.cal && (s.verifying || s.reason==='verify' || s.reason==='uncalibrated')))
+      (s.reason==='verify' && s.verifying===false) ||
+      (s.cal && s.reason==='uncalibrated') || (!s.cal && (needsCal || afterCal)) ||
+      (checkingCalibration(s) && (s.cal || s.valid || s.candidate ||
+        !['verify','uncalibrated','cancel','listen'].includes(s.reason))))
     return '校准读数冲突，请核对本机';
   // Only instantaneous action codes must agree with a simultaneous result.
   // Later live detector reasons may differ from the reason for the action.

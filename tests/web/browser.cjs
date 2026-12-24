@@ -314,11 +314,11 @@ async function delayedReplies(browser) {
   assert.equal(await page.textContent('#hz'),'100.00 Hz');
   assert.equal(await page.textContent('#reason'),'已锁定主峰');
   assert(await button('single').isDisabled());
-  Object.assign(s,{verifying:true,outcome:'continuous_no_cal',reason:'uncalibrated',valid:false});
+  Object.assign(s,{verifying:true,outcome:'continuous_no_cal',reason:'uncalibrated',valid:false,candidate:false});
   await recent(/持续未启动.*仍在复核/);
   assert.equal(await page.textContent('#cal'),'复核中');
   assert.doesNotMatch(await page.textContent('#explain'),/先校准|再校准|确认校准/);
-  Object.assign(s,{verifying:false,cal:true,reason:'ok',valid:true});
+  Object.assign(s,{verifying:false,cal:true,reason:'ok',valid:true,candidate:true});
   await recent(/持续未启动.*现在已就绪.*重新选择/);
   assert(await button('continuous').isEnabled());
   s.outcome='cal_no_peak';
@@ -356,6 +356,19 @@ async function delayedReplies(browser) {
   assert.equal(await outcome.textContent(),'');
   assert.equal(await page.textContent('#cal'),'未知');
   await visibleStop();
+  for (const bad of [
+    {candidate:true}, {reason:'frequency',candidate:true,outcome:'single_frequency'},
+    {verifying:false,reason:'frequency'}, {outcome:'expired'}
+  ]) {
+    // Each bad snapshot must invalidate a fresh, usable reading.
+    Object.assign(s,{reason:'verify',verifying:true,candidate:false,outcome:'single_no_cal'});
+    await recent(/仍在复核/);
+    Object.assign(s,bad);
+    await page.locator('#reason').filter({hasText:'校准读数冲突'}).waitFor();
+    assert.equal(await outcome.textContent(),'');
+    assert(await page.isDisabled('#export') && await page.isDisabled('#prepare'));
+    await visibleStop();
+  }
   Object.assign(s,{mode:'locked',reason:'stop',verifying:42,cal:false,valid:false,candidate:false});
   await page.locator('#mode').filter({hasText:'锁止'}).waitFor();
   assert.match(await page.textContent('#reason'),/停止/);
@@ -488,7 +501,7 @@ async function delayedReplies(browser) {
   await visibleStop();
   Object.assign(s,{mode:'listen',single:false,remaining:0,valid:false,cal:false,candidate:false,reason:'ambiguous'});
   await page.waitForSelector('#stale',{state:'hidden'});
-  Object.assign(s,{outcome:'cancelled',outcomeMs:2200});
+  Object.assign(s,{cal:true,outcome:'cancelled',outcomeMs:2200});
   await recent(/已取消等待/);
   offline=true;
   await page.waitForSelector('#stale');
