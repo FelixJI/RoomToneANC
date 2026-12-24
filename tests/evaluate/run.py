@@ -224,6 +224,15 @@ class Groups(unittest.TestCase):
         chain = [peaks(r, (93, 93.08, 93.16)[i // 4]) for i, r in enumerate(qualified_set())]
         self.assertEqual(summarize(chain)["verdict"], "EVIDENCE_MISSING")
 
+    def test_right_neighbor_alone_can_break_frequency_agreement(self):
+        rows = [peaks(r, 93) for r in qualified_set()]
+        right = [peaks(r, 100) if r["测点"] == "PR" else r for r in rows]
+        last = rows + [peaks(qualified("E3", 1, "PR"), 100)]
+        for batch in (right, reversed(right), last, reversed(last)):
+            result = summarize(batch)
+            self.assertEqual((result["action"], result["verdict"]), ("RECHECK", "EVIDENCE_MISSING"))
+            self.assertEqual(result["frequency_conflict"][1]["point"], "PR")
+
     def test_cross_frequency_keeps_adverse_and_invalid_evidence(self):
         rows = [peaks(r, 93) for r in qualified_set()]
         extra = peaks(qualified("E3", 1, "PR"), 100)
