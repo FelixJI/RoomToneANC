@@ -3,6 +3,7 @@
 #include "../ui/panel.h"
 #include "../../dsp/control/control.h"
 #include <type_traits>
+#include <string_view>
 #include <atomic>
 
 namespace runtime {
@@ -255,8 +256,8 @@ class Guard {
         if (mode_ == Mode::Locked) {
             // A real panel or transport failure can still prevent recovery
             // after a manual stop. An obsolete reply cannot.
-            if (std::strcmp(reason_, "stop") != 0 ||
-                (std::strcmp(why, "panel") != 0 && std::strcmp(why, "transport") != 0))
+            const std::string_view cause = why;
+            if (std::string_view(reason_) != "stop" || (cause != "panel" && cause != "transport"))
                 why = reason_;
         } else if (dropped) ++drops_;
         enter(Mode::Locked, now, why);
