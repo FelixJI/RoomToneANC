@@ -1,4 +1,5 @@
 """Build and exercise the production tracker from the repository root."""
+from array import array
 import csv
 import json
 import math
@@ -35,8 +36,11 @@ def cases():
             yield f"single_{hz}_{snr}", dict(hz=hz, snr_db=snr)
     yield "silence", dict(hz=0)
     yield "noise", dict(hz=0, snr_db=10)
-    for hz in [94.9, 105.1, 700]:
-        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+    # Old guard-band samples keep their seed and become positive
+    # controls. No existing single-tone or interference case is lost.
+    for hz in [94.9, 105.1]:
+        yield f"single_{hz}", dict(hz=hz, snr_db=10)
+    yield "outside_700", dict(hz=700, snr_db=10)
     for ratio in [1, 0.85]:
         yield f"pair_{ratio}", dict(hz=99.6, second=100, ratio=ratio)
     yield "stop", dict(hz=99.6, stop=True, snr_db=10)
@@ -45,20 +49,60 @@ def cases():
     yield "gap", dict(hz=101, skip=10 * RATE, snr_db=10)
     yield "invalid", dict(hz=101, invalid=10 * RATE, snr_db=10)
     for hz in [94.995, 105.005]:
-        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+        yield f"single_{hz}", dict(hz=hz, snr_db=10)
 
 
 def seeded_cases():
     result = {name: dict(params, seed=4200+i) for i, (name, params) in enumerate(cases())}
-    for hz in [94.999, 105.001]:
-        for snr in [10, 20]:
+    for hz in (94.999, 105.001):
+        for snr in (10, 20):
+            result[f"single_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in (90, 92.9, 93, 93.1, 107, 110):
+        for snr, seed in ((10, 4200), (20, 4201)):
+            result[f"single_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=seed)
+    for hz in (89.9, 89.995, 89.999, 110.001, 110.005, 110.1):
+        for snr in (10, 20):
             result[f"outside_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in (90, 93, 110):
+        other = hz - .01 if hz == 110 else hz + .01
+        result[f"pair_close_{hz}"] = dict(hz=hz, second=other, ratio=1, seed=1)
     for hz in [99.9, 99.95, 99.99, 99.995]:
         result[f"pair_{hz}_100"] = dict(hz=hz, second=100, ratio=1, seed=1)
     result["single_close"] = dict(hz=99.95, seed=1)
     for snr in (10, 20):
         result[f"single_midpoint_{snr}"] = dict(hz=99.995, snr_db=snr, seed=8609)
+    for hz in (93, 100):
+        for name, jitter, pulse in (("on_time", .025, 0), ("late", .025, .035), ("revoke", .024, .035)):
+            result[f"deadline_{name}_{hz}"] = dict(hz=hz, jitter=jitter, pulse=pulse, seed=None)
+    for onset in (25, 29.9, 30):
+        result[f"deadline_noise_{onset}"] = dict(result["deadline_revoke_100"], onset=onset, seconds=31)
     return result
+
+
+def samples(case):
+    if "pulse" not in case:
+        return generate(case)
+    # Force the cumulative check to mature at 25 s (or half a second
+    # earlier). A small isolated excursion also rules out a flat crest.
+    # In the pulse trials the first half-second of the final five
+    # seconds differs. The short trend may vanish one report too late.
+    data = array("f")
+    for i in range(case.get("seconds", SECONDS) * 100):
+        # After revocation at 25 s, compare a steady background with
+        # the same line added at the very end of (or after) the refill.
+        if "onset" in case and i >= 2500:
+            level = 1 + .002 * (-1)**i * (i >= 3000)
+            noise = .1 if i >= round(100 * case["onset"]) else 0
+            for j in range(i * 160, (i + 1) * 160):
+                t = math.tau * j / RATE
+                data.append(.12 * (level * math.cos(100*t) + noise * math.cos(1000*t)))
+            continue
+        level = (1 + case["jitter"] * (-1)**i + .02 * math.sin(math.tau*i/50)
+                 + .04 * (i == 212) + case["pulse"] * (2000 <= i < 2050))
+        for j in range(i * 160, (i + 1) * 160):
+            t = math.tau * j * case["hz"] / RATE
+            data.append(.12 * (level * math.cos(t) + .01 * math.sin(2*t)))
+    return data
 
 
 def beat_intervals(data):
@@ -93,7 +137,7 @@ def evaluate(name, params, lines, writer):
     evaluated = 0
     events = {}
     step = RATE // 10
-    ends = list(range(step, SECONDS * RATE + 1, step))
+    ends = list(range(step, params.get("seconds", SECONDS) * RATE + 1, step))
     if name in ("gap", "invalid"):
         event = 10 * RATE + BLOCK
         ends = ends[:100] + list(range(event, SECONDS * RATE + 1, step))
@@ -104,7 +148,7 @@ def evaluate(name, params, lines, writer):
         hz = float(row["hz"])
         raw = float(row["raw_hz"])
         valid = row["valid"] == "1"
-        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 95 <= hz <= 105):
+        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
         if row["peak_pending"] not in ("0", "1") or (row["peak_pending"] == "1" and not valid):
             failures.append(f"inconsistent peak check at {t}")
@@ -145,6 +189,20 @@ def evaluate(name, params, lines, writer):
             failures.append("accuracy or availability")
         if not checked or checked[0] > 25:
             failures.append("single tone never cleared peak check in 25 s")
+    elif name.startswith("deadline_"):
+        if 24.9 not in locks or false_locks:
+            failures.append("missing frequency control before 25 s")
+        if name.startswith("deadline_on_time_"):
+            if not checked or checked[0] != 25:
+                failures.append("lost confirmation at the inclusive deadline")
+        elif name.startswith("deadline_late_"):
+            if 25 in locks or checked:
+                failures.append("expired peak evidence reused")
+        elif not checked or checked[0] != 24.5 or any(25 <= t < 30 for t in checked):
+            failures.append("lost earlier confirmation or reused a revoked peak")
+        if "onset" in params:
+            if 30 not in checked or ((30.1 in checked) != (params["onset"] == 25)):
+                failures.append("background baseline lost during peak recheck")
     elif name in ("stop", "jump", "gap", "invalid"):
         restart = {"stop": 16, "jump": 10, "gap": 10.008, "invalid": 10.008}[name]
         lost = next((t for t in unlocked if t > 10), None)
@@ -170,13 +228,13 @@ def main():
         repeats = seeded_cases()
         for name, params in seeded_cases().items():
             replay = repeats[name]
-            data = generate(params)
-            again = generate(replay)
+            data = samples(params)
+            again = samples(replay)
             if "invalid" in params:
                 data[params["invalid"]] = again[params["invalid"]] = float("nan")
             outputs = []
-            for samples in [data, again]:
-                path.write_bytes(samples.tobytes())
+            for data_copy in [data, again]:
+                path.write_bytes(data_copy.tobytes())
                 outputs.append(subprocess.check_output([EXE, path, str(params.get("skip", -1))], text=True))
             stats, failures = evaluate(name, params, outputs[0], writer)
             stats.update(same_seed=params["seed"] == replay["seed"],
@@ -191,7 +249,8 @@ def main():
                 minimum = math.floor(SECONDS / expected + 1e-9) - 2
                 if len(intervals) < minimum or any(abs(x-expected) > 0.05 for x in intervals):
                     failures.append("beat interval")
-            report[name] = dict(params=params, rate=RATE, block=BLOCK, seconds=SECONDS, failures=failures, **stats)
+            report[name] = dict(params=params, rate=RATE, block=BLOCK,
+                                seconds=params.get("seconds", SECONDS), failures=failures, **stats)
             print(name, stats, failures, flush=True)
     (BUILD / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
     if any(r["failures"] for r in report.values()):

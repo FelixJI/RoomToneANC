@@ -179,7 +179,7 @@ inline Text render(const Frame& frame) {
     const auto reason = s.reason ? s.reason : "";
     const DisplayCount events(a.events), drops(a.drops), faults(a.faults);
     if (frame.choice == Choice::History) {
-        // History points are confirmed peaks (95–105 Hz). The range, drift
+        // History points are confirmed peaks (90–110 Hz). The range, drift
         // and mic level (-200 dBFS floor) each fit on two short lines.
         char point[40] = "--";
         if (s.past.valid)

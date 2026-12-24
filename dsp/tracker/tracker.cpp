@@ -6,6 +6,8 @@ namespace roomtone {
 namespace {
 constexpr double tau = 6.283185307179586;
 constexpr double center = 100;
+constexpr int half_band = (band_high_hz - band_low_hz) / 2;
+static_assert(center - half_band == band_low_hz && center + half_band == band_high_hz);
 constexpr double jitter_floor = 0.00065;
 using Complex = std::complex<double>;
 
@@ -89,29 +91,68 @@ void Tracker::PeakCheck::update(Phasor fit, int cycles, double offset, double co
     prediction = std::polar(amplitude, std::arg(fit) + tau * advance / center);
 }
 
+// Use both halves of a nominal cycle. A short, noisy tail can affect
+// only the two amplitude differences excluded by the spike guard below.
+// Absolute second differences keep a smooth, off-centre tone small.
+// Do not form differences across a half-window or report boundary.
+void Tracker::Roughness::sample(float x, int index) {
+    constexpr int half = cycle / 2;
+    if (!index) sum = peak = mean = 0;
+    const float dx = x - last;
+    if (index % half >= 2) sum += std::abs(dx - slope);
+    last = x;
+    slope = dx;
+    if ((index + 1) % half) return;
+    const float value = sum / (half - 2);
+    sum = 0;
+    constexpr int halves = rate / 10 / half;
+    mean += value / halves;
+    if ((index + 1) % cycle) first = value;
+    else peak = std::max(peak, std::min(first, value));
+}
+
 // Do not wait for a full five-second window to fill with new noise.
 // Learn the unmatched/tone power ratio over the same reports used to
 // qualify the peak. White noise of relative power R gives approximately
 // R/cycle relative envelope jitter power. Require at least 1/16 of that
-// and the clean-signal floor so a new off-band line alone is insufficient.
-bool Tracker::PeakCheck::changed(double unmatched, double short_jitter) {
+// and the clean-signal floor for the unmatched-power test.
+bool Tracker::PeakCheck::changed(double unmatched, double short_jitter,
+                                 const Roughness& recent, double level) {
     if (!resolved) {
-        residual += (unmatched - residual) / (reports + 1);
+        // The half-second decision clock pauses while rebuilding a
+        // revoked peak. Every 100 ms still contributes to the baseline.
+        ++residual_reports;
+        residual += (unmatched - residual) / residual_reports;
+        rough_base += (recent.mean - rough_base) / residual_reports;
         return false;
     }
+    // Require both 5 ms halves to exceed the baseline and an
+    // amplitude floor. This test can veto, never grant clearance.
+    if (recent.peak > std::max(0.20 * level, 2 * rough_base)) return true;
     return unmatched > 2 * residual &&
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
 
-bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained) {
-    if (window.moving(jitter)) return true;
+bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained,
+                                   bool short_trend) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
     // A single off-band cycle may jump out and straight back. Only the
     // sustained noise check can discount one cycle. The spectrum,
     // trend, raw spread, power protection and initial checks keep all data.
-    if (resolved)
-        return sustained > relative_ceiling * window.mean() * window.mean();
+    if (resolved && sustained > relative_ceiling * window.mean() * window.mean()) return true;
+    if (resolved || refill) {
+        // Keep a usable frequency, but discard the previous clearance.
+        // Start over with a full five seconds after the last short trend.
+        if (short_trend) {
+            *this = {};
+            refill = 50;
+            return false;
+        }
+        if (resolved) return false;
+        --refill;
+        if (refill) return false;
+    }
     if (reports++ % 5) return false;
     // Start with all five seconds. Append only disjoint half-seconds.
     if (!span.bins) {
@@ -126,8 +167,10 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // Averaging reduces jitter by sqrt(time), hence the fifth power.
     const double time = span.bins / 10.0;
     const double limit = jitter_floor * span.mean() * time * time;
-    resolved = noise / span.bins <= limit * limit * time ||
-               (broad.levels.flat() && narrow.levels.flat());
+    // Apply the veto before the deadline decision. A trend at 25 s
+    // must not leave a latent clearance for the next 100 ms report.
+    resolved = !short_trend && (noise / span.bins <= limit * limit * time ||
+                                (broad.levels.flat() && narrow.levels.flat()));
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
@@ -160,6 +203,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
     // One complex baseband sample per nominal cycle. Raw power below
     // guards against energy outside the demodulator passband.
     for (float x : input) {
+        roughness.sample(x, samples);
         peaks.sample(x);
         sum += double(x) * std::polar(1.0, -tau * (samples % cycle) / cycle);
         energy += double(x) * x;
@@ -183,16 +227,26 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
 
 void Tracker::analyze(Estimate& out) {
     auto at = [&](int i) { return history[(head + capacity - count + i) % capacity]; };
-    Complex short_sum{};
-    for (int i = count - 10; i < count; ++i) short_sum += at(i);
-    if (energy < 1e-12 || std::norm(short_sum / 10.0) < 0.25 * 2 * energy / samples) {
+    // A 100 ms sum at 100 Hz has nulls at 90 and 110 Hz. Test
+    // each adjacent bin independently against the full raw energy.
+    Complex mid{}, low{}, high{}, turn{1};
+    const auto step_phase = std::polar(1., tau * half_band / center);
+    for (int i = count - 10; i < count; ++i) {
+        const Complex z = at(i);
+        mid += z;
+        low += z * turn;
+        high += z * std::conj(turn);
+        turn *= step_phase;
+    }
+    const double strongest = std::max({std::norm(mid), std::norm(low), std::norm(high)}) / 100.;
+    if (energy < 1e-12 || strongest < 0.25 * 2 * energy / samples) {
         out.reason = energy < 1e-12 ? "silence" : "weak_tone";
         clear();
         return;
     }
     if (count < 100) return;
 
-    // Periodic Hann, 90..110 Hz including both guard bands.
+    // Periodic Hann. Keep five Hz on either side for out-of-band peaks.
     std::array<double, capacity> window{};
     double power = 0;
     for (int i = 0; i < count; ++i) {
@@ -200,32 +254,46 @@ void Tracker::analyze(Estimate& out) {
         power += std::norm(at(i));
     }
     constexpr double step = 0.125;
-    std::array<double, 161> spectrum{};
+    constexpr int middle = int((half_band + 5) / step);
+    constexpr int bins = 2 * middle + 1;
+    std::array<double, bins> spectrum{};
     double background = 0;
     int guards = 0;
-    for (int k = 0; k <= 160; ++k) {
-        const double offset = (k - 80) * step;
-        const auto rotation = std::polar(1.0, -tau * offset / center);
-        Complex phase{1}, bin{};
+    // Opposite frequency offsets share their cosine and differ only
+    // in the sign of the sine. Baseband data are complex: keep both
+    // components of each sum and score both sides independently.
+    for (int k = 0; k <= middle; ++k) {
+        const double offset = k * step;
+        const auto rotation = std::polar(1.0, tau * offset / center);
+        Complex phase{1}, cosine{}, sine{};
         for (int i = 0; i < count; ++i) {
-            bin += at(i) * phase * window[i];
+            const auto value = at(i) * window[i];
+            cosine += value * phase.real();
+            sine += value * phase.imag();
             phase *= rotation;
         }
-        spectrum[k] = std::norm(bin);
-        if (std::abs(offset) >= 7) {
-            background += spectrum[k];
-            ++guards;
+        const Complex quadrature{-sine.imag(), sine.real()};
+        spectrum[middle-k] = std::norm(cosine + quadrature);
+        spectrum[middle+k] = std::norm(cosine - quadrature);
+        if (offset >= half_band + 2) {
+            background += spectrum[middle-k] + spectrum[middle+k];
+            guards += 2;
         }
     }
     const auto peak = std::max_element(spectrum.begin(), spectrum.end());
     // Group existing bins by nearest 2 Hz center. Quantize relative power
     // in ~6 dB steps without another transform or exposing complex samples.
     if (*peak > 0) {
-        for (int j = 0; j <= 160; j += 16) {
-            auto first = spectrum.begin() + std::max(0, j - 8);
-            auto last = spectrum.begin() + std::min(161, j + 8);
+        constexpr int first_bin = middle - int(half_band / step);
+        constexpr int last_bin = middle + int(half_band / step);
+        constexpr int stride = int(2 / step);
+        static_assert((last_bin - first_bin) / stride + 1 == Spectrum{}.size());
+        // Show only the 90..110 Hz bins, never the new guard region.
+        for (int j = first_bin; j <= last_bin; j += stride) {
+            auto first = spectrum.begin() + std::max(first_bin, j - stride / 2);
+            auto last = spectrum.begin() + std::min(last_bin + 1, j + stride / 2);
             const double top = *std::max_element(first, last);
-            auto& level = out.bands[j / 16];
+            auto& level = out.bands[(j - first_bin) / stride];
             level = 9;
             for (double threshold = *peak; level && top < threshold; threshold *= 0.25)
                 --level;
@@ -235,7 +303,7 @@ void Tracker::analyze(Estimate& out) {
     out.prominence_db = 10 * std::log10((*peak + 1e-24) / (background / guards + 1e-24));
 
     // Recover the offset from the phase advance between equal halves.
-    const double coarse = (k - 80) * step;
+    const double coarse = (k - middle) * step;
     Complex left{}, right{}, phase{1};
     const auto rotation = std::polar(1.0, -tau * coarse / center);
     for (int i = 0; i < count; ++i) {
@@ -268,6 +336,8 @@ void Tracker::analyze(Estimate& out) {
         const auto ratio = image_ratio(out.raw_hz - center);
         std::array<double, 10> envelope{};
         double preceding = 0, prior_delta = 0, reversal = 0;
+        // Reuse the Hann scratch space for detrending the envelope.
+        auto& amplitudes = window;
         double fast = 0, spike = 0, fundamental = 0;
         double last = 0, differences = 0, mean = 0;
         for (int i = 0; i < 500; ++i) {
@@ -281,6 +351,7 @@ void Tracker::analyze(Estimate& out) {
             }
             envelope[i / 50] += amplitude / 50;
             mean += amplitude / 500;
+            amplitudes[i] = amplitude;
             if (i) {
                 const double delta = amplitude - last;
                 differences += delta * delta;
@@ -312,18 +383,37 @@ void Tracker::analyze(Estimate& out) {
         // A single contaminated cycle affects two of the nine differences.
         const double unmatched = std::max(0., 2 * energy / (samples * fundamental) - 1);
         const double short_jitter = (fast - spike) / (2 * 7 * mean * mean);
-        beating = peaks.changed(unmatched, short_jitter) ||
+        // A short trend always withholds confirmation. Before discarding
+        // the frequency as well, check noise on the scale of the 50-cycle
+        // means: differencing adjacent cycles can miss correlated jitter.
+        // The two half-bin sums have difference variance 50*sigma^2 for
+        // white noise. Use every complete bin, not only one alignment.
+        const bool short_trend = trend.moving(jitter);
+        bool persistent = false;
+        if (short_trend) {
+            double delta = 0, noise = 0;
+            for (int i = 0; i < 500; ++i) {
+                delta += amplitudes[i];
+                if (i >= 25) delta -= 2 * amplitudes[i-25];
+                if (i >= 50) delta += amplitudes[i-50];
+                if (i >= 49) noise += delta * delta;
+            }
+            persistent = trend.moving(noise / (50 * 451));
+        }
+        beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   spread > differences / (8 * 499) + 1e-8 * mean * mean ||
-                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499));
+                  persistent ||
+                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
+                                  short_trend);
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.
     double second = 0;
-    for (int j = 1; j < 160; ++j)
+    for (int j = 1; j < bins - 1; ++j)
         if (j != k && spectrum[j] > spectrum[j-1] && spectrum[j] >= spectrum[j+1])
             second = std::max(second, spectrum[j]);
     // Require a full five seconds before assessing the inclusive band.
-    if (count >= 500 && (out.hz < 95 || out.hz > 105)) out.reason = "out_of_band";
+    if (count >= 500 && !in_band(out.hz)) out.reason = "out_of_band";
     else if (out.prominence_db < 10) out.reason = "low_prominence";
     else if ((beating && !falling) || second > 0.25118864 * *peak || out.confidence < 0.85) out.reason = "ambiguous";
     else if (falling || beating || (stable && std::abs(previous - out.hz) > 0.1) ||

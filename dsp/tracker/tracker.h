@@ -1,4 +1,5 @@
 #pragma once
+#include "band.h"
 #include <array>
 #include <complex>
 #include <cstdint>
@@ -59,11 +60,18 @@ private:
         void finish();
     };
 
+    struct Roughness {
+        float last{}, slope{}, sum{}, first{}, peak{}, mean{};
+        void sample(float x, int index);
+    } roughness{};
+
     struct PeakCheck {
         Envelope span{};
-        double noise{}, relative_ceiling{}, residual{};
+        double noise{}, relative_ceiling{}, residual{}, rough_base{};
         unsigned reports{};
         bool resolved{};
+        std::uint8_t refill{};  // 100 ms reports needed after a revoked peak
+        std::uint16_t residual_reports{};  // includes the refill, unlike the decision clock
 
         // Check the crest and its tip separately. Both see the same input.
         Crest broad{}, narrow{};
@@ -72,8 +80,9 @@ private:
         unsigned ticks{};
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
-        bool changed(double unmatched, double short_jitter);
-        bool competing(const Envelope& window, double newest, double jitter, double sustained);
+        bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
+        bool competing(const Envelope& window, double newest, double jitter, double sustained,
+                       bool short_trend);
     } peaks{};
 
     void clear();

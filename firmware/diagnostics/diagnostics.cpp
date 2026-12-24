@@ -80,7 +80,7 @@ void roomtone_diagnostics(ui::Sample now, Snapshot state, Events events, Offers&
     if (recording) {
         if (Id id = sd.offer(now)) {
             const double hz = state.locked_hz;
-            const auto decihz = hz >= 95 && hz <= 105 ? unsigned(hz * 10 + 0.5) : 0;
+            const auto decihz = roomtone::in_band(hz) ? unsigned(hz * 10 + 0.5) : 0;
             out.sd = {id, unsigned((now - origin) / audio::rate), decihz, state.mode};
         }
     }

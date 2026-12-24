@@ -6,6 +6,15 @@ inline void test_trends() {
     auto check = [](bool ok) { if (!ok) throw std::runtime_error("trend accounting"); };
     using ui::PeakState;
     ui::Trends stats;
+    for (float hz : {90.f, 93.f, 110.f, 89.999f, 110.001f}) {
+        stats.clear(0, 0);
+        stats.update(0, PeakState::Confirmed, hz, -19, false, 0, false);
+        const bool accepted = hz >= 90 && hz <= 110;
+        check(stats.recent(0).valid == accepted);
+        check(stats.summary().total == (accepted ? 128u : 0u));
+        if (accepted) check(stats.recent(0).hz == hz && stats.summary().low == hz);
+    }
+    stats = {};
     const std::uint64_t start = ~std::uint64_t(0) - 255;
     for (unsigned i = 0; i < 256; ++i) {
         bool valid = i < 64 || (i >= 126 && i < 200);

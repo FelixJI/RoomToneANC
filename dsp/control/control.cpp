@@ -44,8 +44,8 @@ void Control::select(Context current) {
 
 bool Control::matches(double calibrated_hz, double tracked_hz) {
     // Allow rounding of both binary64 inputs at the inclusive 50 mHz edge.
-    constexpr double rounding = 105 * std::numeric_limits<double>::epsilon();
-    return calibrated_hz >= 95 && calibrated_hz <= 105 && tracked_hz >= 95 && tracked_hz <= 105 &&
+    constexpr double rounding = band_high_hz * std::numeric_limits<double>::epsilon();
+    return in_band(calibrated_hz) && in_band(tracked_hz) &&
            std::abs(calibrated_hz - tracked_hz) <= tolerance_hz + rounding;
 }
 

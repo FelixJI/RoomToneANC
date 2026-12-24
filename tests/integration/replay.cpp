@@ -268,14 +268,23 @@ void withdrawal_phases() {
 
 void changing_conditions() {
     // Two equal tones 5 mHz apart start at a beat maximum. At first even
-    // the phase and level match the previously confirmed 100 Hz carrier.
-    scenario="new_noise";
-    struct Change { unsigned start; bool split, noisy; };
-    for(auto [start,split,noisy] : {Change{enable-250,true,false}, Change{enable-250,false,false},
-                                    Change{event,true,false}, Change{event,true,true},
-                                    Change{event+8,true,true}, Change{event+11,true,true}}) {
+    // the phase and level match the previously confirmed carrier.
+    struct Change { unsigned start; bool split, noisy; double hz=tone; };
+    for(auto [start,split,noisy,hz] : {
+            Change{enable-250,true,false}, Change{enable-250,false,false},
+            Change{event,true,false}, Change{event,true,true},
+            Change{event+8,true,true}, Change{event+11,true,true},
+            Change{enable-250,true,false,93}, Change{enable-250,false,false,93},
+            Change{event+11,true,false,93}, Change{event+11,true,false,110},
+            Change{event+8,true,true,90}, Change{event+24,true,true,105},
+            // With this 20 dB background 93 Hz may still be checking
+            // the peak at block 3000. Verify actual TX before the change.
+            Change{event+3000+11,true,true,93}}) {
+        scenario="new_noise_"+std::to_string(hz)+"_"+std::to_string(start);
         Pair p;
+        p.frequency=hz;
         p.a.continuous=p.b.continuous=true;
+        bool stopped=false;
         for(at=0;at<start+30*audio::rate/block;++at) {
             if(noisy && at==verified) p.noise=.12*std::sqrt(.06);  // 20 dB after calibration
             if(at<start) { p.step(); continue; }
@@ -287,14 +296,16 @@ void changing_conditions() {
                 const double t=simulation::tau*(at*block+i)/audio::rate;
                 const double dt=simulation::tau*((at-start)*block+i)/audio::rate;
                 const double gain=split?std::cos(.0025*dt):1.;
-                x[i]=float(.12*(gain*std::cos(100*t+.7)+std::sqrt(.15)*(2.*p.random()/4294967296.-1)));
+                x[i]=float(.12*(gain*std::cos(hz*t+.7)+std::sqrt(.15)*(2.*p.random()/4294967296.-1)));
             }
             p.step(Fault::none,true,&x);
             if(start<enable && at>=enable && (split || at<enable+steady_blocks))
                 require(p.a.guard.mode()==Mode::Waiting && !p.a.out.ticket.enable &&
                         p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale peak evidence");
-            if(start>=event && at>=start+15)
+            if(p.a.guard.mode()==Mode::Locked) stopped=true;
+            if(start>=event && (stopped || at>=start+15))
                 require(p.a.guard.mode()==Mode::Locked && std::string(p.a.guard.reason())=="lost_lock" &&
+                        !p.a.out.ticket.enable && !p.a.guard.calibrated() &&
                         p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale control");
         }
         if(!split) require(p.a.guard.mode()==Mode::Controlling && p.a.active_blocks,"missed new single peak");
@@ -602,13 +613,15 @@ void noisy_return() {
     }
 }
 
-void competing_tones() {
+void competing_tones(double center) {
     // The previous calibration is genuine. Only change the external input.
     struct Trial { double spacing; unsigned phase; double ratio; bool cancel = false; };
     for (auto trial : {Trial{.01,1,.85}, Trial{.01,1,1}, Trial{.015,2,.85}, Trial{.015,2,1},
                        Trial{.005,0,.85}, Trial{.005,1,1}, Trial{0,1,0}, Trial{0,1,0,true}}) {
-        scenario="competing_"+std::to_string(trial.spacing)+"_"+std::to_string(trial.ratio);
+        scenario="competing_"+std::to_string(center)+"_"+std::to_string(trial.spacing)+"_"+
+                 std::to_string(trial.ratio);
         Pair p;
+        p.frequency=center;
         p.a.continuous=p.b.continuous=true;
         std::mt19937 noise(510+trial.phase);
         roomtone::Tracker observer;
@@ -620,8 +633,8 @@ void competing_tones() {
             audio::Block x{};
             for(unsigned i=0;i<block;++i) {
                 const double t=simulation::tau*((at-verified)*block+i)/audio::rate;
-                const double other=std::sin((tone-trial.spacing)*t+trial.phase*simulation::tau/8);
-                x[i]=float(.12*(std::sin(tone*t)+trial.ratio*other+
+                const double other=std::sin((center-trial.spacing)*t+trial.phase*simulation::tau/8);
+                x[i]=float(.12*(std::sin(center*t)+trial.ratio*other+
                                  std::sqrt(.15)*(2.*noise()/4294967296.-1)));
             }
             if(observer.push((at-verified)*block,x,estimate) && estimate.valid) {
@@ -747,8 +760,14 @@ void probe_withdrawal() {
 void frequency_cases() {
     using roomtone::Control;
     require(Control::matches(99.6, 99.65) && Control::matches(99.65, 99.6) &&
-            !Control::matches(99.6, 99.651) && !Control::matches(94.999, 95) &&
-            !Control::matches(105.001, 105) && !Control::matches(100, std::numeric_limits<double>::infinity()) &&
+            !Control::matches(99.6, 99.651) && Control::matches(94.999, 95) &&
+            Control::matches(105.001, 105) && Control::matches(90, 90.05) &&
+            Control::matches(90.05, 90) && Control::matches(93, 93.05) &&
+            Control::matches(109.95, 110) && Control::matches(93.05, 93) &&
+            !Control::matches(93, 93.051) && !Control::matches(93, 100) &&
+            !Control::matches(89.999, 90) && !Control::matches(90, 89.999) &&
+            !Control::matches(110.001, 110) && !Control::matches(110, 110.001) &&
+            !Control::matches(100, std::numeric_limits<double>::infinity()) &&
             !Control::matches(std::numeric_limits<double>::quiet_NaN(), 100), "frequency limits");
     for (const char* test : {"boundary", "offset"}) {
         scenario = test;
@@ -1283,7 +1302,8 @@ int main() {
         shifted_return();
         different_capture();
         withdrawal_phases();
-        competing_tones();
+        competing_tones(tone);
+        competing_tones(93);
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();

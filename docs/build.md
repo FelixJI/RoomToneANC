@@ -45,7 +45,7 @@ docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
 
 - 从 dram0_0_seg 取起点和长度。静态占用按 _heap_low_start 减起点计算，覆盖共享指令区占位、数据、BSS、对齐和已链接的静态缓冲。独立 IRAM、RTC RAM、PSRAM 均不计入可用额度。
 - 保守合计主任务 3584、ESP 定时器 3584、FreeRTOS 定时器 2048、系统事件 2304、每核空闲 1536 和 IPC 1280。即使任务未启动仍预留。
-- 接入[控制与保护](runtime.md)后，音频栈由原来的 8 KiB 增至 24 KiB。跟踪器的汉宁窗和频谱临时数组合计约 6 KiB，还需容纳输入块、复数计算和嵌套调用。独立保护任务另预留 8 KiB。两板映射均须含 roomtone_audio、roomtone_protect 和 roomtone_process。
+- 接入[控制与保护](runtime.md)后，音频栈由原来的 8 KiB 增至 24 KiB。跟踪器的汉宁窗和频谱临时数组共 600 + 241 个 double，合计 6728 B，约 6.57 KiB，还需容纳输入块、复数计算和嵌套调用。独立保护任务另预留 8 KiB。两板映射均须含 roomtone_audio、roomtone_protect 和 roomtone_process。
 - 只有 ADV 链接[可选诊断](diagnostics.md)的 roomtone_diagnostics、roomtone_screen 和 roomtone_summary。显示与 SD 消费任务各预留 4 KiB，合计计入 diagnostic_stacks，即使默认不写卡也扣除。Atom 不链接这三个入口，诊断栈预算为零。实机启用前须在相同配置下重新核对时序、栈水位、急停及丢块情况。
 - 按[双工传输](../firmware/main/transport.h)和[块长](../firmware/audio/duplex.h)计算 DMA 数据，收发 2 × 每向 3 块 × 128 帧 × 双槽 × 4 字节。
 - 余量为容量减静态占用、全部栈预留和 DMA 数据。暂定保留 128 KiB，给未逐项计入的驱动、描述符、队列、任务控制块、堆开销和碎片留空间。任一板不足则失败。静态对象随映射自动计入，新增任务栈、堆缓冲或 DMA 布局变化须同步更新预算。保留线和栈预留是工程假设，仍需按 [V9](requirements.md) 测低水位、栈余量及分配结果。
