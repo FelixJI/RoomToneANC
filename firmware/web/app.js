@@ -116,7 +116,9 @@ function explain(s) {
     if (s.remaining>0)
       return '单次复现窗口还剩 '+s.remaining+' 秒。同频复核通过后可能自动渐入，可随时取消。';
     if (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur'))
-      return '单次复现窗口已到期，不再接受新候选。可随时取消。';
+      return s.deadlineCheck==='unmatched'
+        ? '单次复现窗口已到期，不再接受新候选。本次不会恢复控制，可随时取消。'
+        : '单次复现窗口已到期，不再接受新候选。可随时取消。';
     if (s.deadlineCheck==='late')
       return '截止前同频检查通过，但已来不及完成静音复核。本次不会恢复控制，可随时取消。';
     if (s.deadlineCheck==='unmatched')

@@ -747,6 +747,12 @@ async function delayedReplies(browser) {
     assert.doesNotMatch(await page.textContent('#explain'),/自动渐入/);
     await visibleStop();
   }
+  s.deadlineCheck='unmatched';
+  await page.locator('#explain').filter({hasText:'本次不会恢复控制'}).waitFor();
+  assert.match(await page.textContent('#explain'),/不再接受新候选.*本次不会恢复控制.*取消/);
+  assert(await button('cancel').isEnabled());
+  await visibleStop();
+  delete s.deadlineCheck;
   s.reason='warmup';
   await page.locator('#explain').filter({hasText:'截止前'}).waitFor();
   assert.match(await page.textContent('#explain'),/已到期/);

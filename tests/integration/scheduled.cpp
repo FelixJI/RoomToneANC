@@ -57,7 +57,7 @@ struct System : Fixture {
     }
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
-    double frequency=tone, noise_level=.0002, modulation=0;
+    double frequency=tone, noise_level=.0002, scale=1;
     bool missing{}, gap{}, joined{}, faint{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
@@ -177,7 +177,7 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=(faint?.005:.12)*(1+((at%2)?modulation:-modulation))
+            const double x=(faint?.005:.12)*scale
                 *std::cos(simulation::tau*frequency*n/audio::rate+.7)
                 +(double(noise())/4294967296.0-.5)*(faint?0.:noise_level);
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
@@ -539,12 +539,13 @@ void waiting_evidence() {
     }
     // Mild alternating amplitude leaves the prefix intact but can
     // keep the peak unresolved through the last permitted block.
-    struct Return { unsigned early; bool faint, noisy, modulated=false; };
+    struct Return { unsigned early; bool faint, noisy; double alternating=0; bool rebuild=false; };
     for (auto c : {Return{200,false,false},Return{200,true,false},
                    Return{500,false,false},Return{500,false,true},
-                   Return{750,false,false},Return{751,false,false,true},Return{800,false,false,true}}) {
+                   Return{700,false,false,.00065,true},Return{750,false,false},Return{750,false,false,.0015},
+                   Return{751,false,false,.005},Return{800,false,false,.005}}) {
         const bool matched=!c.faint && !c.noisy;
-        const bool late=c.early>=751, last=c.early==750;
+        const bool late=c.early>=751 || c.rebuild, last=c.early==750;
         const bool eligible=matched && !late;
         scenario="screen at expiry"; at=0;
         System s; s.frequency=93;
@@ -554,25 +555,34 @@ void waiting_evidence() {
             if (at==end-c.early) {
                 s.faint=c.faint;
                 if (c.noisy) s.noise_level=.12*std::sqrt(.6);
-                if (last || c.modulated) s.noise_level=0;
-                if (c.modulated) s.modulation=.005;
+                if (last || c.alternating) s.noise_level=0;
+            }
+            if (at>=end-c.early && c.alternating) {
+                const int b=int(at)-int(end-c.early)-1; // tracker starts after the trigger
+                s.scale=1+(at%2?c.alternating:-c.alternating);
+                // A small periodic background and a step after five
+                // seconds revoke a previously confirmed single peak.
+                if (c.rebuild) s.scale=1+((b%2?-c.alternating:c.alternating)+
+                    .0006*std::cos(simulation::tau*10*b/125)+(b>=625?.000625:0));
             }
             s.missing=at>=start && at<end-c.early;
             s.step();
             if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
             if (at>=start+250 && (!last || at<=end))
                 require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early restart");
+            if (c.rebuild && at==end-c.early+626)
+                require(s.guard.estimate().confirmed(),"missing initial lock");
             if (at==end+1) {
                 require(s.out.ticket.enable==last,"lost final restart or enabled too late");
-                if (late) require(s.guard.mode()==Mode::Listening,"late check survived");
+                if (late && !c.rebuild) require(s.guard.mode()==Mode::Listening,"late check survived");
             }
             if (at!=end) continue;
             web::Report report{};
             require(s.out.draw && web::port.copy(at*block,report) && report.at==at*block,"expiry not drawn");
             const auto& r=report.state;
-            require(r.mode==Mode::Recur && !r.remaining && r.candidate && r.valid==last &&
+            require(r.mode==Mode::Recur && !r.remaining && r.candidate && r.valid==(last && !c.alternating) &&
                     bool(s.guard.snapshot().candidate)==!c.faint,"wrong expiry fixture");
-            require(std::string_view(r.reason)==(c.faint?"low_check":c.modulated?"peak_check":"recheck") &&
+            require(std::string_view(r.reason)==(c.faint?"low_check":c.alternating?"peak_check":"recheck") &&
                     bool(std::strstr(ui::render(s.out.frame).lines,"Below trigger"))==c.faint,
                     "wrong deadline eligibility");
             require(std::strstr(ui::render(s.out.frame).lines,eligible?"May auto-resume":"No auto-resume"),

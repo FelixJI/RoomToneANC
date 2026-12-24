@@ -247,6 +247,7 @@ class Guard {
     Sample session_ = 1, next_{}, transition_{};
     bool pending_{}, calibrated_{}, release_{};
     bool single_{}, window_match_{};
+    bool saw_lock_{};  // display only, within one uninterrupted recurrence check
     unsigned probe_{}, drops_{}, steady_{}, run_{}, quiet_{}, tail_{};
     unsigned events_{}, grants_{};
     double hz_{}, pursuit_{};
@@ -646,11 +647,16 @@ public:
         status.external = previous == Mode::Controlling;
         if (mode_ == Mode::Recur && now - missing_ < recurrence)
             status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
+        // A revoked peak needs five more seconds (PeakCheck::refill).
+        // It took at least five seconds to confirm it, so both cannot
+        // fit in one six-second check. Ignore the old lock on a trigger.
+        if (mode_ != Mode::Recur || run_ <= 1) saw_lock_ = false;
+        else if (status.valid) saw_lock_ = true;
         // Enable cannot occur on the boundary itself. A matching
         // prefix still needs at least one more block and enough time
         // to finish the uninterrupted count before the guard expires.
         if (mode_ == Mode::Recur && !status.remaining && run_ && window_match_) {
-            const bool late = run_ >= last_recheck_block ||
+            const bool late = (saw_lock_ && estimate_.peak_pending) || run_ >= last_recheck_block ||
                               steady_blocks - steady_ > last_recheck_block - run_;
             status.deadline_check = late ? ui::DeadlineCheck::Late : ui::DeadlineCheck::Checking;
         }
