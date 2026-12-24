@@ -105,6 +105,11 @@ function explain(s) {
   if (s.mode==='calibrate') return '校准可能有短暂探测输出。异常时立即按本机键停止。';
   if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
   if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
+  if (s.afterQuiet) {
+    const check=s.reason==='frequency'?'可取消后核对主频与校准。':
+      s.reason==='peak_check'?'仍在分辨主峰，暂不输出。':'';
+    return '信号曾减弱，已撤出控制。'+check+'持续等待中，复核通过后可能自动渐入，可随时取消。';
+  }
   if (['recur','wait'].includes(s.mode) && s.reason==='frequency')
     return '主频与校准不匹配，保持等待。可随时取消，回到监听核对配置与频率。';
   if (s.mode==='wait' && s.reason==='peak_check')
@@ -147,7 +152,8 @@ function showState(s) {
   const kind=['control','wait','withdraw','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'';
   show('mode',kind+modes[s.mode]);
   show('raw',s.reason || '—');
-  show('reason',s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
+  show('reason',s.afterQuiet && s.reason==='quiet'?'停声复核完成':
+    s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
   show('explain',explain(s));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
@@ -172,6 +178,23 @@ function showState(s) {
     '单次和持续须在本机限时确认。'+(atom?'看清选项后另长按屏幕键 800 毫秒。':'看清选项后另按 Enter。'));
 }
 
+function validQuietWait(s) {
+  // Old versions do not report a withdrawal. Never infer one from the
+  // number of locks, elapsed time, or a previous connection.
+  if (s.afterQuiet===undefined || s.afterQuiet===false) return true;
+  if (s.afterQuiet!==true || s.mode!=='wait' || s.single || !s.cal || s.output ||
+      s.external || s.pending || s.remaining || s.outcome!==undefined ||
+      (s.verifying!==undefined && s.verifying!==false)) return false;
+  switch (s.reason) {
+    case 'quiet': return !s.candidate && !s.valid;
+    case 'wait': return !s.valid || s.candidate;
+    case 'frequency': return s.candidate && s.valid;
+    case 'recheck': return s.candidate;
+    case 'ambiguous': case 'peak_check': return s.candidate && !s.valid;
+    default: return false;
+  }
+}
+
 function validState(s) {
   return s && typeof s.mode==='string' && Object.hasOwn(modes,s.mode) &&
     (s.board==='Cardputer ADV' || (s.board==='AtomS3R V1B + A166' && s.variant==='Standalone')) &&
@@ -181,7 +204,7 @@ function validState(s) {
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
     (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
-    (s.reason!=='ok' || s.valid) &&
+    validQuietWait(s) && (s.reason!=='ok' || s.valid) &&
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
@@ -295,6 +318,10 @@ function receive(c,s,requested) {
     notice(s.expired?'上传已过期，请核对本机恢复指引':'本机已确认，请核对选定的应用镜像');
   } else {
     if (c.exclusive || !validState(s) || s.next<=c.consumed) throw Error();
+    // Local stop keys depend on the hardware and build. Only a new pairing
+    // can switch devices, even while waiting or recovering from a stale read.
+    if (c.report && (s.board!==c.report.board || s.variant!==c.report.variant ||
+        s.version!==c.report.version)) throw Error();
     // A pending action after a stop is unsafe to confirm. Its sequence still lets
     // the user retry a lost stop explicitly, without replaying any command.
     // A superseded command may still be on its way to the device. A stop

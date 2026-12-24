@@ -111,6 +111,7 @@ void exercise(bool launcher) {
     assert(hit("GET","/state")==200);
     assert(std::strstr(res.body,R"("external":true,"candidate":true,"prominence":12.5,"remaining":19)"));
     assert(std::strstr(res.body,R"("candidateOnly":0.008,)"));
+    assert(std::strstr(res.body,R"("afterQuiet":false)"));
     assert(std::count(res.body,res.body+std::strlen(res.body),'[')==17 && Str(res.body).back()=='}');
     assert(hit("POST","/command","single","1")==204);
     assert(hit("POST","/command","single","1")==409);

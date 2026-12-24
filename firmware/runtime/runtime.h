@@ -584,6 +584,9 @@ public:
             float(estimate_.confidence), float(10 * std::log10(power_ + 1e-20)),
             float(std::abs(u) / roomtone::Control::limit), drops_, reason_};
         status.single = single_;
+        // Only a completed quiet check carries a loss timestamp into repeat
+        // waiting. Capture, cancellation and a new grant all clear it.
+        status.after_quiet = mode_ == Mode::Waiting && !single_ && missing_ != 0;
         status.calibrated = calibrated_;
         status.verifying = mode_ == Mode::Listening && !calibrated_ &&
             (previous == Mode::Calibrating || (estimate_.reason && !std::strcmp(estimate_.reason, "verify")));

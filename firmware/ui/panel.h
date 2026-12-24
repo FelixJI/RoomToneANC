@@ -22,7 +22,7 @@ struct Status {
     float relative_db = 0, output_fraction = 0;
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
-    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{};
+    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{}, after_quiet{};
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
@@ -196,13 +196,17 @@ inline Text render(const Frame& frame) {
                       DisplaySeconds(a.candidate_only).text, drops.text, faults.text);
         return text;
     }
-    char data[112] = "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --";
-    if (s.valid)
-        std::snprintf(data, sizeof data, "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
-                      s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence);
+    // Reserve space for the exit key and pairing line. The four readings
+    // fit within 20 bytes each, including the line break or terminator.
+    char data[80];
+    const int used = s.valid ? std::snprintf(data, sizeof data,
+        "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
+        s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence) : 0;
+    const bool shown = used > 0 && unsigned(used) < sizeof data;
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
-    const auto message = outcome(frame);
+    const auto message = s.after_quiet && frame.choice == Choice::Status
+        ? "Control paused\nSignal was low\nMay auto-resume" : outcome(frame);
     char candidates[24] = "";
     if (s.mode == Mode::Listening && frame.choice == Choice::Status && !message)
         std::snprintf(candidates, sizeof candidates, "\nCand only %ss", DisplaySeconds(a.candidate_only).text);
@@ -212,8 +216,9 @@ inline Text render(const Frame& frame) {
                   std::strcmp(reason, "ok") == 0 ? "Tone detected" :
                   std::strcmp(reason, "peak_check") == 0 ? "Checking peaks" :
                   std::strcmp(reason, "ambiguous") == 0 ? "Unclear peak" : reason,
-                  data, s.calibrated ? "Y" : "N",
-                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text, candidates,
+                  shown ? data : "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --", s.calibrated ? "Y" : "N",
+                  shown ? "Peak locked" : s.valid ? "Check reading" : s.candidate ? "Candidate" : "--",
+                  events.text, candidates,
                   drops.text, faults.text, next_step(frame));
     return text;
 }

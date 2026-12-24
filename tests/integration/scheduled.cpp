@@ -336,6 +336,12 @@ void operating_band() {
             if (at==event+150)
                 require(state.mode==(c.repeat?Mode::Waiting:Mode::Recur) && state.missing==event*block,
                         "wrong withdrawal");
+            if (at==event+150 || (c.repeat && (at==back+200 || at==back+1000))) {
+                web::Report live{};
+                require(web::port.copy(at*block,live) && live.state.mode==state.mode &&
+                        live.state.after_quiet==(c.repeat && at<back+1000),"incorrect withdrawal history");
+                if (at==back+200) require(live.state.candidate,"lost live candidate");
+            }
             if (at>=event+150 && (expires || at<back+warmup_blocks+steady_blocks))
                 require(!tx && !s.out.ticket.enable,"early or expired reentry");
             if (std::string_view(state.reason)=="expired") expired=true;
@@ -354,6 +360,49 @@ void operating_band() {
         }
         s.stop();
     }
+}
+
+// After a network loss the new session cannot have observed the short
+// withdrawal. Re-arm without restarting or changing the detector counters.
+void repeat_memory() {
+    scenario="repeat after quiet";
+    at=0;
+    System s;
+    s.frequency=93;
+    s.continuous=true;
+    require(s.scheduler.start(),"boot");
+    constexpr unsigned seen=event+1500, rearm=seen+360, end=rearm+1500;
+    bool controlled=false, withdrew=false;
+    std::string panel;
+    for (;at<=end;++at) {
+        if (at==80 || at==event+1300) s.connect();
+        if (at==event-8) s.disconnect();
+        if (at==seen+1) {
+            web::Response reply{};
+            s.site.handle({"POST","/command",origin,s.token,"1","cancel",true},at*block,reply);
+            require(reply.code==204,"cancel");
+            s.arm_at=rearm;
+        }
+        s.missing=at>=event;
+        s.step();
+        const auto state=s.guard.snapshot();
+        if (at==event-1) controlled=state.mode==Mode::Controlling && s.sink.applied!=audio::Block{};
+        if (state.mode==Mode::Withdraw) withdrew=true;
+        if (s.out.draw && s.out.frame.lit) panel=ui::render(s.out.frame).lines;
+        if (at>=event+150) require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"unexpected repeat");
+        if (at==seen+80) require(state.mode==Mode::Listening && !state.missing,"cancel failed");
+        if (at!=seen && at!=end) continue;
+        const bool paused=at==seen;
+        require(controlled && withdrew && state.mode==Mode::Waiting && !state.single &&
+                state.grants==(paused?1u:2u) && state.missing==(paused?event*block:0),"wrong wait");
+        require((panel.find("Control paused")!=std::string::npos)==paused &&
+                (panel.find("May auto-resume")!=std::string::npos)==paused,"wrong wait history on screen");
+        web::Response reply{};
+        s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+        require(reply.code==200 && std::strstr(reply.body,paused?R"("afterQuiet":true)":R"("afterQuiet":false)"),
+                "wrong wait history after reconnect");
+    }
+    s.stop();
 }
 
 // Distinguish the time to detect a change from the time to mute
@@ -550,10 +599,11 @@ void dark_exit() {
 void withdrawal_exit() {
     // A source returning during the raw-mic check is a mismatch even
     // when the user stops on the same tick. A quiet check is not a fault.
-    scenario="exit during withdrawal check";
-    for (std::string op : {"none","key","web stop","web cancel","quiet"}) {
+    for (bool repeat : {false,true}) for (std::string op : {"none","key","web stop","web cancel","quiet"}) {
+        scenario=repeat ? "repeat withdrawal check" : "exit during withdrawal check";
         at=0;
         System s;
+        s.continuous=repeat;
         const bool local=op=="key" || op=="quiet";
         require(s.scheduler.start(),"boot");
         for (;at<event+16 && s.guard.mode()!=Mode::Withdraw;++at) {
@@ -580,7 +630,7 @@ void withdrawal_exit() {
                     !s.guard.calibrated() && s.sink.applied==audio::Block{},"wrong withdrawal result");
             if (!s.out.draw) continue;
             const auto& status=s.out.frame.status;
-            require(status.summary.faults==unsigned(fault) && !status.summary.drops &&
+            require(status.summary.faults==unsigned(fault) && !status.summary.drops && !status.after_quiet &&
                     std::strstr(ui::render(s.out.frame).lines,cause),"wrong visible withdrawal result");
             break;
         }
@@ -932,6 +982,7 @@ int main(int argc,char** argv) {
     withdrawal_exit();
     recurrence_boundary();
     operating_band();
+    repeat_memory();
     changed_carrier();
 #if ROOMTONE_cardputer_adv
     dark_exit();

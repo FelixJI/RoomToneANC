@@ -58,6 +58,8 @@
 
 [HTTPS 适配](../firmware/web/https.cpp)使用 [IDF 5.4.3 HTTPS server](https://docs.espressif.com/projects/esp-idf/en/v5.4.3/esp32s3/api-reference/protocols/esp_https_server.html)。两个套接字、2 s 收发超时、12 KiB 任务栈，启动及处理请求时低于 128 KiB 内部堆则禁用。动态 TLS、Wi-Fi 峰值和握手期间的资源竞争仍须在台架验证。保护端只读原子事件和非阻塞写入单份标量报告，慢读时覆盖或跳过。每秒最多两次状态读取，过期 1 s 拒绝返回快照。
 
+持续等待时，先看是否有“信号曾减弱，已撤出控制”，再看[当前复核状态和本机退出方式](modes.md)。`/state` 的 `afterQuiet` 表示本次持续授权下控制后已通过停声复核并仍在等待。它来自保护状态，重新配对可重新读到。新出现的候选、主频不匹配或复核提示仍描述当前输入。网页不使用锁定段数猜测上一次动作。旧固件缺少字段时不显示撤出提示，不能据此判断从未控制。读数过期、撤出信息矛盾或同一配对中板型、形态、版本发生变化时，页面显示状态未知，仍可停止。切换设备请重新配对。该字段不写入匿名导出。
+
 `/state` 的 `reason` 描述当前状态。`verifying` 表示是否还在静音核验校准。近期提示来自[面板](ui.md)的操作结果，按需追加固定枚举 `outcome` 与剩余毫秒 `outcomeMs`。保护线程只传递有界值，格式化留给服务线程。网页不从当前读数或 HTTP 送达回执推断确认结果，未知提示不显示。导出摘要不包含提示。
 
 仓库根按 [CI](../.github/workflows/ci.yml) 的 C++17 Web 步骤和 python3 tests/integration/run.py 检验三形态、慢读、冲突、时效及退出。WSL x86-64 主机测得端口常驻 464 B，响应区 2052 B，显示帧 208 B，趋势统计 328 B。此数值不能代替板上内存和时限实测。浏览器测试以本机 Chromium 和 playwright-core 执行 node tests/web/browser.cjs，该双视口用例的临时密钥只留内存。回环 HTTPS 单独检查受信和不受信，两个视口拦截所有浏览器请求并使用合成响应，C++ 另以模拟传输运行 HTTP 处理器、Guard 与配对服务。Linux 回环测试 tests/web/loop.cjs 分别使用 ADV、Atom 独立版和 ADV Launcher 的板型配置，核对 360×740 下的板名、版本、形态、确认与退出提示。测试使用独立临时 HOME、NSS 数据库和一次性测试 CA。浏览器发出真实 HTTPS 请求，动态路由经私有管道交给 tests/web/loop.cpp 和固件处理器，校准结果由主机模拟。测试结束清除临时目录。运行方法见 CI 的 Web 步骤，需 OpenSSL 和 libnss3-tools。均不代表板上 TLS 已联调。
