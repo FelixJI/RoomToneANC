@@ -195,10 +195,10 @@ private:
     // block, even when rebuilding the long tracker on the following tick.
     struct Prefix {
         unsigned blocks{};
-        bool last_low{}, invalid{}, closed{};
+        bool last_low{}, invalid{}, closed{}, detuned{};
         std::uint8_t faint{};
         IQ previous{};
-        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{};
+        double power{}, residual{}, sum{}, squares{}, drift_sum{};
         double tail_value{}, tail_slope{}, edge_cross{}, edge_power{};
         struct Reference {
             double primary{}, secondary{}, limit{}, secondary_limit{}, later_squares{};

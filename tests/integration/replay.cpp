@@ -437,6 +437,19 @@ void interrupted_return() {
         });
     }
 
+    // Each full block fits 100 Hz. The phase can nevertheless walk
+    // between blocks, including within the final tracker update.
+    for (unsigned spacing : {1u,5u}) {
+        const unsigned first=end+(spacing==1?738:730);
+        scenario="phase steps "+std::to_string(spacing);
+        reject_return(1,[&](Pair& p) {
+            if (at>=first && at<=end+748)
+                p.phase=.7+.08*(1+(at-first)/spacing);
+            else if (spacing==1) p.phase=.7;
+            p.step();
+        });
+    }
+
     // Change frequency with center phase unchanged. Test a single
     // interruption and repeated resets masked by a coherent background.
     struct Detune {

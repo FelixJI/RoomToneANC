@@ -78,6 +78,17 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
         last_low = low;
     }
     out.continues = !jump && !gap;
+    constexpr double phase_scale = audio::rate / (tau * block);
+    constexpr double tolerance = roomtone::Control::tolerance_hz;
+    // A sequence of small phase steps can rotate the whole source
+    // while each block still fits the carrier exactly. Test each step
+    // against both references, including at and after the deadline.
+    if (blocks) {
+        const double drift = std::arg(z * std::conj(previous)) * phase_scale;
+        if (std::abs(drift) > tolerance || std::abs(drift + (t.hz - t.previous_hz)) > tolerance)
+            detuned = true;
+        if (!closed) drift_sum += drift;
+    }
     const bool poor_fit = fitted < 0.99 * out.power;
 
     if (!blocks) {
@@ -128,7 +139,7 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     const bool consistent = fit.residual <= fine_power && matches(calibration) && matches(captured);
     if (closed) {
         previous = z;
-        out.continues = out.continues && !poor_fit && consistent;
+        out.continues = out.continues && !poor_fit && !detuned && consistent;
         return;
     }
     if (poor_fit || !out.continues || !consistent) invalid = true;
@@ -154,13 +165,6 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     tail_value = average(block - edge);
     tail_slope = tail_value - average(block - 2 * edge);
 
-    // Normalized phase increments give a second frequency check.
-    // The mean can cancel across a reversal. The mean square cannot.
-    if (blocks) {
-        const double turn = 2 * std::imag(z * std::conj(previous)) / (std::norm(z) + std::norm(previous));
-        turns += turn;
-        turn_squares += turn * turn;
-    }
     previous = z;
     ++blocks;
     power += out.power;
@@ -169,12 +173,11 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     if (!t.closing) return;
     closed = true;
     if (invalid) return;
-    constexpr double phase_scale = audio::rate / (tau * block);
     const unsigned steps = std::max(1u, blocks - 1);
     const double error = 8 * std::sqrt(residual / (power * block)) * phase_scale / steps;
     const double mean = sum / blocks;
-    if (std::abs(mean) >= 1 || error >= roomtone::Control::tolerance_hz) return;
-    if (std::sqrt(turn_squares / steps) * phase_scale > roomtone::Control::tolerance_hz) {
+    if (std::abs(mean) >= 1 || error >= tolerance) return;
+    if (detuned) {
         out.continues = false;
         return;
     }
@@ -184,11 +187,10 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     // variance, without assuming the residual is independent noise.
     const double variance = std::max(0.0, (squares - sum * mean) / steps)
                           * cosine_scale * cosine_scale / (1 - mean * mean);
-    constexpr double tolerance = roomtone::Control::tolerance_hz;
     if (variance > tolerance * tolerance) return;
     const double reserve = tolerance - std::sqrt(tolerance * tolerance - variance);
     const double local = std::acos(mean) * cosine_scale;
-    const double rotation = blocks == 1 ? local : t.hz + std::asin(turns / steps) * phase_scale;
+    const double rotation = blocks == 1 ? local : t.hz + drift_sum / steps;
     // Repeated phase resets can hide consistent within-block detuning.
     // Require the local RMS error and the cross-block estimate with
     // its short-window allowance to meet both frequency comparisons.
