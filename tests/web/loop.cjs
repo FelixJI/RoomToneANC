@@ -84,7 +84,7 @@ async function test(home) {
     browser=await chromium.launch({executablePath:process.env.CHROME_BIN,
       env:{...process.env,HOME:home,XDG_CONFIG_HOME:home,XDG_DATA_HOME:path.join(home,'.local/share')},
       args:['--no-proxy-server','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
-    const page=await browser.newPage();
+    const page=await browser.newPage({viewport:{width:360,height:740}});
     page.setDefaultTimeout(6000);
     await page.goto(origin);
     const other=await browser.newPage();
@@ -102,9 +102,39 @@ async function test(home) {
       await page.waitForSelector('#desk');
       return pin;
     }
-    if(process.argv[3]) {
-      const prefix=process.argv[3];
+    const prefix=process.argv[3], atom=prefix==='A16-', launcher=prefix==='LNC-';
+    assert(['ADV-','A16-','LNC-'].includes(prefix));
+    const command=cmd=>press(page,'/command','[data-cmd='+cmd+']',204);
+    async function checkActions() {
+      await page.waitForSelector('[data-cmd=single]:enabled');
+      assert.equal(await page.textContent('#mode'),'仅监听');
+      assert.equal(await page.textContent('#board'),atom?'AtomS3R V1B + A166':'Cardputer ADV');
+      assert.equal(await page.textContent('#variant'),launcher?'Launcher':'Standalone');
+      assert((await page.textContent('#version')).startsWith(prefix));
+      assert.match(await page.textContent('#confirm'),atom?/长按屏幕键/:/Enter/);
+      await command('single');
+      await call('prompt');
+      await call('mismatch');
+      await page.locator('#outcome').filter({hasText:'单次未启动'}).waitFor();
+      assert.match(await page.textContent('#outcome'),/主频与校准不符/);
+      assert.equal(await page.textContent('#mode'),'仅监听');
+      assert.equal(await page.textContent('#output'),'否');
+      await command('continuous');
+      assert.equal(await page.textContent('#outcome'),'');
+      await call('prompt');
+      await call('confirm');
+      await page.locator('#mode').filter({hasText:'持续 · 等待'}).waitFor();
+      assert.match(await page.textContent('#exit'),atom?/屏幕键.*取消/:launcher?/Esc.*锁止/:/Esc.*取消/);
+      const stop=await page.locator('[data-cmd=stop]').boundingBox();
+      assert(stop && stop.y>=0 && stop.y+stop.height<=740);
+    }
+    if(!launcher) {
       await pair();
+      await checkActions();
+      await command('cancel');
+      await call('listen');
+      await page.locator('#outcome').filter({hasText:'已取消等待'}).waitFor();
+      assert.equal(await page.textContent('#mode'),'仅监听');
       await page.waitForSelector('#prepare:enabled');
       const buffer=Buffer.alloc(4096);
       buffer[0]=0xe9;
@@ -139,14 +169,11 @@ async function test(home) {
     await other.goto(origin);
     await other.fill('#code',code);
     await press(other,'/pair','button[type=submit]',403);
-    const command=cmd=>press(page,'/command','[data-cmd='+cmd+']',204);
     await command('listen');
     await call('listen');
     const replay=()=>page.evaluate(async()=> (await request('/command','listen',{'X-Sequence':'1'})).status);
     assert.equal(await replay(),409);
-    await command('continuous');
-    await call('prompt');
-    await call('confirm');
+    await checkActions();
     await command('stop');
     await call('stop');
     await call('revoke');

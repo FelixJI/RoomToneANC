@@ -33,8 +33,8 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y libnss3-tools
           fi
-          c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/web/loop.cpp firmware/web/https.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o "$RUNNER_TEMP/roomtone-loop"
-          timeout 90 node tests/web/loop.cjs "$RUNNER_TEMP/roomtone-loop"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 -DROOMTONE_LAUNCHER=1 -DROOMTONE_cardputer_adv=1 tests/web/loop.cpp firmware/web/https.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o "$RUNNER_TEMP/roomtone-loop"
+          timeout 90 node tests/web/loop.cjs "$RUNNER_TEMP/roomtone-loop" LNC-
           bash tests/update/browser.sh
       - name: 验证 ADV Launcher 释放、退出失败与多应用隔离
         run: |

@@ -30,7 +30,7 @@ const reasons = {
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
   source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
-  expired:'单次复现窗口已结束', cancel:'已取消等待', stop:'收到停止信号',
+  expired:'单次复现窗口已结束', cancel:'已收到撤销请求', stop:'收到停止信号',
   panel:'本机按键或显示未就绪', transport:'采放通道异常', sequence:'音频块序号中断',
   deadline:'音频块未按时完成', clock:'时钟异常', changed:'配置已变化', config:'配置无效',
   lost_lock:'主频失锁', clipping:'输入出现削波', amplification:'检测到异常放大',
@@ -38,7 +38,7 @@ const reasons = {
   mismatch:'声路或外源不再匹配', output:'输出许可失效', nonfinite:'采样值异常',
   gap:'数据流中断', invalid_sample:'无效采样', probe_index:'校准探测顺序异常', invalid:'输出值异常',
   stale_model:'校准模型已失效', invalid_path:'声路模型无效', enable:'控制启动失败', mode:'控制状态不一致',
-  history:'输出历史不一致', stale:'读数已失效', boot:'正在自检', reset:'正在重新自检', listen:'等待主峰'
+  history:'输出历史不一致', stale:'读数已失效', boot:'正在自检', reset:'正在重新自检', listen:'当前仅监听'
 };
 const localKeys = '本机急停：ADV 按 Esc，Atom 按屏幕键';
 let session, pairing;
@@ -46,6 +46,44 @@ let session, pairing;
 function notice(text, warn=false) {
   show('notice',text);
   el('notice').toggleAttribute('data-warn',warn);
+}
+
+// Only the device knows whether a confirmed action actually ran. Keep the
+// short-lived result separate from both the HTTP receipt and the live reading.
+function outcomeText(s) {
+  if (s.mode!=='listen' || s.pending || s.output || !Object.hasOwn(reasons,s.reason) ||
+      typeof s.verifying!=='boolean') return '';
+  const mode=s.outcome==='continuous_no_cal' || s.outcome==='continuous_frequency'?'持续':'单次';
+  switch (s.outcome) {
+    case 'cal_no_peak':
+      return '校准未启动。确认时没有锁定主峰。'+(s.verifying?'请等复核完成。':s.cal?'原校准仍有效。':s.valid?'请核对当前主频。':'请先等主峰稳定。');
+    case 'single_no_cal': case 'continuous_no_cal':
+      return mode+'未启动。'+(s.cal?'确认时校准尚未完成。现在已就绪，需要时请重新选择。':
+        s.verifying?'校准仍在复核，请稍候。':'确认时没有有效校准，请先在本机核对。');
+    case 'single_frequency': case 'continuous_frequency':
+      return mode+'未启动。确认时主频与校准不符，请核对声源和配置。';
+    case 'cancelled': return '已取消等待。再次启用需在本机确认。';
+    case 'expired': return '单次已结束。未能在时限内确认复现，不会自动重启控制。';
+    default: return '';
+  }
+}
+
+function clearOutcome(c) {
+  clearTimeout(c?.outcomeTimer);
+  show('outcome','');
+}
+
+function showOutcome(c,s,requested) {
+  const text=outcomeText(s);
+  if (!text || c.stopNotice || c.stopUncertain || c.superseded ||
+      !Number.isInteger(s.outcomeMs) || s.outcomeMs>3000) return clearOutcome(c);
+  // Subtract the entire round trip. A late response cannot restart the timer.
+  const left=s.outcomeMs-(performance.now()-requested);
+  if (!(left>0)) return clearOutcome(c);
+  const message='刚才 · '+text;
+  if (el('outcome').textContent!==message) show('outcome',message);
+  clearTimeout(c.outcomeTimer);
+  c.outcomeTimer=setTimeout(()=>{if (session===c) clearOutcome(c);},left);
 }
 
 function explain(s) {
@@ -64,10 +102,10 @@ function explain(s) {
   if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
   if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
+  if (checkingCalibration(s)) return '校准探测已结束，正在静音复核。请等待结果，无需再次探测。';
   if (s.reason==='peak_check') return s.cal
     ? '校准有效。已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成。'
     : '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
-  if (s.reason==='verify') return '校准探测结束，等待静音复核。确认结果前不能启动控制。';
   if (s.reason==='ambiguous') return '可能存在竞争峰，也可能是噪声干扰。继续监听，等主峰稳定后再核对校准。';
   if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
   if (!s.cal) return '保持仅监听。需稳定锁定并在本机单独确认校准，才可申请控制。';
@@ -97,7 +135,7 @@ function showState(s) {
   show('explain',explain(s));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
-  show('cal',s.cal?'有效':'无效');
+  show('cal',s.cal?'有效':checkingCalibration(s)?'复核中':'无效');
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
   show('source',s.valid?(s.external?'推定外源主频':'麦克风主频'):s.candidate?'候选主峰 · 复核中':'尚无锁定读数');
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
@@ -114,6 +152,7 @@ function showState(s) {
   show('confirm',s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
     s.mode==='locked'?'仅监听和取消都不能解除锁止，请在本机排查。':
     s.mode!=='listen'?'停止可撤销控制，进入监听后才可申请新模式。':
+    checkingCalibration(s)?'正在复核校准，结果出来后再选择模式。':
     !s.cal?'未校准，单次与持续不可用。':
     '单次和持续须在本机限时确认。'+(atom?'看清选项后另长按屏幕键 800 毫秒。':'看清选项后另按 Enter。'));
 }
@@ -137,6 +176,37 @@ function validState(s) {
       Number.isFinite(point[0]) && Number.isFinite(point[1]) && [0,1].includes(point[2])));
 }
 
+function checkingCalibration(s) {
+  // Older firmware has only the instantaneous reason.
+  return s.mode==='listen' && (s.verifying===true || s.reason==='verify');
+}
+
+function listeningConflict(s) {
+  if (s.mode!=='listen') return '';
+  // The worker verifies against a quiet background before starting the
+  // tracker. A pending peak is possible later, once tracking has resumed.
+  const needsCal=['frequency','relock','expired'].includes(s.reason);
+  const afterCal=['single_frequency','continuous_frequency','cancelled','expired'].includes(s.outcome);
+  if ((s.verifying!==undefined && typeof s.verifying!=='boolean') ||
+      (s.reason==='verify' && s.verifying===false) ||
+      (s.cal && s.reason==='uncalibrated') || (!s.cal && (needsCal || afterCal)) ||
+      (checkingCalibration(s) && (s.cal || s.valid || s.candidate ||
+        !['verify','uncalibrated','cancel','listen'].includes(s.reason))))
+    return '校准读数冲突，请核对本机';
+  // Only instantaneous action codes must agree with a simultaneous result.
+  // Later live detector reasons may differ from the reason for the action.
+  if (s.outcome && ((s.reason==='expired' && s.outcome!=='expired') ||
+      (s.reason==='cancel' && s.outcome!=='cancelled') ||
+      (s.reason==='uncalibrated' && !['single_no_cal','continuous_no_cal'].includes(s.outcome))))
+    return '操作结果冲突，请核对本机';
+  // Unknown reasons already disable arming. A known protection or control
+  // reason paired with listening cannot confirm that the device is idle.
+  const live=['listen','warmup','silence','weak_tone','low_prominence','ambiguous','unstable',
+    'out_of_band','stabilizing','peak_check','ok','uncalibrated','frequency','verify','relock','expired','cancel'];
+  return Object.hasOwn(reasons,s.reason) && !live.includes(s.reason)
+    ? reasons[s.reason]+'，与监听模式冲突' : '';
+}
+
 function controls() {
   const c=session;
   const s=c?.report;
@@ -152,6 +222,7 @@ function controls() {
 }
 
 function reset() {
+  clearOutcome(session);
   clearTimeout(session?.timer);
   clearTimeout(session?.expiry);
   session=pairing=undefined;
@@ -173,6 +244,7 @@ function reset() {
 }
 
 function stale(c) {
+  clearOutcome(c);
   c.fresh=false;
   el('stale').hidden=false;
   el('desk').setAttribute('data-stale','');
@@ -190,11 +262,12 @@ function stale(c) {
   controls();
 }
 
-function receive(c,s) {
+function receive(c,s,requested) {
   if (s?.maintenance===true || s?.expired===true) {
     if (Object.keys(s).length!==1 || !c.maintenanceRequested ||
         !c.report?.target || c.report.variant!=='Standalone' ||
         (c.exclusive==='expired' && s.maintenance)) throw Error();
+    clearOutcome(c);
     c.exclusive=s.expired?'expired':'maintenance';
     clearReadings();
     show('mode','维护静音');
@@ -215,8 +288,16 @@ function receive(c,s) {
     c.seq=Math.max(c.consumed,c.superseded);
     c.retryStop=0;
     if (c.stopNotice && s.pending) throw Error();
+    const conflict=listeningConflict(s);
+    if (conflict) {
+      clearTimeout(c.expiry);
+      stale(c);
+      show('reason',conflict);
+      return;
+    }
     c.report=s;
     showState(s);
+    showOutcome(c,s,requested);
     if (s.mode==='locked' && !c.superseded) {
       c.stopNotice='';
       c.stopUncertain=false;
@@ -247,7 +328,7 @@ async function request(path, body, headers={}) {
 
 async function poll(c) {
   // Commands invalidate reads begun before or during the write. Keep checking for revocation.
-  const revision=c.revision;
+  const revision=c.revision, requested=performance.now();
   const current=()=>c===session && !c.uploading && c.revision===revision && !c.command;
   try {
     const response=await request('/state');
@@ -255,7 +336,7 @@ async function poll(c) {
     if (response.status===403) return reset();
     if (!response.ok) throw Error();
     const state=await response.json();
-    if (current()) receive(c,state);
+    if (current()) receive(c,state,requested);
   } catch {
     if (current()) stale(c);
   } finally {
@@ -305,6 +386,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     }
     const revision=++c.revision;
     const current=()=>c===session && revision===c.revision;
+    clearOutcome(c);
     c.command=cmd;
     c.maintenanceRequested=false;
     show('progress','');

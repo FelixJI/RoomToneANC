@@ -43,6 +43,7 @@ constexpr auto board=trial::board;
 Guard<ui::Adv> guard;
 constexpr auto board=Board::Adv;
 #endif
+constexpr unsigned width=board==Board::Atom?128:240, height=board==Board::Atom?128:135;
 Result prior{};
 ui::Sample drawn{};
 void tick(unsigned key=0) {
@@ -58,7 +59,7 @@ void tick(unsigned key=0) {
     port.publish(samples,guard,out);
     if (out.draw) {
         const auto text=ui::render(out.frame);
-        assert(ui::raster(text.lines,240,135,[](auto,auto,auto){return true;}));
+        assert(ui::raster(text.lines,width,height,[](auto,auto,auto){return true;}));
         drawn=out.frame.revision;
     }
     // Only the DSP result is simulated here, as in tests/web/test.cpp.
@@ -78,7 +79,10 @@ std::string read(std::istringstream& in) {
 int main(int argc,char** argv) {
     assert(argc==2);
 #if ROOMTONE_STANDALONE
+    esp_app_get_description()->version=trial::current.c_str();
     trial::failed_cleanup();
+#else
+    esp_app_get_description()->version="LNC-fixture";
 #endif
     Wire wire{std::string("fixture\nsimulated\n")+argv[1]+"\n"};
     Owner<Wire> owner(wire,port);
@@ -106,8 +110,8 @@ int main(int argc,char** argv) {
             auto label=std::strstr(text.lines,"Pair ");
             assert(label && std::strlen(label+5)==8);
             unsigned rows=0;
-            assert(ui::raster(text.lines,240,135,[&](auto,auto,auto){++rows;return true;}));
-            assert(rows==135);
+            assert(ui::raster(text.lines,width,height,[&](auto,auto,auto){++rows;return true;}));
+            assert(rows==height);
             result=label+5;
 #if ROOMTONE_STANDALONE
         } else if(op=="maintain") {
@@ -125,9 +129,19 @@ int main(int argc,char** argv) {
         } else if(op=="prompt") {
             advance();
             assert(port.pending() && guard.mode()==Mode::Listening && !guard.snapshot().grants);
-        } else if(op=="confirm") {
-            tick(195); tick(67);
-            assert(!port.pending() && guard.mode()==Mode::Waiting && guard.snapshot().grants==1);
+        } else if(op=="confirm" || op=="mismatch") {
+            if (board==Board::Atom) for(unsigned i=0;i<100;++i) tick(1);
+            if (op=="mismatch") {
+                // Only the confirmation tick sees a peak incompatible with calibration.
+                prior.estimate.valid=true;
+                prior.estimate.hz=100;
+            }
+            tick(195);
+            prior.estimate={};
+            tick(board==Board::Atom?0:67);
+            assert(!port.pending());
+            if (op=="mismatch") assert(guard.mode()==Mode::Listening && !guard.snapshot().grants);
+            else assert(guard.mode()==Mode::Waiting && guard.snapshot().grants==1);
         } else if(op=="stop") {
             tick();
             assert(guard.mode()==Mode::Locked && !port.pending());

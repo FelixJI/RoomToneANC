@@ -326,6 +326,7 @@ public:
     ui::Point recent(unsigned age) const { return trends_.recent(age); }
     Mode mode() const { return mode_; }
     bool showing(Sample revision) const { return panel_.showing(revision); }
+    bool current_selection(Sample revision) const { return panel_.current_selection(revision); }
     bool calibrated() const { return calibrated_; }
     Sample transition() const { return transition_; }
     const char* reason() const { return reason_; }
