@@ -183,6 +183,13 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         reasons.append("有效性记录不符")
     out["valid"] = not reasons
     out["off_peaks_hz"] = (pre_hz, post_hz) if out["valid"] else None
+    # The target ±1 Hz lies within 80–200 Hz. These are integrals on the
+    # same scale. Keep the ratios for V3/V4, including any adverse evidence.
+    out["power_conflict"] = []
+    if out["valid"]:
+        for window, narrow, wide in zip(("关前", "开启", "关后"), BANDS["narrow"], BANDS["wide"]):
+            if db(powers[narrow], powers[wide]) > EPS:
+                out["power_conflict"].append(window)
     return out
 
 

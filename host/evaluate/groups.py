@@ -80,6 +80,7 @@ def evaluate_groups(rows, unit="linear"):
         if seen[result["key"]] > 1:
             result["reasons"].append("重复组")
             result["valid"] = False
+            result["power_conflict"] = []
     return results
 
 
@@ -113,6 +114,8 @@ def _position_entry(name, groups, role, target, batch_missing):
     valid = [g for g in groups if g["valid"]]
     events = sorted({g["key"][5] for g in valid})
     missing = list(batch_missing)
+    if any(g["power_conflict"] for g in valid):
+        missing.append("同窗窄带功率大于宽带功率")
     if len(valid) < MIN_GROUPS:
         missing.append(f"有效组不足{MIN_GROUPS}")
     if name == target and len(events) < MIN_EVENTS:
@@ -142,7 +145,7 @@ def _position_entry(name, groups, role, target, batch_missing):
     entry = dict(
         role=role,
         groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands",
-                                  "v3_group_failure")} for g in groups],
+                                  "v3_group_failure", "power_conflict")} for g in groups],
         valid_groups=len(valid), events=events,
         median_narrow_db=median(narrow), median_wide_db=median(wide),
         worst_group=_worst(valid),
@@ -169,6 +172,7 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         board, _, calibration, *_ = results[0]["key"]
         unmarked_adv = board == ADV and calibration == UNMARKED_CALIBRATION
     conflict = _frequency_conflict(results)
+    power_conflict = any(g["power_conflict"] for g in results)
     batch_missing = []
     if unmarked_adv:
         batch_missing.append("旧 ADV 校准占位无法区分独立版与 Launcher")
@@ -198,7 +202,7 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         report["next_step"] = "停测并保持静音。核对失败或警告所在测点、保护记录和功率，排查原因后再申请复测。"
     elif report["verdict"] == "EVIDENCE_MISSING":
         report["action"] = "RECHECK"
-        report["next_step"] = ("证据不足。" if conflict else
+        report["next_step"] = ("证据不足。" if conflict or power_conflict else
                                "证据不足，按测点补证。核对布局和无效原因，获授权后用相同配置补齐有效组和独立事件。")
     else:
         report["action"] = "POSSIBLE"
@@ -206,6 +210,9 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     if conflict:
         report["next_step"] += ("按关前和关后主峰估算，缺少共同适用的校准频率。核对校准代号，按频率分开复算，"
                                 "保留所有失败记录。获授权后再补齐各测点和独立事件。")
+    if power_conflict:
+        report["next_step"] += ("同一窗窄带功率大于宽带功率。核对关前、开启和关后的对应关系、"
+                                "积分单位及共同参考，保留失败记录，按原始读数复算。")
     if unmarked_adv:
         report["next_step"] += "旧占位缺少 ADV 形态，核对原记录，分形态重新演练。"
     return report
