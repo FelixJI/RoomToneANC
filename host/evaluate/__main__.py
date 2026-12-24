@@ -129,12 +129,13 @@ def render(report):
                 reading += "（V3单组<3dB）"
             parts.append(band + "=" + reading)
         state = "有效" if result["valid"] else "无效"
-        if result["power_conflict"]:
-            state = "功率待核（" + "、".join(result["power_conflict"]) + "窄带大于宽带）"
+        if result["power_issues"]:
+            details = (f"{'、'.join(windows)}{issue}" for issue, windows in result["power_issues"].items())
+            state = "功率待核（" + "，".join(details) + "）"
         lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
                      + (f"  原因: {'; '.join(result['reasons'])}" if result["reasons"] else ""))
     for name, entry in report["positions"].items():
-        pending = sum(bool(g["power_conflict"]) for g in entry["groups"])
+        pending = sum(bool(g["power_issues"]) for g in entry["groups"])
         count = f"有效组 {entry['valid_groups']}"
         if pending:
             count = f"计入衰减 {entry['valid_groups']} 组，其中 {pending} 组功率待核"
