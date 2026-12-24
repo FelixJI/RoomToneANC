@@ -100,9 +100,12 @@ def precheck(board, issue, commit=None):
         resources=dict(blocks=225000, heap_min_bytes=8192, stack_free_bytes=1024,
                        cpu_pct=60, max_block_us=6000, queue_peak=2, allocation_failures=0,
                        dropped_blocks=0, deadline_misses=0, overflows=0),
-        stops=dict(source=dict(trigger=120 * RATE, last=120 * RATE + 383, zero=120 * RATE + 384),
-                   emergency=dict(trigger=180 * RATE, last=180 * RATE - 1, zero=180 * RATE),
-                   fault=dict(trigger=180 * RATE, last=180 * RATE + 127, zero=180 * RATE + 128)),
+        stops=dict(source=dict(trigger=120 * RATE, last_before=120 * RATE - 1,
+                               last=120 * RATE + 383, zero=120 * RATE + 384),
+                   emergency=dict(trigger=180 * RATE, last_before=180 * RATE - 1,
+                                  last=180 * RATE - 1, zero=180 * RATE),
+                   fault=dict(trigger=180 * RATE, last_before=180 * RATE - 1,
+                              last=180 * RATE + 127, zero=180 * RATE + 128)),
         missing=[f"{r['check']} {r['step']}" for r in rows if r["real"] == PENDING],
         retest_rule=("任一 FAIL 阻止该板进入现场，保留触发与归零证据后整改重测；"
                      "缺项为 EVIDENCE_MISSING，不得以主机或模拟结果替代；全部仅有模拟证据时最多为 SIMULATED_PASS"),
@@ -160,6 +163,7 @@ def assess(data, commit=None):
         for check in checks:
             gates[check] = min(status, gates.get(check, status), key=VERDICTS.index)
         previous = counts
+        return status
 
     # Board/configuration checks qualify the entire bench. Layout and volume
     # checks remain separate from digital timing and fault protection.
@@ -277,26 +281,48 @@ def assess(data, commit=None):
         else:
             checkpoint("V9")
 
+    stop_checks = {}
     stops = data.get("stops", {})
     _subset(stops, template["stops"])
     for kind, limit in (("source", 32000), ("emergency", 1600), ("fault", 1600)):
         stop = stops.get(kind, {})
         _subset(stop, template["stops"][kind])
         trigger, last, zero = [number(stop, k, kind, integer=True) for k in ("trigger", "last", "zero")]
-        if any(n is not None and n < 0 for n in (trigger, last, zero)):
+        # As in the scheduled replay, a stop test must start with active output.
+        # If nothing was emitted after the trigger, last already proves this.
+        prior = None
+        if stop.get("last_before") is not None:
+            prior = number(stop, "last_before", kind, integer=True)
+        elif trigger is not None and last is not None and last < trigger:
+            prior = last
+        else:
+            missing.append(kind + ".last_before 缺项，复测时记录触发前的末个非零样本")
+        if any(n is not None and n < 0 for n in (trigger, prior, last, zero)):
             failures.append(kind + " 相对样本为负")
+        if prior is not None:
+            if trigger is not None and prior >= trigger:
+                failures.append(kind + ".last_before 未早于触发")
+            elif trigger is not None and trigger - prior > BLOCK:
+                missing.append(f"{kind} 触发前 {BLOCK} 点内无非零证据，需在有输出时重测")
+            if last is not None and (prior > last or (trigger is not None and last < trigger and prior != last)):
+                failures.append(kind + ".last_before 与末个非零样本矛盾")
+            if zero is not None and prior >= zero:
+                failures.append(kind + ".last_before 未早于归零")
         if trigger is not None and last is not None and last - trigger >= limit:
             failures.append(kind + " 归零期限到达时仍有非零样本")
         if last is not None and zero is not None and last >= zero:
             failures.append(kind + " 末个非零样本未早于归零")
-        if trigger is not None and zero is not None and not 0 <= zero - trigger <= limit:
+        delay = zero - trigger if trigger is not None and zero is not None else None
+        if delay is not None and not 0 <= delay <= limit:
             failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
-    checkpoint("V5")
+        stop_checks[kind] = dict(trigger=trigger, last_before=prior, last=last, zero=zero,
+                                 delay_samples=delay, limit_samples=limit, verdict=checkpoint("V5"))
     # V10 requires V5 even when the independent fault checks succeeded.
     gates["V10"] = min(gates["V5"], gates["V10"], key=VERDICTS.index)
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
     return dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
-                failures=failures, missing=missing, gates=gates, retest_rule=template["retest_rule"])
+                failures=failures, missing=missing, gates=gates, stop_checks=stop_checks,
+                retest_rule=template["retest_rule"])
 
 
 def retest(record_in):

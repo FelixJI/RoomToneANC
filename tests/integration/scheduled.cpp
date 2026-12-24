@@ -378,10 +378,13 @@ void exercise(Trace& trace,Fault f,bool repeat) {
     require(s.scheduler.start(),"boot");
     const unsigned end=repeat?duration+1:f==Fault::none?4500:3800;
     unsigned first_zero=0;
+    Sample last_before=0;
     for(at=0;at<=end;++at) {
         if(at==80) s.connect();
         if(at==event) {
-            require(s.guard.mode()==Mode::Controlling && s.last>=(at-1)*block,"inactive before loss");
+            last_before=s.last;
+            require(s.guard.mode()==Mode::Controlling && last_before>=(at-1)*block && last_before<at*block,
+                    "inactive before loss");
             require(s.guard.snapshot().single!=repeat,"wrong grant");
             s.disconnect();
         }
@@ -398,7 +401,9 @@ void exercise(Trace& trace,Fault f,bool repeat) {
             const auto delay=(at-event)*block;
             require(delay<=(f==Fault::none?32000u:1600u),"V5");
             std::cout<<"V5 "<<(f==Fault::none?"source_loss":names[int(f)])<<" trigger="<<event*block<<" last="<<s.last
-                     <<" zero="<<at*block<<" delay_samples="<<delay<<std::endl;
+                     <<" zero="<<at*block<<" delay_samples="<<delay<<" last_before="<<last_before
+                     <<" variant="<<(model.launcher?"launcher":System::atom?"atom":"adv")
+                     <<" mode="<<(repeat?"repeat":"single")<<std::endl;
         }
         if(first_zero && at<event+250+warmup_blocks+steady_blocks)
             require(s.sink.applied==audio::Block{},"early rearm");

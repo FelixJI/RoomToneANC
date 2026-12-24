@@ -50,7 +50,7 @@ python3 -m host.evaluate report --commit "$(git rev-parse HEAD)" --recovery buil
 | --- | --- | --- |
 | V1、V2 | [跟踪](tracker.md)与[闭环](control.md)的识别、拒识、衰减与撤出 | 只限合成输入 |
 | V3、V4 | [匿名功率复算](evaluate.md)拒绝无效组与配置混用 | 目标耳位、邻点和房间对照均 EVIDENCE_MISSING |
-| V5、V6、V9、V10 | 调度时间线按 trigger、last、zero 核对 1600 样本硬故障上限和 32000 样本撤源上限；30 分钟为虚拟时间 | 各板急停、尾音、有人值守稳定性、内存低水位、栈、CPU 和截止期均 EVIDENCE_MISSING |
+| V5、V6、V9、V10 | 按形态与模式用 last_before 确认触发前 128 点内有输出，再以 trigger、last、zero 核对 1600 样本急停与硬故障上限和 32000 样本撤源上限；30 分钟为虚拟时间 | 各板急停、尾音、有人值守稳定性、内存低水位、栈、CPU 和截止期均 EVIDENCE_MISSING |
 | V7、V8 | 六份应用、工具链、版本、布局、入口反汇编与内存预算，负例恢复；有效频差 ≤0.001 Hz、样本差 ≤0.00001 | 不推断板间实测一致性 |
 | V11–V13 | [模式](modes.md)的静默等待、跨界复现、撤权与人工恢复 | 实物按键与重新锁定待测 |
 | V14、V15 | [临时站点](web.md)、[诊断](diagnostics.md)与回环双客户端 | 真实握手峰值、断链和慢卡并发待测 |

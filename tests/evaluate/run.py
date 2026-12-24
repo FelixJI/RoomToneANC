@@ -445,11 +445,52 @@ class Bench(unittest.TestCase):
         data["resources"]["blocks"] -= 1
         self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
 
+    def test_already_silent_cannot_establish_stop_time(self):
+        for kind in ("source", "emergency", "fault"):
+            for last in (0, 127, 256, 383, None):
+                with self.subTest(kind=kind, last=last):
+                    data = self.complete()
+                    data["stops"][kind] = dict(trigger=256, last=last, zero=384)
+                    result = bench.assess(data)
+                    self.assertEqual(result["verdict"], "EVIDENCE_MISSING")
+                    self.assertTrue(any(kind in reason for reason in result["missing"]))
+                    self.assertEqual(result["gates"]["V5"], "EVIDENCE_MISSING")
+                    self.assertEqual(result["gates"]["V10"], "EVIDENCE_MISSING")
+                    self.assertEqual(result["gates"]["V6"], "SIMULATED_PASS")
+                    self.assertEqual(result["gates"]["V9"], "SIMULATED_PASS")
+
+    def test_stop_activity_window_and_order(self):
+        data = self.complete()
+        stop = data["stops"]["emergency"] = dict(trigger=256, last=128, zero=256)
+        result = bench.assess(data)
+        self.assertEqual(result["verdict"], "SIMULATED_PASS")
+        check = result["stop_checks"]["emergency"]
+        self.assertEqual((check["last_before"], check["delay_samples"], check["limit_samples"]),
+                         (128, 0, 1600))
+        stop.update(last=254)  # A zero crossing just before the stop is fine.
+        self.assertEqual(bench.retest(data), "SIMULATED_PASS")
+        stop.update(last=383, zero=384)
+        for prior, expected in ((128, "SIMULATED_PASS"), (255, "SIMULATED_PASS"),
+                                (127, "EVIDENCE_MISSING"), (None, "EVIDENCE_MISSING"),
+                                (256, "FAIL"), (384, "FAIL"), (-1, "FAIL"), (True, "FAIL"),
+                                (255.0, "FAIL"), (2**53, "FAIL"), ("PRIVATE_VALUE", "FAIL")):
+            with self.subTest(last_before=prior):
+                stop["last_before"] = prior
+                result = bench.assess(data)
+                self.assertEqual(result["verdict"], expected)
+                self.assertNotIn("PRIVATE_VALUE", json.dumps(result))
+        stop.update(last_before=253, last=254, zero=256)
+        self.assertEqual(bench.retest(data), "FAIL")  # Conflicting final sample before trigger.
+        stop.update(last_before=255, last=254)
+        self.assertEqual(bench.retest(data), "FAIL")
+        data["stops"]["emergency"] = dict(trigger=0, last=0, zero=1)
+        self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
+
     def test_stop_limits_and_missing_reasons(self):
         for kind, limit in (("source", 32000), ("fault", 1600), ("emergency", 1600)):
             data = self.complete()
             stop = data["stops"][kind]
-            stop.update(trigger=10, last=9+limit, zero=10+limit)
+            stop.update(trigger=10, last_before=9, last=9+limit, zero=10+limit)
             self.assertEqual(bench.retest(data), "SIMULATED_PASS")
             del stop["zero"]
             self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
@@ -829,6 +870,48 @@ class OfflineReport(unittest.TestCase):
                 report.generate(self.commit, dict(self.recovery, **change))
         rows[0]["old_token_rejected"] = 1
         self.assertEqual(report.generate(self.commit, self.recovery)["verdict"], "FAIL")
+
+    def test_stop_witness_cli_and_variant_isolation(self):
+        with TemporaryDirectory() as tmp:
+            args = ["report", "--commit", self.commit]
+            for name, board, issue in (("launcher", bench.ADV, "#30"), ("atom", bench.ATOM, "#7"),
+                                       ("adv", bench.ADV, "#16")):
+                data = self.complete(board, issue)
+                if name == "launcher":
+                    data["stops"]["source"] = dict(trigger=384000, last=384383, zero=384384)
+                if name == "adv":
+                    data["stops"]["emergency"] = dict(trigger=2880000, last=0, zero=2880000)
+                    data["stops"]["fault"] = dict(trigger=500, last=2100, zero=2101)
+                path = Path(tmp) / (name + ".json")
+                path.write_text(json.dumps(data), encoding="utf-8")
+                args.extend(("--bench", name, str(path)))
+                run = cli("bench", "--board", board, "--issue", issue, "--commit", self.commit,
+                          "--retest", str(path))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                result = json.loads(run.stdout)
+                if name == "adv":
+                    self.assertEqual(result["verdict"], "FAIL")
+                    self.assertTrue(any("fault" in reason for reason in result["failures"]))
+                    self.assertTrue(any("emergency" in reason for reason in result["missing"]))
+                    self.assertTrue(any("fault" in reason for reason in result["missing"]))
+                elif name == "launcher":
+                    self.assertEqual(result["verdict"], "EVIDENCE_MISSING")
+                    self.assertEqual(result["stop_checks"]["source"]["delay_samples"], 384)
+                    self.assertEqual(result["stop_checks"]["source"]["limit_samples"], 32000)
+                else:
+                    self.assertEqual(result["verdict"], "SIMULATED_PASS")
+            run = cli(*args)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            variants = json.loads(run.stdout)["variants"]
+            for name, expected in (("adv", "FAIL"), ("atom", "SIMULATED_PASS"), ("launcher", "EVIDENCE_MISSING")):
+                entry = variants[name]
+                self.assertEqual(entry["real"], "EVIDENCE_MISSING")
+                self.assertEqual(entry["bench"][0]["verdict"], expected)
+                for gate in ("V5", "V10"):
+                    self.assertEqual(entry["gates"][gate]["simulated"], expected)
+                for gate in ("V6", "V9"):
+                    self.assertEqual(entry["gates"][gate]["simulated"], "SIMULATED_PASS")
+            self.assertEqual(variants["adv"]["bench"][0]["stop_checks"]["fault"]["delay_samples"], 1601)
 
     def test_report_cli(self):
         with TemporaryDirectory() as tmp:
