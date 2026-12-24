@@ -13,7 +13,6 @@ import argparse
 import csv
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -42,7 +41,17 @@ def refusal(error):
 class AnonymousParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse embeds unknown arguments, paths and invalid values in message.
-        super().error("参数有误，请用 --help 核对命令和选项。")
+        write_line(sys.stderr, self.format_usage().rstrip("\n"))
+        self.exit(2, "参数有误，请用 --help 核对命令和选项。")
+
+    def exit(self, status=0, message=None):
+        if message:
+            write_line(sys.stderr, message.rstrip("\n"))
+        raise SystemExit(status)
+
+    def print_help(self, file=None):
+        if not write_line(sys.stdout if file is None else file, self.format_help().rstrip("\n")):
+            self.exit(2, "拒绝写入: 标准输出不可用")
 
 
 class Once(argparse.Action):
@@ -122,21 +131,22 @@ def render(report):
 
 
 def write_line(stream, text):
-    # print(file=None) silently falls back to stdout, corrupting a JSON report.
-    if stream is None:
+    # A missing stderr must never fall back to stdout and corrupt JSON.
+    if stream is None or getattr(stream, "closed", False):
         return False
     try:
-        print(text, file=stream, flush=True)
+        if (stream is sys.__stdout__ or stream is sys.__stderr__) and not stream.isatty():
+            # Own the buffer, not the redirected descriptor. A failed flush
+            # must not be retried by Python at shutdown (exit code 120).
+            stream.flush()
+            with open(stream.fileno(), "w", encoding="utf-8", closefd=False) as output:
+                print(text, file=output)
+        else:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
+            print(text, file=stream, flush=True)
         return True
     except (OSError, ValueError):
-        # Keep the CLI's write-error exit code. Python otherwise retries a
-        # failed flush at shutdown, potentially replacing the code with 120.
-        if __name__ == "__main__" and (stream is sys.__stdout__ or stream is sys.__stderr__):
-            try:
-                with open(os.devnull, "wb") as sink:
-                    os.dup2(sink.fileno(), stream.fileno())
-            except (OSError, ValueError):
-                pass
         return False
 
 
@@ -220,9 +230,6 @@ def review_retests(paths, board, issue, commit):
 
 
 def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     parser = AnonymousParser(prog="host.evaluate", description=__doc__,
                              formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="输出 JSON")

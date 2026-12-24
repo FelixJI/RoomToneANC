@@ -1054,24 +1054,47 @@ class OfflineReport(unittest.TestCase):
                     for forbidden in ("无法判定", "无法复算", "PRIVATE", "Traceback", "Exception ignored"):
                         self.assertNotIn(forbidden, run.stderr)
 
-    def test_missing_or_broken_stderr_cannot_mix_into_json_or_block_a_report(self):
+    def test_broken_stderr_cannot_change_success_or_usage_errors(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            self.recovery["results"][0]["muted"] = False
+            path.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ("report", "--commit", self.commit, "--recovery", str(path))
+            dest = Path(tmp) / "saved.json"
+            for parts, code in ((args, 0), ((*args, "--output", str(dest)), 0), (("report", "--PRIVATE"), 2),
+                                (("bench", "--board", bench.ADV, "--board", bench.ADV, "--issue", "#16"), 2)):
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as pipe, self.subTest(command=parts[0], code=code):
+                    run = subprocess.run([sys.executable, "-m", "host.evaluate", *parts], stderr=pipe,
+                                         stdout=subprocess.PIPE, text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                    self.assertEqual(run.returncode, code)
+                    if code or "--output" in parts:
+                        self.assertEqual(run.stdout, "")
+                    if not code:
+                        text = dest.read_text(encoding="utf-8") if "--output" in parts else run.stdout
+                        self.assertEqual(json.loads(text)["action"], "STOP")
+
+    def test_closed_standard_streams_preserve_the_available_report(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "PRIVATE.json"
             self.recovery["results"][0]["muted"] = False
             path.write_text(json.dumps(self.recovery), encoding="utf-8")
             args = ["report", "--commit", self.commit, "--templates", "--recovery", str(path)]
-            for absent in (True, False):
+            for stream in ("stderr=None", "stderr.close()", "stdout.close()"):
                 for save in (False, True):
-                    with self.subTest(absent=absent, save=save):
-                        dest = Path(tmp) / f"out-{absent}.json"
-                        command = (["-c", "import sys; sys.stderr=None; from host.evaluate.__main__ import main; "
-                                          "sys.exit(main())"] if absent else ["-m", "host.evaluate"])
+                    with self.subTest(stream=stream, save=save):
+                        dest = Path(tmp) / f"out-{stream}.json"
+                        entry = f"import sys; sys.{stream}; from host.evaluate.__main__ import main; sys.exit(main())"
                         extra = ["--output", str(dest)] if save else []
-                        reader, writer = os.pipe()
-                        os.close(reader)
-                        with os.fdopen(writer, "wb") as pipe:
-                            run = subprocess.run([sys.executable, *command, *args, *extra], stderr=pipe,
-                                                 stdout=subprocess.PIPE, text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                        run = subprocess.run([sys.executable, "-c", entry, *args, *extra], capture_output=True,
+                                             text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                        if stream == "stdout.close()":
+                            self.assertIn("--recovery atom", run.stderr)
+                            if not save:
+                                self.assertEqual(run.returncode, 2)
+                                self.assertIn("拒绝写入", run.stderr)
+                                continue
                         self.assertEqual(run.returncode, 0)
                         if save:
                             self.assertEqual(run.stdout, "")
