@@ -53,6 +53,62 @@ class Evidence(unittest.TestCase):
             self.assertFalse((Path(tmp) / "summary.json").exists())
             self.assertFalse((Path(tmp) / "windows.csv").exists())
 
+    def test_second_replay_incomplete_or_different(self):
+        name = "single_93_10"
+        case = run.seeded_cases()[name]
+        data = run.samples(case)
+        rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+        rows += [f"{i * 1600},93,93,11,.9,1,ok,0" for i in range(50, 301)]
+        good = "\n".join(rows)
+        bad = "\n".join(rows[:-1] + ["480000,93,93,11,.9,1,ok,2"])
+
+        # Isolate one pair of driver calls. Keep actual recipe and window validation.
+        variants = [(data, "", "clock"), (data, "\n".join(rows[:-1]), "clock"),
+                    (data, bad, "invalid fields"), (data[:-1], good, "sample count"),
+                    (data, good.replace(",11,.9", ",12,.9", 1), None)]
+        for repeat, output, message in variants:
+            with self.subTest(message=message), TemporaryDirectory() as tmp:
+                with (patch.object(run.sys, "stdout", io.StringIO()), patch.object(run, "BUILD", Path(tmp)),
+                      patch.object(run, "compile_driver"),
+                      patch.object(run, "check_cases"), patch.object(run, "publish_status") as publish,
+                      patch.object(run, "seeded_cases", return_value={name: case}),
+                      patch.object(run, "samples", side_effect=[data, repeat]),
+                      patch.object(run.subprocess, "check_output", side_effect=[good, output])):
+                    if message is None:
+                        run.main()
+                        result = publish.call_args.args[0][name]
+                        self.assertEqual(result["failures"], ["non-repeatable input or output"])
+                        self.assertTrue((Path(tmp) / "summary.json").exists())
+                    else:
+                        with self.assertRaisesRegex(ValueError, message):
+                            run.main()
+                        publish.assert_not_called()
+                        self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_unexpected_fault_is_not_a_valid_rejection(self):
+        rows = [f"{i * 1600},0,0,0,0,0,silence,0" for i in range(1, 301)]
+        for reason in ("invalid_sample", "gap"):
+            rows[0] = f"1600,0,0,0,0,0,{reason},0"
+            stats, failures = run.evaluate("silence", {"hz": 0}, "\n".join(rows), csv.writer(io.StringIO()))
+            self.assertEqual(stats["reasons"][reason], 1)
+            self.assertTrue(failures)
+
+    def test_p95_inclusive_millihertz_limit(self):
+        for name in ("single_99.6_10", "drift"):
+            params = run.seeded_cases()[name]
+            for offset in (50, 51, -50, -51):
+                with self.subTest(name=name, offset=offset):
+                    rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+                    for i in range(50, 301):
+                        mhz = 98000 + i if name == "drift" else 99600
+                        f = (mhz + offset) / 1000
+                        rows.append(f"{i * 1600},{f},{f},11,.9,1,ok,0")
+                    stats, failed = run.evaluate(name, params, "\n".join(rows), csv.writer(io.StringIO()))
+                    self.assertEqual(bool(failed), abs(offset) > 50)
+                    self.assertEqual(stats["false_locks"], 251 if abs(offset) > 50 else 0)
+                    if not failed:
+                        self.assertLessEqual(stats["p95_hz"], .05)
+
     def test_all_windows_valid_but_wrong_lock_quality(self):
         base = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
         for prominence, confidence, bad in ((10, .85, False), (9.99, 1, True), (11, .849, True)):
@@ -64,8 +120,8 @@ class Evidence(unittest.TestCase):
     def test_estimate_cannot_replace_the_millihertz_report(self):
         rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
         rows += [f"{i * 1600},93,93.0002,12,1,1,ok,0" for i in range(50, 301)]
-        for report in ("93", "93.0002"):
-            rows[-1] = f"480000,{report},93.0002,12,1,1,ok,0"
+        for report, raw in (("93", "93.0002"), ("93.0002", "93.0002"), ("1e308", "1e308")):
+            rows[-1] = f"480000,{report},{raw},12,1,1,ok,0"
             stream = io.StringIO()
             stats, failures = run.evaluate("single_93_10", {"hz": 93}, "\n".join(rows), csv.writer(stream))
             self.assertEqual(stats["post_warmup_valid"], 251)

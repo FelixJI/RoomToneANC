@@ -128,7 +128,7 @@ def truth(name, params, t):
     return params["hz"] + params.get("slope", 0) * t
 
 
-def evaluate(name, params, lines, writer):
+def evaluate(name, params, lines, writer=None):
     rows = []
     for number, fields in enumerate(csv.reader(lines.splitlines(), strict=True), 1):
         if len(fields) != len(FIELDS):
@@ -164,7 +164,8 @@ def evaluate(name, params, lines, writer):
                 or not 0 <= confidence <= 1 or not all(map(math.isfinite, (hz, raw, prominence)))):
             raise ValueError(f"{name}: invalid fields at {t}")
         # A raw estimate copied into both columns always has zero difference.
-        if round(hz, 3) != hz or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
+        on_grid = round(hz, 3) == hz
+        if not on_grid or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
         if valid and (confidence < .85 or prominence < 10):
             failures.append(f"lock below threshold at {t}")
@@ -172,6 +173,11 @@ def evaluate(name, params, lines, writer):
             checked.append(t)
         target = truth(name, params, t)
         error = abs(hz - target) if target is not None and valid else None
+        # All V1 targets, including drift at 100 ms ticks, are whole mHz.
+        # Preserve other errors but make the inclusive 50 mHz edge exact.
+        if (error is not None and on_grid and 90 <= hz <= 110
+                and abs(round(hz * 1000) - round(target * 1000)) == 50):
+            error = 0.05
         if t >= 5:
             evaluated += 1
             valid_after += valid
@@ -186,7 +192,8 @@ def evaluate(name, params, lines, writer):
             unlocked.append(t)
         if row["reason"] in ("gap", "invalid_sample"):
             events[t] = row["reason"]
-        writer.writerow([name, *row.values(), target, error])
+        if writer is not None:
+            writer.writerow([name, *row.values(), target, error])
 
     fraction = valid_after / evaluated if evaluated else 0
     p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
@@ -224,10 +231,11 @@ def evaluate(name, params, lines, writer):
         if (10 not in locks or lost is None or lost > 12 or relock is None
                 or relock < restart + 5 or false_locks):
             failures.append("withdrawal or recovery")
-        if name in ("gap", "invalid") and events != {10.008: "gap" if name == "gap" else "invalid_sample"}:
-            failures.append("missing fault event")
     elif locks:
         failures.append("unauthorized lock")
+    fault = {"gap": "gap", "invalid": "invalid_sample"}.get(name)
+    if events != ({10.008: fault} if fault else {}):
+        failures.append("missing fault event" if fault else "unexpected fault event")
     return stats, failures
 
 
@@ -249,18 +257,23 @@ def replay_cases(folder):
             if "invalid" in params:
                 data[params["invalid"]] = again[params["invalid"]] = float("nan")
             outputs = []
-            for data_copy in (data, again):
-                payload = data_copy.tobytes()
+            inputs = (data.tobytes(), again.tobytes())
+            same_input = inputs[0] == inputs[1]
+            for index, payload in enumerate(inputs):
                 path.write_bytes(payload)
                 written = path.read_bytes()
                 if written != payload:
                     raise ValueError(f"{name}: incomplete or changed input on disk")
-                if not outputs:
+                if index == 0 or not same_input:
                     check_input(name, params, array("f", written))
                 outputs.append(subprocess.check_output([folder / DRIVER, path, str(params.get("skip", -1))], text=True))
             stats, failures = evaluate(name, params, outputs[0], writer)
+            same_results = outputs[0] == outputs[1]
+            if not same_results:
+                # Distinguish a complete but different repeat from missing evidence.
+                evaluate(name, params, outputs[1])
             stats.update(same_seed=params["seed"] == replay["seed"],
-                         same_input=data.tobytes() == again.tobytes(), same_results=outputs[0] == outputs[1])
+                         same_input=same_input, same_results=same_results)
             if not (stats["same_seed"] and stats["same_input"] and stats["same_results"]):
                 failures.append("non-repeatable input or output")
             if name.startswith("pair") and abs(params["hz"] - params["second"]) >= 0.09:
