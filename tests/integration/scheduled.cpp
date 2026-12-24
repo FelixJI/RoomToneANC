@@ -463,7 +463,8 @@ void waiting_evidence() {
                 r.remaining==(c.repeat?0u:c.faint?7u:17u),"wrong waiting evidence");
         require(panel.find(c.cue)!=std::string::npos && (panel.find("-- Hz")==std::string::npos)==locked,
                 "wrong explanation on panel");
-        if (!c.repeat) require(panel.find(c.faint?"Recur 7s once":"Recur 17s once")==0,"lost countdown");
+        if (!c.repeat) require(panel.find(c.faint?"Recur 7s once":"Recur 17s once")==0 &&
+                               panel.find("May auto-resume")!=std::string::npos,"lost countdown or restart cue");
         if (c.faint) require(!s.guard.snapshot().candidate && panel.find("Below trigger")!=std::string::npos,
                              "locked peak confused with an amplitude trigger");
         require(std::string_view(r.reason)==c.reason,"wrong published reason");

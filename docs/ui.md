@@ -45,7 +45,7 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | Single blocked 或 Repeat blocked，随后 Calibrate first | 本次单次或持续请求未获授权。先核对声路与本轮校准。信号恢复不会自动重试 |
 | Wait for cal check，或 Cal was pending、Cal ready, reselect | 静音复核尚未结束时先等待。若前一次确认被拒后已显示 Cal Y，说明校准已就绪，仍未获得控制授权。核对当前信号后再选择，无需重复探测 |
 | Hz changed、check cal | 本次确认时主频和校准不匹配。核对当前频率、声路和校准，不要反复确认 |
-| Wait once 或 Wait repeat、Recur | 已有授权，处于等待或复现窗口，重新锁定并复核后可能开始控制。ADV 独立版按 Esc 或 Atom 按屏幕键取消，返回监听。Launcher 按 Esc 会急停锁止、清除校准。Wait cancelled 或 Single expired 表示已退出等待 |
+| Wait once 或 Wait repeat、Recur | 已有授权。May auto-start 表示首次等待，May auto-resume 表示撤出后仍可能恢复。只有重新锁定并复核通过才会启动。即使当前频率不匹配，授权也没有取消。ADV 独立版按 Esc 或 Atom 按屏幕键取消，返回监听。Launcher 按 Esc 会急停锁止、清除校准。Wait cancelled 或 Single expired 表示已退出等待 |
 | Calibrating、Control once 或 Control repeat、Withdraw | 分别为校准、单次或持续控制、撤出核验。需要停止时，ADV 按 Esc，Atom 按屏幕键。撤出时按停也会锁止 |
 | Lockout | Launcher 退出须松开 Esc 后按 9 进入确认页。复位前先看[保护原因](runtime.md)，保持停止并排查。ADV 按 4 或 Atom 短按只选择复位，确认后还须重新自检。Stale 表示旧画面，不可据此确认 |
 

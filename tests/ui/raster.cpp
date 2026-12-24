@@ -31,6 +31,8 @@ void guidance(Board& board, bool atom) {
             assert(std::strstr(text.lines,cue));
             assert(!std::strstr(text.lines,atom?"Esc":"Screen key"));
             assert(!std::strstr(text.lines,"Control paused"));
+            if (mode==ui::Mode::Waiting) assert(std::strstr(text.lines,"May auto-start"));
+            if (mode==ui::Mode::Recur) assert(std::strstr(text.lines,"Recur 30s once\nMay auto-resume"));
             if (mode==ui::Mode::Controlling || mode==ui::Mode::Withdraw)
                 assert(std::strstr(text.lines,single?"once":"repeat"));
             assert(ui::raster(text.lines,atom?128:240,atom?128:135,

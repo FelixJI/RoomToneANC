@@ -213,6 +213,8 @@ inline Text render(const Frame& frame) {
     const char* message = outcome(frame);
     if (frame.choice == Choice::Status) {
         if (s.after_quiet) message = "Control paused\nSignal was low\nMay auto-resume";
+        else if (!message && s.mode == Mode::Waiting) message = "May auto-start";
+        else if (!message && s.mode == Mode::Recur && s.remaining) message = "May auto-resume";
         else if (s.mode == Mode::Recur && !s.remaining)
             message = s.deadline_check == DeadlineCheck::Checking ? "Still checking\nMay auto-resume" :
                       s.deadline_check == DeadlineCheck::Late ? "Recheck too late\nNo auto-resume" :
