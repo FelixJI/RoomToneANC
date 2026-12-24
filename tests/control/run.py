@@ -67,6 +67,21 @@ def recipes():
         yield f"{change}_cal", (5200, 99.6, 1.2, 135, 1557)
 
 
+def rows(path, fields):
+    """Require complete driver records, including the tail after the last fault."""
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != fields.split():
+            raise ValueError(f"{path.name}: wrong columns")
+        for row in reader:
+            if None in row or not all(row.values()):
+                raise ValueError(f"{path.name} line {reader.line_num}: incomplete record")
+            for key, value in row.items():
+                if key not in ("case", "reason", "tracker", "fault") and not math.isfinite(float(value)):
+                    raise ValueError(f"{row['case']}: invalid {key}")
+            yield row
+
+
 def check_cases(rows):
     expected = dict(recipes())
     cases = {}
@@ -96,23 +111,42 @@ def check_cases(rows):
     return cases
 
 
+def check_commands(name, records, trip, reason):
+    # u describes the interval that just ended. active, fault and next apply
+    # from end onwards, including the boundary at the first scored sample.
+    previous = 0j
+    for end, row in sorted(records.items()):
+        applied = complex(float(row["u_i"]), float(row["u_q"]))
+        requested = complex(float(row["next_i"]), float(row["next_q"]))
+        if applied != previous or abs(requested) > 0.25 + 1e-12:
+            raise ValueError(f"{name}: command discontinuity at {end}")
+        active = row["active"] == "1"
+        if (row["active"] not in ("0", "1") or row["fault"] != (reason if end == trip else "none")
+                or (not active and requested) or (active and end == trip)
+                or (name.startswith("steady") and end >= 18 * RATE and not active)):
+            raise ValueError(f"{name}: inconsistent state at {end}")
+        previous = requested
+
+
 def read_windows(folder, cases):
     # Each 100 ms report is stamped at the end of its 128-sample block.
     scheduled = {(i * (RATE // 10) + 127) // 128 * 128 for i in range(1, 221)}
     windows = {name: {} for name in cases}
-    with (folder / "windows.csv").open(newline="") as stream:
-        for row in csv.DictReader(stream):
-            name, end = row["case"], int(row["end"])
-            if name not in windows or end in windows[name]:
-                raise ValueError(f"{name}: unexpected or repeated window at {end}")
-            windows[name][end] = row
+    fields = "case end hz tracker active fault u_i u_q next_i next_q h_i h_q d_i d_q e_i e_q"
+    for row in rows(folder / "windows.csv", fields):
+        name, end = row["case"], int(row["end"])
+        if name not in windows or end in windows[name]:
+            raise ValueError(f"{name}: unexpected or repeated window at {end}")
+        windows[name][end] = row
     for name, records in windows.items():
         # A hard fault can add one final report between regular ticks.
         trip = int(cases[name]["trip"])
         last = 22 * RATE if trip == -1 else trip
         expected = {t for t in scheduled if t < last} | {last}
-        if records.keys() != expected or records[last]["fault"] != cases[name]["reason"]:
+        reason = cases[name]["reason"]
+        if records.keys() != expected or (trip == -1) != (reason == "none"):
             raise ValueError(f"{name}: missing or inconsistent window")
+        check_commands(name, records, trip, reason)
     return windows
 
 
@@ -158,8 +192,9 @@ def summarize(scores):
 
 
 def evaluate(folder):
-    with (folder / "cases.csv").open(newline="") as stream:
-        cases = check_cases(csv.DictReader(stream))
+    fields = ("case seed hz gain degrees delay locked_hz h_error peak max_step event last_nonzero "
+              "trip reason path_id calibration_id end_path_id end_calibration_id")
+    cases = check_cases(rows(folder / "cases.csv", fields))
     windows = read_windows(folder, cases)
     # Preserve the original eight-case result. Never pool it with a new frequency.
     groups = {"original": [], **{str(hz): [] for hz in TARGETS}}

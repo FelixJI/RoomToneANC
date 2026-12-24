@@ -190,6 +190,8 @@ int main() try {
     run(trace, summary, "swap_cal", 5200, 99.6, 1.2, 135, 1557);
     run(trace, summary, "stale_path", 5200, 99.6, 0.8, 45, 37);
     run(trace, summary, "stale_cal", 5200, 99.6, 1.2, 135, 1557);
+    trace.close();
+    summary.close();
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

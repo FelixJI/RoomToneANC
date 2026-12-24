@@ -91,6 +91,33 @@ class Matrix(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, prefix.split(",")[0]):
                         run.read_windows(Path(tmp), run.check_cases(self.rows))
 
+    def test_bad_command_or_truncated_record(self):
+        with (self.source / "windows.csv").open(newline="") as stream:
+            header, *rows = csv.reader(stream)
+        cases = run.check_cases(self.rows)
+        for case, end, key, replacement in (
+                ("steady93_5104", "288000", "active", "0"),
+                ("steady93_5104", "288000", "next_i", "0"),
+                ("steady93_5104", "352000", "u_q", "0.01"),
+                ("gap", "224000", "next_i", "0"),
+                ("stale_cal", "112000", "e_q", "nan"),
+                ("stale_cal", "112000", "fault", None)):
+            with self.subTest(case=case, key=key), TemporaryDirectory() as tmp:
+                changed = rows.copy()
+                i = next(i for i, row in enumerate(rows) if row[:2] == [case, end])
+                changed[i] = rows[i].copy()
+                column = header.index(key)
+                if replacement is None:
+                    del changed[i][column+1:]
+                else:
+                    changed[i][column] = replacement
+                with (Path(tmp) / "windows.csv").open("w", newline="") as stream:
+                    out = csv.writer(stream)
+                    out.writerow(header)
+                    out.writerows(changed)
+                with self.assertRaisesRegex(ValueError, case if replacement else "incomplete"):
+                    run.read_windows(Path(tmp), cases)
+
     def test_command_and_echo_intervals_are_different(self):
         name = "steady93_5104"
         cases = run.check_cases(self.rows)
