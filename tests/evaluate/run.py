@@ -465,8 +465,10 @@ class Bench(unittest.TestCase):
         result = bench.assess(data)
         self.assertEqual(result["verdict"], "SIMULATED_PASS")
         check = result["stop_checks"]["emergency"]
-        self.assertEqual((check["last_before"], check["delay_samples"], check["limit_samples"]),
-                         (128, 0, 1600))
+        self.assertEqual((check["last_before_offset"], check["last_offset"], check["delay_samples"],
+                          check["limit_samples"]), (-128, -128, 0, 1600))
+        stop["last_before"] = None
+        self.assertEqual(bench.assess(data)["stop_checks"]["emergency"], check)
         stop.update(last=254)  # A zero crossing just before the stop is fine.
         self.assertEqual(bench.retest(data), "SIMULATED_PASS")
         stop.update(last=383, zero=384)
@@ -879,6 +881,9 @@ class OfflineReport(unittest.TestCase):
                 data = self.complete(board, issue)
                 if name == "launcher":
                     data["stops"]["source"] = dict(trigger=384000, last=384383, zero=384384)
+                if name == "atom":
+                    data["stops"]["emergency"] = dict(trigger=1234567890, last_before=None,
+                                                       last=1234567889, zero=1234567890)
                 if name == "adv":
                     data["stops"]["emergency"] = dict(trigger=2880000, last=0, zero=2880000)
                     data["stops"]["fault"] = dict(trigger=500, last=2100, zero=2101)
@@ -900,8 +905,11 @@ class OfflineReport(unittest.TestCase):
                     self.assertEqual(result["stop_checks"]["source"]["limit_samples"], 32000)
                 else:
                     self.assertEqual(result["verdict"], "SIMULATED_PASS")
+                    self.assertNotIn("12345678", run.stdout)
+                    self.assertEqual(result["stop_checks"]["emergency"]["last_before_offset"], -1)
             run = cli(*args)
             self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("12345678", run.stdout)
             variants = json.loads(run.stdout)["variants"]
             for name, expected in (("adv", "FAIL"), ("atom", "SIMULATED_PASS"), ("launcher", "EVIDENCE_MISSING")):
                 entry = variants[name]

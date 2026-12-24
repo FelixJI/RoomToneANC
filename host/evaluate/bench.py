@@ -315,8 +315,11 @@ def assess(data, commit=None):
         delay = zero - trigger if trigger is not None and zero is not None else None
         if delay is not None and not 0 <= delay <= limit:
             failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
-        stop_checks[kind] = dict(trigger=trigger, last_before=prior, last=last, zero=zero,
-                                 delay_samples=delay, limit_samples=limit, verdict=checkpoint("V5"))
+        # Include intervals, never copy a supplied clock origin to the report.
+        stop_checks[kind] = dict(
+            last_before_offset=prior - trigger if prior is not None and trigger is not None else None,
+            last_offset=last - trigger if last is not None and trigger is not None else None,
+            delay_samples=delay, limit_samples=limit, verdict=checkpoint("V5"))
     # V10 requires V5 even when the independent fault checks succeeded.
     gates["V10"] = min(gates["V5"], gates["V10"], key=VERDICTS.index)
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
