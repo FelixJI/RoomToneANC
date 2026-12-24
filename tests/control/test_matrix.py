@@ -95,13 +95,14 @@ class Matrix(unittest.TestCase):
         with (self.source / "windows.csv").open(newline="") as stream:
             header, *rows = csv.reader(stream)
         cases = run.check_cases(self.rows)
+        last = cases["stale_cal"]["trip"]
         for case, end, key, replacement in (
                 ("steady93_5104", "288000", "active", "0"),
                 ("steady93_5104", "288000", "next_i", "0"),
                 ("steady93_5104", "352000", "u_q", "0.01"),
                 ("gap", "224000", "next_i", "0"),
-                ("stale_cal", "112000", "e_q", "nan"),
-                ("stale_cal", "112000", "fault", None)):
+                ("stale_cal", last, "e_q", "nan"),
+                ("stale_cal", last, "fault", None)):
             with self.subTest(case=case, key=key), TemporaryDirectory() as tmp:
                 changed = rows.copy()
                 i = next(i for i, row in enumerate(rows) if row[:2] == [case, end])
