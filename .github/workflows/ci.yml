@@ -63,7 +63,9 @@ jobs:
       - name: 验证双板按键、独立急停和限速显示
         run: bash tests/ui/run.sh
       - name: 验证合成信号的锁频、拒识和撤出
-        run: python3 tests/tracker/run.py
+        run: |
+          python3 tests/tracker/run.py
+          python3 tests/tracker/test_evidence.py -v
       - name: 验证虚拟通道辨识、闭环衰减与失配退出
         run: |
           python3 tests/control/run.py

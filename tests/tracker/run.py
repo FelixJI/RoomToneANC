@@ -6,28 +6,32 @@ import math
 import os
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "host" / "fixtures"))
 from tones import BLOCK, RATE, SECONDS, generate
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import check_cases, check_input
 
 BUILD = ROOT / "build" / "tracker"
-EXE = BUILD / ("driver.exe" if os.name == "nt" else "driver")
+DRIVER = "driver.exe" if os.name == "nt" else "driver"
 FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason", "peak_pending"]
+REASONS = {"warmup", "gap", "invalid_sample", "silence", "weak_tone", "out_of_band",
+           "low_prominence", "ambiguous", "unstable", "ok", "stabilizing"}
 
 
-def compile_driver():
-    BUILD.mkdir(parents=True, exist_ok=True)
+def compile_driver(folder):
     dsp = ROOT / "dsp" / "tracker"
     sources = [dsp / "tracker.cpp", Path(__file__).with_name("driver.cpp").resolve()]
     if os.name == "nt":
         cmd = ["cl", "/nologo", "/std:c++17", "/EHsc", "/O2", "/W4", "/I", dsp, *sources, "/Fe:driver.exe"]
     else:
         cmd = [os.getenv("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-pedantic",
-               "-I", dsp, *sources, "-o", EXE]
-    subprocess.run(cmd, cwd=BUILD, check=True)
+               "-I", dsp, *sources, "-o", folder / DRIVER]
+    subprocess.run(cmd, cwd=folder, check=True)
 
 
 def cases():
@@ -125,7 +129,11 @@ def truth(name, params, t):
 
 
 def evaluate(name, params, lines, writer):
-    rows = list(csv.DictReader(lines.splitlines(), fieldnames=FIELDS))
+    rows = []
+    for number, fields in enumerate(csv.reader(lines.splitlines(), strict=True), 1):
+        if len(fields) != len(FIELDS):
+            raise ValueError(f"{name} row {number}: wrong field count")
+        rows.append(dict(zip(FIELDS, fields)))
     failures = []
     errors = []
     raw_errors = []
@@ -142,23 +150,28 @@ def evaluate(name, params, lines, writer):
         event = 10 * RATE + BLOCK
         ends = ends[:100] + list(range(event, SECONDS * RATE + 1, step))
     if [int(r["end_sample"]) for r in rows] != ends:
-        failures.append("unexpected window count or clock")
+        raise ValueError(f"{name}: unexpected window count or clock")
     for row in rows:
         t = int(row["end_sample"]) / RATE
         hz = float(row["hz"])
         raw = float(row["raw_hz"])
         valid = row["valid"] == "1"
-        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
+        confidence = float(row["confidence"])
+        prominence = float(row["prominence_db"])
+        if (row["valid"] not in ("0", "1") or valid != (row["reason"] == "ok")
+                or row["reason"] not in REASONS or row["peak_pending"] not in ("0", "1")
+                or (row["peak_pending"] == "1" and not valid)
+                or not 0 <= confidence <= 1 or not all(map(math.isfinite, (hz, raw, prominence)))):
+            raise ValueError(f"{name}: invalid fields at {t}")
+        # A raw estimate copied into both columns always has zero difference.
+        if round(hz, 3) != hz or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
-        if row["peak_pending"] not in ("0", "1") or (row["peak_pending"] == "1" and not valid):
-            failures.append(f"inconsistent peak check at {t}")
+        if valid and (confidence < .85 or prominence < 10):
+            failures.append(f"lock below threshold at {t}")
         if valid and row["peak_pending"] == "0":
             checked.append(t)
         target = truth(name, params, t)
         error = abs(hz - target) if target is not None and valid else None
-        if (valid != (row["reason"] == "ok") or not 0 <= float(row["confidence"]) <= 1
-                or not math.isfinite(hz) or not math.isfinite(float(row["prominence_db"]))):
-            failures.append(f"invalid fields at {t}")
         if t >= 5:
             evaluated += 1
             valid_after += valid
@@ -218,24 +231,33 @@ def evaluate(name, params, lines, writer):
     return stats, failures
 
 
-def main():
-    compile_driver()
+def replay_cases(folder):
+    compile_driver(folder)
+    cases = seeded_cases()
+    repeats = seeded_cases()
+    check_cases(cases)
+    check_cases(repeats)
     report = {}
-    path = BUILD / "synthetic.bin"
-    with (BUILD / "windows.csv").open("w", newline="", encoding="utf8") as stream:
+    path = folder / "synthetic.bin"
+    with (folder / "windows.csv").open("x", newline="", encoding="utf8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["case", *FIELDS, "truth_hz", "abs_error_hz"])
-        repeats = seeded_cases()
-        for name, params in seeded_cases().items():
+        for name, params in cases.items():
             replay = repeats[name]
             data = samples(params)
             again = samples(replay)
             if "invalid" in params:
                 data[params["invalid"]] = again[params["invalid"]] = float("nan")
             outputs = []
-            for data_copy in [data, again]:
-                path.write_bytes(data_copy.tobytes())
-                outputs.append(subprocess.check_output([EXE, path, str(params.get("skip", -1))], text=True))
+            for data_copy in (data, again):
+                payload = data_copy.tobytes()
+                path.write_bytes(payload)
+                written = path.read_bytes()
+                if written != payload:
+                    raise ValueError(f"{name}: incomplete or changed input on disk")
+                if not outputs:
+                    check_input(name, params, array("f", written))
+                outputs.append(subprocess.check_output([folder / DRIVER, path, str(params.get("skip", -1))], text=True))
             stats, failures = evaluate(name, params, outputs[0], writer)
             stats.update(same_seed=params["seed"] == replay["seed"],
                          same_input=data.tobytes() == again.tobytes(), same_results=outputs[0] == outputs[1])
@@ -252,10 +274,44 @@ def main():
             report[name] = dict(params=params, rate=RATE, block=BLOCK,
                                 seconds=params.get("seconds", SECONDS), failures=failures, **stats)
             print(name, stats, failures, flush=True)
-    (BUILD / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
-    if any(r["failures"] for r in report.values()):
-        sys.exit("tracker checks failed; see build/tracker/summary.json")
+    check_cases({name: row["params"] for name, row in report.items()})
+    return report
+
+
+def publish_status(report):
+    failed = [name for name, result in report.items() if result["failures"]]
+    verdict = "FAIL" if failed else "SIMULATED_PASS"
+    print(f"V1 {verdict} ({len(report)} cases, simulation only, real EVIDENCE_MISSING)")
+    for hz in (90, 93, 110):
+        for db in (10, 20):
+            row = report[f"single_{hz}_{db}"]
+            first = row["first_peak_checked_s"]
+            when = "none" if first is None else f"{first} s"
+            print(f"{hz} Hz {db} dB: valid {row['post_warmup_valid']}/{row['post_warmup_windows']}, "
+                  f"first peak confirmation {when}")
+    if failed:
+        sys.exit("Stop. Check build/tracker/summary.json and windows.csv for " + ", ".join(failed))
+
+
+def main():
+    BUILD.mkdir(parents=True, exist_ok=True)
+    # A summary belongs to a complete run. Invalidate it even on a compiler failure.
+    artifacts = ("summary.json", "windows.csv", "synthetic.bin")
+    for name in artifacts:
+        (BUILD / name).unlink(missing_ok=True)
+    if (RATE, BLOCK, SECONDS) != (16000, 128, 30):
+        raise ValueError("unexpected sampling configuration")
+    with TemporaryDirectory(dir=BUILD) as tmp:
+        folder = Path(tmp)
+        report = replay_cases(folder)
+        (folder / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
+        for name in (*artifacts[1:], "summary.json"):
+            os.replace(folder / name, BUILD / name)
+    publish_status(report)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, ValueError, csv.Error) as error:
+        sys.exit(f"V1 EVIDENCE_MISSING. Stop and check this run. {error}")
