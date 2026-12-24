@@ -704,6 +704,85 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(TABLE.read_bytes(), before)
         self.assertEqual(len(TABLE.read_text(encoding="utf-8").strip().splitlines()), 1, "原表只保留表头")
 
+    def test_exported_samples_cannot_pool_two_adv_variants(self):
+        for revision in ([], ["--commit", "a" * 40]):
+            samples = {}
+            for board, issue in ((bench.ADV, "#16"), (bench.ADV, "#30"), (bench.ADV, "#32"),
+                                 (bench.ATOM, "#7"), (bench.ATOM, "#32")):
+                args = ("bench", "--board", board, "--issue", issue, *revision)
+                plain, structured = cli(*args), cli(*args, "--json")
+                self.assertEqual((plain.returncode, structured.returncode), (0, 0))
+                lines = plain.stdout.splitlines()
+                start = lines.index(",".join(FIELDS))
+                row, = csv.DictReader(lines[start:start + 2])
+                data = json.loads(structured.stdout)
+                self.assertEqual([row], data["record"]["rows"])
+                self.assertEqual(row["校准代号"], data["precheck"]["config"]["calibration"])
+                samples[board, issue] = row
+
+            def batch(seed, event):
+                return [dict(seed, **{k: r[k] for k in ("事件代号", "组号", "测点", "相对横移_cm")})
+                        for r in qualified_set() if r["事件代号"] == event]
+
+            first = batch(samples[bench.ADV, "#16"], "E1")
+            second = batch(samples[bench.ADV, "#30"], "E2")
+            for part in (first, second):
+                self.assertEqual(summarize(part)["action"], "RECHECK")
+            for rows in (first + second, second + first):
+                result = cli("recompute", "-", "--json", stdin=to_csv(rows))
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("差异列: 校准代号", result.stderr)
+                self.assertIn("保持静音", result.stderr)
+                self.assertNotIn("a" * 40, result.stderr)
+            for board, issue in ((bench.ADV, "#16"), (bench.ATOM, "#7")):
+                same = batch(samples[board, issue], "E1") + batch(samples[board, "#32"], "E2")
+                self.assertEqual(summarize(same)["action"], "POSSIBLE")
+            self.assertEqual(len({r["校准代号"] for r in samples.values()}), 3)
+
+    def test_unmarked_adv_sample_keeps_adverse_evidence(self):
+        rows = [dict(row, 板型=bench.ADV, 校准代号="<校准代号>") for row in qualified_set()]
+        result = cli("recompute", "-", "--json", stdin=to_csv(rows))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual((data["action"], data["verdict"]), ("RECHECK", "EVIDENCE_MISSING"))
+        self.assertIn("形态", data["next_step"])
+        self.assertEqual(len(data["groups"]), 12)
+        self.assertEqual(data["positions"]["P0"]["valid_groups"], 3)
+        for extra in (dict(rows[0], 组号="4", 保护原因="急停", 开启窄带功率="触底"),
+                      dict(rows[3], 组号="4", 开启宽带功率="4")):
+            stopped = summarize(rows + [extra])
+            self.assertEqual((stopped["action"], stopped["verdict"]), ("STOP", "FAIL"))
+        self.assertEqual(summarize([dict(r, 校准代号="cal1") for r in rows])["action"], "POSSIBLE")
+        self.assertEqual(summarize([dict(r, 板型=bench.ATOM) for r in rows])["action"], "POSSIBLE")
+
+    def test_legacy_integrated_template_requires_its_own_row(self):
+        args = ("bench", "--board", bench.ADV, "--issue", "#30", "--commit", "a" * 40)
+        current = cli(*args, "--json").stdout
+        old = json.loads(current)
+        pre = old["precheck"]
+        pre["config"]["calibration"] = old["record"]["rows"][0]["校准代号"] = "<校准代号>"
+        next(i for i in pre["items"] if i["code"] == "C2")["simulated"] = "校准代号占位 <校准代号>"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.json"
+
+            def retest(value):
+                path.write_text(json.dumps(value), encoding="utf-8")
+                return cli(*args, "--retest", str(path))
+
+            self.assertEqual(json.loads(retest(old).stdout)["verdict"], "EVIDENCE_MISSING")
+            for row in pre["items"] + pre["timeline"]:
+                row["simulated"] = "SIMULATED_PASS"
+            self.assertEqual(json.loads(retest(pre).stdout)["verdict"], "SIMULATED_PASS")
+            pre["stops"]["emergency"]["zero"] += 1601
+            self.assertEqual(json.loads(retest(old).stdout)["verdict"], "FAIL")
+            for key in ("precheck", "record"):
+                replacement = dict(old)
+                replacement[key] = json.loads(current)[key]
+                self.assertEqual(retest(replacement).returncode, 1)
+            old["record"]["rows"][0]["开启窄带功率"] = "0.2"
+            self.assertEqual(retest(old).returncode, 1)
+
     def test_bench_template_and_retest(self):
         result = cli("bench", "--board", "atoms3r_v1b_a166", "--issue", "#32")
         self.assertEqual(result.returncode, 0, result.stderr)
