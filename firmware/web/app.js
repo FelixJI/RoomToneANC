@@ -41,7 +41,6 @@ const reasons = {
   history:'输出历史不一致', stale:'读数已失效', boot:'正在自检', reset:'正在重新自检', listen:'等待主峰'
 };
 const localKeys = '本机急停：ADV 按 Esc，Atom 按屏幕键';
-const initialProgress = el('progress').textContent;
 let session, pairing;
 
 function notice(text, warn=false) {
@@ -131,7 +130,7 @@ function validState(s) {
 function controls() {
   const c=session;
   const s=c?.report;
-  const ready=c?.fresh && s && !c.command && !c.exclusive;
+  const ready=c?.fresh && s && !c.command && !c.exclusive && !c.stopUncertain;
   const listening=ready && s.mode==='listen' && !s.pending && Object.hasOwn(reasons,s.reason);
   for (const b of document.querySelectorAll('.choices button'))
     b.disabled=['single','continuous'].includes(b.dataset.cmd) ? !(listening && s.cal) : !ready;
@@ -155,7 +154,7 @@ function reset() {
   el('link').removeAttribute('data-live');
   clearReadings();
   for (const id of ['board','variant','version','update','target','reason','explain','confirm']) show(id,'');
-  show('progress',initialProgress);
+  show('progress','');
   show('link','局域网 · 未配对');
   show('mode','等待读数');
   show('exit',localKeys);
@@ -173,9 +172,10 @@ function stale(c) {
   show('output','未知');
   show('cal','未知');
   show('reason','无法确认当前状态');
-  show('explain','请查看本机。断网不会自动停止已确认的控制。');
+  const stopping=c.command==='stop';
+  show('explain',stopping || c.stopNotice?'输出状态待核对，请勿确认此前的操作。':'请查看本机。断网不会自动停止已确认的控制。');
   show('confirm','连接恢复后只同步状态，不会重发操作。');
-  notice(c.stopNotice || '读数失效，输出未知。需要停机请按本机键。',true);
+  if (!stopping) notice(c.stopNotice || '读数失效，输出未知。需要停机请按本机键。',true);
   controls();
 }
 
@@ -197,11 +197,18 @@ function receive(c,s) {
     if (c.exclusive || !validState(s)) throw Error();
     // A pending action after a stop is unsafe to confirm. Its sequence still lets
     // the user retry a lost stop explicitly, without replaying any command.
-    c.seq=s.next-1;
+    // A superseded command may still be on its way to the device. A stop
+    // may skip that one sequence, but an ordinary command must never reuse it.
+    c.seq=Math.max(s.next-1,c.superseded || 0);
     if (c.stopNotice && s.pending) throw Error();
     c.report=s;
     showState(s);
-    if (s.mode==='locked') c.stopNotice='';
+    if (s.mode==='locked' && (!c.superseded || s.next>c.superseded)) {
+      c.stopNotice='';
+      c.stopUncertain=false;
+      c.superseded=0;
+    }
+    if (c.stopUncertain) show('confirm','停止未确认，请勿确认此前的操作。请在本机停止，或再次点击停止。');
     if (c.stopNotice) notice(c.stopNotice,true);
     else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
       s.mode==='locked'?'已报告锁止，请在本机核对。':'已连接 · 约每秒更新一次');
@@ -257,6 +264,7 @@ el('pair').onsubmit=async event=>{
     el('pair').hidden=true;
     el('desk').hidden=el('quick').hidden=false;
     show('exit',localKeys);
+    show('progress','');
     show('link','等待读数');
     notice('已配对，等待首份状态。当前输出未知。');
     controls();
@@ -281,8 +289,10 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     }
     const revision=++c.revision;
     const current=()=>c===session && revision===c.revision;
+    if (cmd==='stop' && c.command) c.superseded=c.seq;
     c.command=cmd;
     c.maintenanceRequested=false;
+    show('progress','');
     c.stopNotice='';
     c.fresh=false;
     controls();
@@ -304,6 +314,8 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
       if (res.status!==204) throw Error();
       c.maintenanceRequested=cmd==='maintain';
       if (stop) {
+        c.stopUncertain=false;
+        c.superseded=0;
         c.stopNotice='停止请求已送达，尚未确认静音。请查看本机。';
         notice(c.stopNotice,true);
       } else if (['single','continuous','maintain'].includes(cmd)) {
@@ -312,8 +324,11 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
       } else notice('请求已送达，请查看本机状态。');
     } catch {
       if (!current()) return;
+      if (stop) {
+        c.stopUncertain=true;
+        c.stopNotice='停止结果未知，请立即用本机键停止并核对。';
+      }
       stale(c);
-      if (stop) c.stopNotice='停止结果未知，请立即用本机键停止并核对。';
       notice(c.stopNotice || '执行结果未知，请在设备上核对。需要停机请用实体按键。',true);
     } finally {
       if (current()) {
@@ -361,15 +376,10 @@ el('upload').onclick=()=>{
   };
   xhr.onloadend=()=>{
     if (session!==c) return;
-    session=undefined;
     const ok=xhr.status===200 && xhr.responseText==='restart';
-    el('link').removeAttribute('data-live');
-    show('link','会话已结束');
-    show('mode','请核对本机');
-    show('output','未知');
-    show('reason',ok?'签名校验已通过':'更新结果未知');
-    show('explain',ok?'请按本机指引手动重启并核对首启自检。':'请勿断电或重复提交。先在本机核对更新状态和引导结果。');
-    notice(ok?'签名已通过，请手动重启并核对首启自检':'更新未确认，请在本机核对，不要重复提交',!ok);
+    reset();
+    notice(ok?'签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。':
+      '更新未确认，请勿断电或重复提交。先在本机核对更新状态和引导结果。',!ok);
     show('progress',ok?'启动槽已提交，首启失败时回滚':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
   };
   xhr.send(file);

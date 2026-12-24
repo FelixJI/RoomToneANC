@@ -178,6 +178,10 @@ async function replay(browser,width,failedUpload=false) {
       assert.match(await page.textContent('#notice'),/手动重启/);
     }
     assert.equal(uploads,1);
+    assert(await page.isVisible('#pair') && !await page.isVisible('#desk'));
+    assert.equal(await page.inputValue('#image'),'');
+    assert.equal(await page.textContent('#board'),'');
+    assert.equal(await page.textContent('#target'),'');
   }
   await page.close();
   console.log(width,'pair, graphs, confirmation, disconnect, stop, anonymous export passed');
@@ -192,7 +196,7 @@ async function delayedReplies(browser) {
     mode:'listen',single:false,cal:true,output:false,valid:true,hz:100,db:-22,confidence:.97,
     events:2,duration:31,current:8,drops:0,faults:0,limit:0,reason:'ok',history:[[100,-22,0]]};
   let session = 0, revoke = false, offline = false, holdState, holdCommand, conflict = false;
-  let upload=false, dropped=false, next=1;
+  let upload=false, dropped=false, next=1, beforeArrival, heldStop;
   // Waiting for the next request proves the prior poll finished handling the response.
   async function consumePending() {
     const reply=await page.waitForResponse(r=>r.url().endsWith('/state') && r.status()===200);
@@ -231,7 +235,27 @@ async function delayedReplies(browser) {
     assert.equal(url.pathname,'/command');
     const cmd=req.postData();
     commands.push({session,cmd,seq:Number(req.headers()['x-sequence'])});
+    if (beforeArrival && cmd==='single') {
+      const entry=beforeArrival;
+      beforeArrival=null;
+      await entry.wait();
+      const seen=Number(req.headers()['x-sequence']);
+      if (seen!==next) return route.fulfill({status:409});
+      ++next;
+      s.pending=true;
+      return route.fulfill({status:204});
+    }
     if (dropped) return route.abort();
+    if (heldStop && cmd==='stop') {
+      const entry=heldStop;
+      heldStop=null;
+      const seq=Number(req.headers()['x-sequence']);
+      assert(seq===next || seq===next+1);
+      next=seq+1;
+      s.pending=false;
+      await entry.wait();
+      return route.fulfill({status:204});
+    }
     if (conflict) return route.fulfill({status:409});
     assert.equal(commands.at(-1).seq,next++);
     if (holdCommand && cmd!=='stop') {
@@ -395,6 +419,58 @@ async function delayedReplies(browser) {
   assert.equal(await page.textContent('#faults'),'1');
   assert.deepEqual(commands.filter(c=>c.session===2).map(c=>[c.cmd,c.seq]),
     [['stop',1],['single',2],['stop',3],['stop',3],['stop',4],['stop',3]]);
+  // Delay delivery (not the response) of single#1 and lose stop#2.
+  // The device is still advertising next:1. No new mode may reuse it.
+  for (const arrivesFirst of [true,false]) {
+    revoke=true;
+    await page.waitForSelector('#pair');
+    revoke=false;
+    Object.assign(s,{mode:'listen',cal:true,reason:'ok',pending:false,valid:true});
+    await pair();
+    const order=beforeArrival=gate();
+    await button('single').click();
+    await order.started;
+    dropped=true;
+    await stop.click();
+    await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
+    dropped=false;
+    await page.waitForSelector('#stale',{state:'hidden'});
+    assert(await button('continuous').isDisabled());
+    assert(await page.isDisabled('#prepare') && await page.isDisabled('#export'));
+    await button('continuous').evaluate(b=>b.click());
+    assert.equal(commands.filter(c=>c.session===session).length,2);
+    async function deliver() {
+      const old=page.waitForResponse(r=>r.url().endsWith('/command') && r.request().postData()==='single');
+      order.release();
+      assert.equal((await old).status(),arrivesFirst?204:409);
+    }
+    if (arrivesFirst) {
+      await deliver();
+      await page.waitForSelector('#stale');
+      assert.match(await page.textContent('#notice'),/停止结果未知/);
+    }
+    const again=heldStop=gate();
+    await stop.click();
+    await again.started;
+    if (!arrivesFirst) await deliver();
+    again.release();
+    await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
+    assert.deepEqual(commands.filter(c=>c.session===session).map(c=>[c.cmd,c.seq]),
+      [['single',1],['stop',2],['stop',2]]);
+  }
+
+  // Hold the next read and stop across the 2.5 s expiry of the last valid read.
+  const oldRead=holdState=gate();
+  await oldRead.started;
+  const slowStop=heldStop=gate();
+  await stop.click();
+  await slowStop.started;
+  await page.waitForSelector('#stale');
+  assert.match(await page.textContent('#notice'),/正在请求停止/);
+  assert.match(await page.textContent('#explain'),/请勿确认/);
+  slowStop.release();
+  oldRead.release();
+  await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
   assert(!upload);
   assert.deepEqual(errors,[]);
   await page.close();
