@@ -246,13 +246,18 @@ public:
             }
             confirmed_ = Request::None;
         }
-        if (sent_ && now - last_frame_ < 8000) return false;
-        sent_ = true;
-        last_frame_ = now;
+        const bool draw = !sent_ || now - last_frame_ >= 8000;
+        // An action can finish between two LCD frames. Supply its snapshot
+        // immediately without scheduling a draw or acknowledging a selection.
+        if (!draw && (feedback_ == Feedback::None || now != feedback_at_)) return false;
+        if (draw) {
+            sent_ = true;
+            last_frame_ = now;
+        }
         if (now - feedback_at_ >= feedback_span || status.notice) feedback_ = Feedback::None;
         out = {status, choice_, lit_, button_, repeat_, feedback_, revision_, now};
         if (feedback_ != Feedback::None) out.feedback_age = std::uint16_t(now - feedback_at_);
-        return true;
+        return draw;
     }
 
     bool offered() const { return choice_ == Choice::Maintain || choice_ == Choice::WebOnce || choice_ == Choice::WebRepeat; }

@@ -43,6 +43,7 @@ constexpr auto board=trial::board;
 Guard<ui::Adv> guard;
 constexpr auto board=Board::Adv;
 #endif
+constexpr unsigned width=board==Board::Atom?128:240, height=board==Board::Atom?128:135;
 Result prior{};
 ui::Sample drawn{};
 void tick(unsigned key=0) {
@@ -58,7 +59,7 @@ void tick(unsigned key=0) {
     port.publish(samples,guard,out);
     if (out.draw) {
         const auto text=ui::render(out.frame);
-        assert(ui::raster(text.lines,240,135,[](auto,auto,auto){return true;}));
+        assert(ui::raster(text.lines,width,height,[](auto,auto,auto){return true;}));
         drawn=out.frame.revision;
     }
     // Only the DSP result is simulated here, as in tests/web/test.cpp.
@@ -78,7 +79,10 @@ std::string read(std::istringstream& in) {
 int main(int argc,char** argv) {
     assert(argc==2);
 #if ROOMTONE_STANDALONE
+    esp_app_get_description()->version=trial::current.c_str();
     trial::failed_cleanup();
+#else
+    esp_app_get_description()->version="LNC-fixture";
 #endif
     Wire wire{std::string("fixture\nsimulated\n")+argv[1]+"\n"};
     Owner<Wire> owner(wire,port);
@@ -106,8 +110,8 @@ int main(int argc,char** argv) {
             auto label=std::strstr(text.lines,"Pair ");
             assert(label && std::strlen(label+5)==8);
             unsigned rows=0;
-            assert(ui::raster(text.lines,240,135,[&](auto,auto,auto){++rows;return true;}));
-            assert(rows==135);
+            assert(ui::raster(text.lines,width,height,[&](auto,auto,auto){++rows;return true;}));
+            assert(rows==height);
             result=label+5;
 #if ROOMTONE_STANDALONE
         } else if(op=="maintain") {

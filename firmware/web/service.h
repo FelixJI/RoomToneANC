@@ -93,7 +93,7 @@ public:
             hint_revision_ = 0;
             clear_feedback();
         }
-        if (!out.draw || copying_.test_and_set()) return;
+        if ((!out.draw && out.frame.feedback == ui::Feedback::None) || copying_.test_and_set()) return;
         latest_.at = now;
         latest_.state = out.frame.status;
         latest_.view = observed_;

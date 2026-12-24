@@ -50,9 +50,9 @@ void exercise(bool launcher) {
     s.ready=true;
     Dispatch d{};
     Result r{};
-    auto tick = [&](bool down=false, bool lost=false) {
+    auto tick = [&](bool down=false, bool lost=false, unsigned key=0) {
         s.high=!down;
-        s.key = atom?0:down?195:s.key==195?67:0;
+        s.key = atom?0:key?key:down?195:s.key==195?67:0;
         s.command=Command::None;
         port.receive(now,s);
         if (lost) port.lost(s.offer_id);
@@ -69,6 +69,29 @@ void exercise(bool launcher) {
     assert(hit("GET","/state")==200 && !std::strstr(res.body,secret.c_str()));
     assert(std::strstr(res.body,R"("external":false,"candidate":false,"prominence":0.0,"remaining":0)"));
     assert(hit("GET","/state")==429);
+    if constexpr (!atom) {
+        // No peak, then a request during quiet verification. Sample immediately,
+        // before the next scheduled draw, and again after calibration finishes.
+        for (unsigned key : {11u,15u}) {
+            tick(false,false,128+key);
+            tick(false,false,key);
+            do { tick(); } while (!d.draw);
+            r.calibrated=false;
+            r.estimate.reason=key==11?"silence":"verify";
+            tick(true);
+            assert(!d.draw && !guard.snapshot().grants);
+            assert(hit("GET","/state")==200);
+            assert(std::strstr(res.body,key==11?R"("outcome":"cal_no_peak")":R"("outcome":"single_no_cal")"));
+            assert(std::strstr(res.body,key==11?R"("verifying":false)":R"("verifying":true)"));
+            r.estimate={};
+            tick();
+            do { tick(); } while (!d.draw);
+            tick(); // keep the second read at least 500 ms after the first
+            assert(hit("GET","/state")==200);
+            assert(std::strstr(res.body,R"("verifying":false)") && std::strstr(res.body,R"("cal":true)"));
+            assert(!guard.snapshot().grants);
+        }
+    }
     // Force the display report to a recurrence window with a full history.
     struct History : ui::Adv {
         ui::Point recent(unsigned age) const { return {true,age%2==0,99.65f,-23.5f}; }
@@ -137,8 +160,7 @@ void exercise(bool launcher) {
     assert(guard.mode()==Mode::Waiting);
     assert(hit("POST","/command","cancel","5")==204);
     tick();
-    assert(guard.mode()==Mode::Listening);
-    do { tick(); } while (!d.draw);
+    assert(guard.mode()==Mode::Listening && !d.draw);
     assert(hit("GET","/state")==200 && std::strstr(res.body,R"("outcome":"cancelled")"));
     assert(std::strstr(res.body,R"("output":false)") && std::strstr(res.body,R"("mode":"listen")"));
     assert(hit("POST","/command","single","6")==204);
@@ -169,7 +191,7 @@ void exercise(bool launcher) {
 // A confirm can land between display frames. Panel time and service time
 // deliberately have different origins, as in exercise().
 void feedback_lifetime() {
-    for (Str change : {"time", "dark", "pair", "request", "selection", "lock", "cancel", "expired"}) {
+    for (Str change : {"first", "time", "dark", "pair", "request", "selection", "lock", "cancel", "expired"}) {
         Port port;
         Service web(port, {"fixture","test",false}, fake);
         Response res{};
@@ -216,6 +238,14 @@ void feedback_lifetime() {
             const auto fresh=read(8000);
             assert(fresh.find("outcome")==Str::npos && fresh.find(change)==Str::npos);
             assert(fresh.find(R"("mode":"listen")")!=Str::npos);
+            continue;
+        }
+        if (change=="first") {
+            assert(!tick(block,Mode::Listening,"cancel"));
+            const auto immediate=read(2*block);
+            assert(immediate.find(R"("mode":"listen")")!=Str::npos);
+            assert(immediate.find(R"("outcome":"cancelled","outcomeMs":2992)")!=Str::npos);
+            assert(tick(8000,Mode::Listening,"warmup")); // LCD cadence did not move
             continue;
         }
         assert(!tick(block,Mode::Listening,"expired"));
