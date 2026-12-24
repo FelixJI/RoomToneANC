@@ -8,6 +8,44 @@ IQ carrier(double hz, Sample n) {
     return std::polar(1.0, 6.283185307179586 * hz * double(n) / audio::rate);
 }
 
+void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, double fitted, Result& out) {
+    // The first block after expiry can veto a discontinuity. It can
+    // never supply frequency evidence for the pre-deadline interval.
+    if (blocks) {
+        out.continues = std::norm(z - previous) <= 0.01 * std::norm(previous);
+        turn += z * std::conj(previous);
+    }
+    previous = z;
+    ++blocks;
+    power += out.power;
+    residual += std::max(0.0, out.power - fitted);
+    if (!t.closing || blocks > warmup_blocks) return;
+
+    constexpr double tau = 6.283185307179586;
+    // Empirical margin. Allow four times the RMS phase error
+    // proxy at each end, divided by the observed
+    // time span. A short or noisy estimate cannot spend the whole
+    // frequency tolerance just on its center value.
+    const double span = std::max(1u, blocks - 1) * block / double(audio::rate);
+    const double margin = 8 * std::sqrt(residual / (power * block)) / (tau * span);
+    if (residual > power * 0.1 || margin >= roomtone::Control::tolerance_hz) return;
+    out.margin_hz = margin;
+    if (blocks > 1) {
+        if (turn != IQ{}) out.prefix_hz = t.hz + std::arg(turn) * audio::rate / (tau * block);
+        return;
+    }
+    // One complete block spans less than a period. Fit the
+    // identity x[i-d]+x[i+d] = 2 cos(w*d) x[i] near a quarter period.
+    constexpr unsigned d = audio::rate / (4 * 100);
+    double cross = 0, energy = 0;
+    for (unsigned i = d; i < block - d; ++i) {
+        cross += double(x[i]) * (double(x[i-d]) + x[i+d]);
+        energy += 2 * double(x[i]) * x[i];
+    }
+    if (energy > 0 && std::abs(cross) <= energy)
+        out.prefix_hz = std::acos(cross / energy) * audio::rate / (tau * d);
+}
+
 Result Worker::process(const Ticket& t, const Input& in) {
     Result out{};
     out.session = t.session;
@@ -153,10 +191,14 @@ Result Worker::process(const Ticket& t, const Input& in) {
         // 128-point pre-screen on the raw mic while output is zero.
         roomtone::Projection fit;
         for (unsigned j = 0; j < block; ++j) fit.add(in.mic[j], carrier(t.hz, t.first + j));
-        const double amplitude = std::abs(fit.value());
+        const IQ z = fit.value();
+        const double amplitude = std::abs(z);
         out.present = amplitude >= screen_level;
+        if (t.mode == Mode::Recur && out.present)
+            prefix_.observe(t, in.mic, z, fit.fitted_power(z), out);
         out.quiet = amplitude < (reference_ > 0 ? quiet_fraction * reference_ : screen_level);
     }
+    if (prefix_.blocks && (t.mode != Mode::Recur || !out.present)) prefix_ = {};
     if (t.mode == Mode::Controlling) {
         // Per-block reconstructed external power. The first consecutive low block
         // is the missing sample, not the later tracker report or latch time.

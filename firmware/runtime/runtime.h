@@ -100,6 +100,7 @@ struct Ticket {
     double hz{};
     IQ applied{};
     bool release{};  // rebuild the controller: no old command, lock history or ramp
+    bool closing{};  // last whole block before the single-event deadline
 };
 
 // The audio owner copies its lease before the next port call.
@@ -168,6 +169,9 @@ struct Result {
     bool absent{};        // reconstructed external fell silent
     bool present{};       // 128-point pre-screen passed at the ticket frequency
     bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
+    bool continues{};     // phase and level agree with the previous candidate block
+    double prefix_hz{};   // pre-deadline estimate only, zero when unresolved
+    double margin_hz{};   // conservative allowance for short-window error
     Sample missing{};     // first sample of the first consecutive low reconstruction block
     double power{};
     bool output_denied{}; // transport refused a non-zero offer: lock out
@@ -187,6 +191,14 @@ private:
     double energy_{}, baseline_{}, reference_{};
     unsigned samples_{}, loud_{}, missing_run_{};
     Sample missing_first_{};
+    // Independent of controller resets. Include the first pre-screen
+    // block, even when rebuilding the long tracker on the following tick.
+    struct Prefix {
+        unsigned blocks{};
+        IQ previous{}, turn{};
+        double power{}, residual{};
+        void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
+    } prefix_;
 };
 
 struct Dispatch {
@@ -226,7 +238,7 @@ class Guard {
     Config config_{};
     Sample session_ = 1, next_{}, transition_{};
     bool pending_{}, calibrated_{}, release_{};
-    bool single_{};
+    bool single_{}, window_match_{};
     unsigned probe_{}, drops_{}, steady_{}, run_{}, quiet_{}, tail_{};
     unsigned events_{}, grants_{};
     double hz_{}, pursuit_{};
@@ -286,9 +298,33 @@ class Guard {
         else return panel_.key(now, mode_, s.key);
     }
 
-    bool compatible() const {
-        return calibrated_ && roomtone::Control::matches(hz_, estimate_.hz) &&
-               (mode_ != Mode::Recur || roomtone::Control::matches(pursuit_, estimate_.hz));
+    bool compatible(double hz) const {
+        return calibrated_ && roomtone::Control::matches(hz_, hz) &&
+               (mode_ != Mode::Recur || roomtone::Control::matches(pursuit_, hz));
+    }
+    bool compatible() const { return compatible(estimate_.hz); }
+
+    // A single event gets one uninterrupted silent check across the
+    // deadline. Later samples can only veto the pre-deadline evidence.
+    bool within_window(Sample now, const Result& result) {
+        const Sample deadline = missing_ + recurrence;
+        if (now < deadline) return true;
+        if (candidate_ >= deadline) return false;
+        if (now == deadline) {
+            // Entire prefix, including the trigger discarded by release.
+            window_match_ = run_ > warmup_blocks
+                ? roomtone::qualified(estimate_) && compatible()
+                : compatible(result.prefix_hz - result.margin_hz) &&
+                  compatible(result.prefix_hz + result.margin_hz);
+            // A single unresolved block is an isolated peak. A longer
+            // noisy run may finish its pending spectrum, never enable.
+            return window_match_ || (run_ > 1 && run_ <= warmup_blocks && !result.prefix_hz);
+        }
+        if (now == deadline + block && !result.continues) return false;
+        if (run_ <= warmup_blocks) return true;
+        return run_ <= warmup_blocks + steady_blocks + 1 &&
+               roomtone::qualified(estimate_) && compatible() &&
+               (window_match_ || !estimate_.confirmed());
     }
 
     // Count continuous qualified blocks. Any break restarts the re-check.
@@ -463,20 +499,13 @@ public:
             } else if (ui::armed(mode_)) {
                 const Sample first = now - block;
                 if (mode_ == Mode::Recur) {
-                    const Sample deadline = missing_ + recurrence;
-                    // Isolated peaks never move t. A run that starts at or after
-                    // the deadline is a new event: single mode gives up.
                     if (result->present) {
-                        if (!run_) { candidate_ = first; release_ = true; }
+                        if (!run_) { candidate_ = first; release_ = true; window_match_ = false; }
                         ++run_;
-                        // Trigger, one spectrum warmup, then a single continuous qualified run.
-                        if (candidate_ >= deadline || (first >= deadline &&
-                            (run_ > warmup_blocks + steady_blocks + 1 ||
-                             (run_ >= warmup_blocks + 1 && (!roomtone::qualified(estimate_) || !compatible())))))
-                            revoke(now, "expired");
+                        if (!within_window(now, *result)) revoke(now, "expired");
                     } else {
                         run_ = 0; candidate_ = 0;
-                        if (first >= deadline) revoke(now, "expired");
+                        if (first >= missing_ + recurrence) revoke(now, "expired");
                     }
                 } else if (result->present) {
                     if (!run_) { candidate_ = first; release_ = true; }
@@ -533,6 +562,7 @@ public:
         if (!ui::active(mode_)) u = {};
         const double hz = mode_ == Mode::Controlling ? pursuit_ : hz_;
         out.ticket = {session_, now, mode_, config_, probe_, start_control, hz, u, release_};
+        out.ticket.closing = mode_ == Mode::Recur && now + block == missing_ + recurrence;
         release_ = false;
         if (mode_ == Mode::Calibrating) ++probe_;
         if (u != IQ{}) {

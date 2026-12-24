@@ -9,6 +9,9 @@ using IQ = std::complex<double>;
 struct Projection {
     void add(double x, IQ carrier);
     IQ value() const;
+    double fitted_power(IQ z) const {
+        return count ? std::real(z * std::conj(sum)) / count : 0;
+    }
 
 private:
     IQ sum{}, image{};
@@ -39,6 +42,7 @@ public:
     static constexpr double limit = 0.25;
     static constexpr double slew = 0.01;
     static constexpr int max_delay = Tracker::rate / 10;
+    static constexpr double tolerance_hz = 0.05;
     static bool matches(double calibrated_hz, double tracked_hz);
 
     // Call select before rendering any block after a configuration change.

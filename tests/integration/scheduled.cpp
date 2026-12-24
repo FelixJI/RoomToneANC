@@ -57,6 +57,7 @@ struct System : Fixture {
     }
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
+    double frequency=tone;
     bool missing{}, gap{}, joined{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
@@ -176,7 +177,7 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=.12*std::cos(simulation::tau*tone*n/audio::rate+.7)
+            const double x=.12*std::cos(simulation::tau*frequency*n/audio::rate+.7)
                 +(double(noise())/4294967296.0-.5)*.0002;
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
         }
@@ -229,6 +230,48 @@ struct System : Fixture {
         }
     }
 };
+
+// Only the last 8 ms before expiry change. The trigger is normally
+// discarded by the tracker reset, but still belongs to the evidence.
+void recurrence_boundary() {
+    constexpr unsigned end=event+recurrence/block;
+    for(double prior : {tone,103.,106.,120.,200.}) {
+        scenario="deadline "+std::to_string(prior);
+        at=0;
+        System s;
+        require(s.scheduler.start(),"boot");
+        bool expired=false;
+        unsigned first=0;
+        for(;at<end+1000;++at) {
+            s.missing=at>=event && at<end-1;
+            s.frequency=at==end-1?prior:tone;
+            s.step();
+            const auto state=s.guard.snapshot();
+            const bool tx=s.sink.applied!=audio::Block{};
+            if(at==event-1) require(tx && state.single && state.events==1,"first run");
+            if(at==event+250)
+                require(state.mode==Mode::Recur && state.missing==event*block &&
+                        state.deadline==end*block,"incorrect recurrence window");
+            if(at<event+250) continue;
+            if(at==end && prior==tone) require(state.candidate==(end-1)*block,"late trigger");
+            if(tx && !first) first=at;
+            if(std::string_view(state.reason)=="expired") expired=true;
+            if(at==end+1 && prior!=tone) require(expired,"unrelated trigger still waiting");
+            if(prior!=tone)
+                require(!tx && !s.out.ticket.enable && state.mode!=Mode::Controlling,
+                        "post-deadline signal inherited a single grant");
+        }
+        const auto final=s.guard.snapshot();
+        require(final.events==1 && final.grants==1,"new event or grant");
+        if(prior==tone)
+            require(!expired && final.single && final.mode==Mode::Controlling &&
+                    first>=end-1+warmup_blocks+steady_blocks,"lost clean recurrence or early output");
+        else
+            require(expired && !final.single && !final.candidate && !final.deadline &&
+                    final.mode==Mode::Listening,"old grant retained");
+        s.stop();
+    }
+}
 
 // Compare semantic fields and every TX sample against the ADV run. This
 // temporary stream never leaves the local build directory.
@@ -775,6 +818,7 @@ int main(int argc,char** argv) {
     startup_failures();
     stop_reports();
     withdrawal_exit();
+    recurrence_boundary();
 #if ROOMTONE_cardputer_adv
     dark_exit();
 #endif

@@ -301,6 +301,47 @@ void changing_conditions() {
     }
 }
 
+// Join the two tones at the deadline, so even the wrong one can have
+// continuous phase. Also try a partial block and a phase step at equal Hz.
+void boundary_evidence() {
+    constexpr unsigned end=event+recurrence/block;
+    struct Case { unsigned early; double hz, jump; unsigned skip; bool resume; };
+    for(auto c : {Case{12,100.1,0,0,false},Case{2,103,0,0,false},
+                  Case{2,100.051,0,0,false},Case{12,100.04,0,0,true},
+                  Case{1,100,.25,0,false},Case{1,100,0,48,false},
+                  Case{1,100,0,0,true},Case{12,100.03,0,0,true}}) {
+        scenario="boundary "+std::to_string(c.hz)+" "+std::to_string(c.jump)+" "+std::to_string(c.skip);
+        Pair p;
+        p.withdraw=event;
+        p.silence_blocks=end-c.early-event;
+        unsigned expired=0;
+        for(at=0;at<end+1000;++at) {
+            if(at>=end-c.early && at<end) {
+                audio::Block x{};
+                for(unsigned j=at==end-c.early?c.skip:0;j<block;++j) {
+                    double dt=(double(at)*block+j-end*block)/audio::rate;
+                    x[j]=float(.12*std::cos(.7+simulation::tau*(c.hz*dt+c.jump)));
+                }
+                p.step(Fault::none,true,&x);
+            } else p.step();
+            if(at==end-100)
+                require(p.a.guard.mode()==Mode::Recur && p.a.guard.snapshot().missing==event*block,
+                        "wrong return window");
+            if(at<end-c.early) continue;
+            if(std::string_view(p.a.guard.reason())=="expired") expired=at;
+            if(!c.resume || at<end-c.early+warmup_blocks+steady_blocks)
+                require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                        p.b.sink.applied==audio::Block{},"unqualified return");
+        }
+        if(c.resume)
+            require(!expired && p.a.guard.mode()==Mode::Controlling &&
+                    p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"lost good prefix");
+        else
+            require(expired && expired<=end-c.early+warmup_blocks+steady_blocks+1 &&
+                    p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().single,"no expiry");
+    }
+}
+
 void noisy_return() {
     // The event reappears just before 30 s. It may cross the boundary
     // for one re-check, never to extend single mode until a peak passes.
@@ -1027,6 +1068,7 @@ int main() {
         cold_competition();
         changing_conditions();
         noisy_return();
+        boundary_evidence();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();
