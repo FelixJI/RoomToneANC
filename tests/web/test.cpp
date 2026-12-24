@@ -66,7 +66,26 @@ void exercise(bool launcher) {
     };
     for (int i=0;i<65;++i) tick();
     assert(hit("GET","/state")==200 && !std::strstr(res.body,secret.c_str()));
+    assert(std::strstr(res.body,R"("external":false,"candidate":false,"prominence":0.0,"remaining":0)"));
     assert(hit("GET","/state")==429);
+    // Force the display report to a recurrence window with a full history.
+    struct History {
+        ui::Point recent(unsigned age) const { return {true,age%2==0,99.65f,-23.5f}; }
+    };
+    Dispatch sample{};
+    sample.draw=true;
+    auto& state=sample.frame.status;
+    state.mode=ui::Mode::Recur;
+    state.reason="recheck";
+    state.candidate=state.external=state.single=true;
+    state.prominence_db=12.5f;
+    state.remaining=19;
+    state.summary.count=16;
+    for (int i=0;i<65;++i) tick();
+    port.publish(now,History{},sample);
+    assert(hit("GET","/state")==200);
+    assert(std::strstr(res.body,R"("external":true,"candidate":true,"prominence":12.5,"remaining":19)"));
+    assert(std::count(res.body,res.body+std::strlen(res.body),'[')==17 && Str(res.body).back()=='}');
     assert(hit("POST","/command","single","1")==204);
     assert(hit("POST","/command","single","1")==409);
     assert(hit("POST","/command","continuous","2")==409);

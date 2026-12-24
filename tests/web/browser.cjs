@@ -35,6 +35,7 @@ async function replay(browser,width) {
   let offline=false, delay=false, sendLate, signalHeld;
   const held = new Promise(resolve=>{signalHeld=resolve;});
   const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
+    single:false,current:4,pending:false,target:'',external:false,candidate:true,prominence:12.5,remaining:0,
     mode:'listen',cal:true,output:false,valid:true,hz:99.6,db:-26,confidence:.97,
     events:3,duration:28,drops:0,faults:0,limit:0,reason:'ok',
     history:Array.from({length:16},(_,i)=>i===3?null:[99+Math.cos(i),-28+i/2,0])};
@@ -60,7 +61,7 @@ async function replay(browser,width) {
     }
     if (url.pathname==='/state') {
       if (s.reboot) return route.fulfill({status:403});
-      const json={...s,next:calls.length+1};
+      const json=s.maintenance?{maintenance:true}:s.expired?{expired:true}:{...s,next:calls.length+1};
       if (delay) {
         delay=false;
         signalHeld();
@@ -72,7 +73,7 @@ async function replay(browser,width) {
     calls.push(req.postData());
     assert.equal(Number(req.headers()['x-sequence']),calls.length);
     s.pending=req.postData()==='single';
-    if (!s.pending) s.mode='locked';
+    if (req.postData()==='stop') Object.assign(s,{mode:'locked',valid:false,candidate:false,cal:false,current:0,reason:'stop'});
     return route.fulfill({status:204});
   });
   page.setDefaultTimeout(5500);
@@ -81,6 +82,17 @@ async function replay(browser,width) {
   await page.click('#pair button');
   await page.waitForSelector('#freq path',{state:'attached'});
   assert.equal(await page.locator('#level path').count(),15);
+  assert.equal(await page.textContent('#peak'),'12.5 dB');
+  const stop=page.locator('[data-cmd=stop]');
+  const inView=async()=>{
+    const rect=await stop.boundingBox();
+    assert(rect && rect.y>=0 && rect.y+rect.height<=844 && rect.height>=44);
+    assert(await stop.isEnabled());
+    assert.match(await page.textContent('#exit'),/Esc/);
+  };
+  await inView();
+  await page.evaluate(()=>scrollTo(0,document.body.scrollHeight));
+  await inView();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   delay=true;
   await Promise.race([held, page.waitForTimeout(2200)]);
@@ -92,7 +104,7 @@ async function replay(browser,width) {
   await page.click('[data-cmd=stop]');
   await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
   assert.deepEqual(calls,['single','stop']);
-  s.mode='listen';
+  Object.assign(s,{mode:'listen',reason:'ok',valid:true,candidate:true,cal:true});
   await page.click('[data-cmd=single]');
   await page.locator('#notice').filter({hasText:'确认'}).waitFor();
   assert.equal(await page.textContent('#output'),'否');
@@ -113,7 +125,7 @@ async function replay(browser,width) {
   if (width===360) {
     assert.equal(await page.locator('#maintenance').isVisible(),false);
   } else {
-    s.mode='listen';
+    Object.assign(s,{mode:'listen',reason:'ok',valid:true,candidate:true,cal:true});
     s.target='adv-'+'Y'.repeat(27);
     await page.waitForSelector('#maintenance');
     await page.setInputFiles('#image',{name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(4096)});
@@ -123,19 +135,30 @@ async function replay(browser,width) {
     s.maintenance=true;
     await page.locator('#mode').filter({hasText:'维护静音'}).waitFor();
     assert.equal(await page.locator('.cmds button:disabled').count(),5);
+    assert.equal(await page.textContent('#hz'),'—');
+    assert.equal(await page.locator('#level path').count(),0);
+    assert(await page.isDisabled('#export'));
+    assert(await page.isEnabled('#upload'));
+    s.maintenance=false;
+    s.expired=true;
+    await page.locator('#notice').filter({hasText:'过期'}).waitFor();
+    assert(await page.isDisabled('#upload'));
+    s.expired=false;
     s.reboot=true;
     await page.waitForSelector('#pair');
     token=crypto.randomBytes(24).toString('hex');
     calls.length=0;
     s.reboot=s.maintenance=false;
+    Object.assign(s,{mode:'listen',reason:'ok',valid:true,candidate:true,cal:true});
     await page.fill('#code',pin);
     await page.click('#pair button');
     await page.waitForSelector('#maintenance');
+    assert.equal(await page.inputValue('#image'),'');
     assert.equal(await page.locator('.cmds button:enabled').count(),5);
     await page.click('[data-cmd=stop]');
     await page.locator('#mode').filter({hasText:'锁止'}).waitFor();
     assert.deepEqual(calls,['stop']);
-    s.mode='listen';
+    Object.assign(s,{mode:'listen',reason:'ok',valid:true,candidate:true,cal:true});
     await page.setInputFiles('#image',{name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(4096)});
     await page.click('#prepare');
     await page.locator('#notice').filter({hasText:'确认'}).waitFor();
@@ -147,9 +170,169 @@ async function replay(browser,width) {
   await page.close();
   console.log(width,'pair, graphs, confirmation, disconnect, stop, anonymous export passed');
 }
+// The browser must be safe to operate even when replies arrive out of order.
+async function delayedReplies(browser) {
+  const page = await browser.newPage({viewport:{width:360,height:740}});
+  page.setDefaultTimeout(6000);
+  const commands = [];
+  const s = {board:'Cardputer ADV',variant:'Standalone',version:'adv-test',target:'adv-update',
+    pending:false,external:false,candidate:true,prominence:14,remaining:0,
+    mode:'listen',single:false,cal:true,output:false,valid:true,hz:100,db:-22,confidence:.97,
+    events:2,duration:31,current:8,drops:0,faults:0,limit:0,reason:'ok',history:[[100,-22,0]]};
+  let session = 0, revoke = false, offline = false, holdState, holdCommand, conflict = false;
+  let upload = false;
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  function gate() {
+    let hold, release;
+    const started = new Promise(resolve=>{hold=resolve;});
+    const done = new Promise(resolve=>{release=resolve;});
+    const timeout=page.waitForTimeout(4500).then(()=>{throw Error('Expected intercepted request');});
+    return {started:Promise.race([started,timeout]),release,wait(){hold();return done;}};
+  }
+  await page.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    assert.equal(url.origin,'https://room.test');
+    assert.equal(url.search,'');
+    if(url.pathname==='/') return route.fulfill({path:'firmware/web/index.html'});
+    if(url.pathname==='/app.js') return route.fulfill({path:'firmware/web/app.js'});
+    if(url.pathname==='/favicon.ico') return route.fulfill({status:204});
+    if(url.pathname==='/pair') return route.fulfill({body:String(++session).repeat(48)});
+    assert.equal(req.headers()['x-session'],String(session).repeat(48));
+    if(url.pathname==='/state') {
+      if (revoke) return route.fulfill({status:403});
+      if (offline) return route.abort();
+      const json={...s,next:1+commands.filter(c=>c.session===session).length};
+      if (holdState) { const hold=holdState; holdState=null; await hold.wait(); }
+      return route.fulfill({json});
+    }
+    if(url.pathname==='/firmware') {upload=true;return route.abort();}
+    assert.equal(url.pathname,'/command');
+    const cmd=req.postData();
+    commands.push({session,cmd,seq:Number(req.headers()['x-sequence'])});
+    if (conflict) return route.fulfill({status:409});
+    if (holdCommand && cmd!=='stop') {
+      const hold=holdCommand;
+      holdCommand=null;
+      return route.fulfill({status:await hold.wait()});
+    }
+    return route.fulfill({status:204});
+  });
+  const button=cmd=>page.locator('[data-cmd='+cmd+']');
+  const stop=button('stop');
+  async function pair(){
+    await page.fill('#code','12345678');
+    await page.click('#pair button');
+    await page.waitForSelector('#desk');
+  }
+  async function visibleStop(){
+    const rect=await stop.boundingBox();
+    assert(rect && rect.y>=0 && rect.y+rect.height<=740 && rect.height>=44, 'stop outside viewport');
+    assert(await stop.isEnabled());
+  }
+  await page.goto('https://room.test/');
+  await pair();
+  await page.locator('#hz').filter({hasText:'100.00'}).waitFor();
+  await visibleStop();
+  await page.locator('#export').scrollIntoViewIfNeeded();
+  await visibleStop();
+  await page.locator('#exit').filter({hasText:'Esc'}).waitFor();
+  for (const status of [204,409]) {
+    const held=holdCommand=gate();
+    await button('single').click();
+    await held.started;
+    await stop.click();
+    await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
+    const late=page.waitForResponse(r=>r.url().endsWith('/command') && r.request().postData()==='single');
+    held.release(status);
+    await late;
+    await page.waitForTimeout(80);
+    assert.doesNotMatch(await page.textContent('#notice'),/15 秒|结果未知/);
+    assert.match(await page.textContent('#notice'),/尚未确认静音/);
+  }
+  assert.deepEqual(commands.map(c=>[c.cmd,c.seq]),[['single',1],['stop',2],['single',3],['stop',4]]);
+  Object.assign(s,{mode:'control',output:true,limit:.12,reason:'control',external:true});
+  await page.locator('#output').filter({hasText:'是'}).waitFor();
+  await page.locator('#explain').filter({hasText:'推定'}).waitFor();
+  assert.equal(await page.textContent('#source'),'推定外源主频');
+  assert.match(await page.textContent('#notice'),/尚未确认静音/);
+  Object.assign(s,{mode:'withdraw',valid:false,output:false,reason:'source_lost'});
+  await page.locator('#mode').filter({hasText:'撤出'}).waitFor();
+  assert.equal(await page.textContent('#hz'),'—');
+  assert.match(await page.textContent('#reason'),/外源/);
+  Object.assign(s,{mode:'recur',single:true,external:false,remaining:9,reason:'recur'});
+  await page.locator('#explain').filter({hasText:'9 秒'}).waitFor();
+  assert.match(await page.textContent('#source'),/候选/);
+  assert(await button('cancel').isEnabled());
+  Object.assign(s,{mode:'control',valid:true,output:true,external:true,reason:'control'});
+  await page.locator('#mode').filter({hasText:'单次 · 控制'}).waitFor();
+  const previous=holdCommand=gate();
+  await button('listen').click();
+  await previous.started;
+  revoke=true;
+  await page.waitForSelector('#pair');
+  revoke=false;
+  Object.assign(s,{board:'AtomS3R V1B + A166',version:'a16-test',mode:'listen',output:false,valid:false,
+    cal:false,limit:0,reason:'ambiguous',history:[],target:'',single:false,external:false,candidate:false,remaining:0});
+  const first=holdState=gate();
+  await pair();
+  await first.started;
+  assert.doesNotMatch(await page.textContent('#desk'),/Cardputer|adv-test|100\.00 Hz|持续 · 控制/);
+  assert.equal(await page.locator('#freq path').count(),0);
+  assert(await button('continuous').isDisabled() && await page.isDisabled('#export'));
+  await visibleStop();
+  const late=page.waitForResponse(r=>r.url().endsWith('/command'));
+  previous.release(204);
+  await late;
+  first.release();
+  await page.locator('#board').filter({hasText:'Atom'}).waitFor();
+  await page.locator('#exit').filter({hasText:'屏幕键'}).waitFor();
+  assert.match(await page.textContent('#explain'),/多|竞争/);
+  assert.equal(await page.textContent('#hz'),'—');
+  assert(await button('single').isDisabled());
+  assert.equal(await page.isVisible('#maintenance'),false);
+  offline=true;
+  await page.waitForSelector('#stale');
+  assert(await button('continuous').isDisabled() && await page.isDisabled('#export'));
+  await visibleStop();
+  await stop.click();
+  await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
+  offline=false;
+  await page.waitForSelector('#stale',{state:'hidden'});
+  assert.deepEqual(commands.filter(c=>c.session===2),[{session:2,cmd:'stop',seq:1}]);
+  // A malformed reading after recovery must not allow exporting the previous sample.
+  Object.assign(s,{mode:'listen',output:'false',cal:true,valid:true,reason:'ok'});
+  await page.waitForSelector('#stale');
+  assert.equal(await page.textContent('#output'),'未知');
+  assert(await button('single').isDisabled() && await page.isDisabled('#export'));
+  Object.assign(s,{output:false,reason:'future_reason'});
+  await page.waitForSelector('#stale',{state:'hidden'});
+  assert.match(await page.textContent('#explain'),/未知/);
+  assert(await button('single').isDisabled());
+  Object.assign(s,{reason:'ok',target:'atom-update'});
+  await page.waitForSelector('#prepare:enabled');
+  // A conflicting stop must never replay itself or invite approval of a previous action.
+  conflict=true;
+  await stop.click();
+  await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
+  conflict=false;
+  s.pending=true;
+  await page.waitForSelector('#stale');
+  assert(await page.isDisabled('#prepare') && await page.isDisabled('#export'));
+  assert.doesNotMatch(await page.textContent('#notice'),/确认预期操作/);
+  Object.assign(s,{pending:false,mode:'locked',reason:'clipping',cal:false,valid:false,faults:1});
+  await page.locator('#reason').filter({hasText:'削波'}).waitFor();
+  assert.match(await page.textContent('#explain'),/排除异常/);
+  assert.equal(await page.textContent('#faults'),'1');
+  assert.deepEqual(commands.filter(c=>c.session===2).map(c=>c.cmd),['stop','stop']);
+  assert(!upload);
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
+
 (async()=>{
   await tls();
   const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN});
-  try { for (const width of [360,1280]) await replay(browser,width); }
+  try { await delayedReplies(browser); for (const width of [360,1280]) await replay(browser,width); }
   finally { await browser.close(); }
 })().catch(err=>{console.error(err.message); process.exitCode=1;});
