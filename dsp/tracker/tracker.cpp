@@ -105,14 +105,26 @@ bool Tracker::PeakCheck::changed(double unmatched, double short_jitter) {
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
 
-bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained) {
+bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained,
+                                   bool short_trend) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
     // A single off-band cycle may jump out and straight back. Only the
     // sustained noise check can discount one cycle. The spectrum,
     // trend, raw spread, power protection and initial checks keep all data.
-    if (resolved)
-        return sustained > relative_ceiling * window.mean() * window.mean();
+    if (resolved && sustained > relative_ceiling * window.mean() * window.mean()) return true;
+    if (resolved || refill) {
+        // Keep a usable frequency, but discard the previous clearance.
+        // Start over with a full five seconds after the last short trend.
+        if (short_trend) {
+            *this = {};
+            refill = 50;
+            return false;
+        }
+        if (resolved) return false;
+        --refill;
+        if (refill) return false;
+    }
     if (reports++ % 5) return false;
     // Start with all five seconds. Append only disjoint half-seconds.
     if (!span.bins) {
@@ -127,8 +139,10 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // Averaging reduces jitter by sqrt(time), hence the fifth power.
     const double time = span.bins / 10.0;
     const double limit = jitter_floor * span.mean() * time * time;
-    resolved = noise / span.bins <= limit * limit * time ||
-               (broad.levels.flat() && narrow.levels.flat());
+    // Apply the veto before the deadline decision. A trend at 25 s
+    // must not leave a latent clearance for the next 100 ms report.
+    resolved = !short_trend && (noise / span.bins <= limit * limit * time ||
+                                (broad.levels.flat() && narrow.levels.flat()));
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
@@ -288,7 +302,7 @@ void Tracker::analyze(Estimate& out) {
     peaks.update(fitted, count, offset, correction);
     // Unresolved tones can still fit one frequency near a beat maximum.
     // Compare variation between half-second means with cycle-to-cycle noise.
-    bool beating = false, falling = false, short_trend = false;
+    bool beating = false, falling = false;
     if (count >= 500) {
         const auto ratio = image_ratio(out.raw_hz - center);
         std::array<double, 10> envelope{};
@@ -345,7 +359,7 @@ void Tracker::analyze(Estimate& out) {
         // means: differencing adjacent cycles can miss correlated jitter.
         // The two half-bin sums have difference variance 50*sigma^2 for
         // white noise. Use every complete bin, not only one alignment.
-        short_trend = trend.moving(jitter);
+        const bool short_trend = trend.moving(jitter);
         bool persistent = false;
         if (short_trend) {
             double delta = 0, noise = 0;
@@ -360,7 +374,8 @@ void Tracker::analyze(Estimate& out) {
         beating = peaks.changed(unmatched, short_jitter) ||
                   spread > differences / (8 * 499) + 1e-8 * mean * mean ||
                   persistent ||
-                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499));
+                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
+                                  short_trend);
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.
@@ -380,7 +395,7 @@ void Tracker::analyze(Estimate& out) {
         // First accepted estimate covers 1 s. Each subsequent one adds 100 ms.
         stable = std::min(stable + 1, 41);
         out.valid = stable == 41;
-        out.peak_pending = out.valid && (short_trend || !peaks.resolved);
+        out.peak_pending = out.valid && !peaks.resolved;
         out.reason = out.valid ? "ok" : "stabilizing";
         return;
     }

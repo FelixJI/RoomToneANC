@@ -65,6 +65,7 @@ private:
         double noise{}, relative_ceiling{}, residual{};
         unsigned reports{};
         bool resolved{};
+        std::uint8_t refill{};  // 100 ms reports needed after a revoked peak
 
         // Check the crest and its tip separately. Both see the same input.
         Crest broad{}, narrow{};
@@ -74,7 +75,8 @@ private:
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
         bool changed(double unmatched, double short_jitter);
-        bool competing(const Envelope& window, double newest, double jitter, double sustained);
+        bool competing(const Envelope& window, double newest, double jitter, double sustained,
+                       bool short_trend);
     } peaks{};
 
     void clear();
