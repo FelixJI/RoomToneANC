@@ -22,7 +22,7 @@ struct Status {
     float relative_db = 0, output_fraction = 0;
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
-    bool single{}, calibrated{}, candidate{}, valid{}, external{};
+    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{};
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
@@ -61,8 +61,14 @@ inline const char* outcome(const Frame& f) {
     switch (f.feedback) {
     case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak and retry"
                                                 : "Cal blocked\nWait for stable peak";
-    case Feedback::NoCal: return f.repeat ? "Repeat blocked\nCalibrate first" : "Single blocked\nCalibrate first";
-    case Feedback::Frequency: return f.repeat ? "Repeat blocked\nHz changed: check cal" : "Single blocked\nHz changed: check cal";
+    case Feedback::NoCal:
+        if (f.status.calibrated)
+            return f.repeat ? "Repeat blocked\nCal was pending\nCal ready, reselect"
+                            : "Single blocked\nCal was pending\nCal ready, reselect";
+        if (f.status.verifying)
+            return f.repeat ? "Repeat blocked\nWait for cal check" : "Single blocked\nWait for cal check";
+        return f.repeat ? "Repeat blocked\nCalibrate first" : "Single blocked\nCalibrate first";
+    case Feedback::Frequency: return f.repeat ? "Repeat blocked\nHz changed, check cal" : "Single blocked\nHz changed, check cal";
     case Feedback::Cancelled: return "Wait cancelled";
     case Feedback::Expired: return "Single expired";
     default: return nullptr;
@@ -99,6 +105,9 @@ inline const char* next_step(const Frame& f) {
             return "\n2 Cal 3 Once 6 Repeat";
 #endif
         }
+        if (s.verifying && (f.choice == Choice::Enable || f.choice == Choice::Continuous ||
+                            f.choice == Choice::Calibrate))
+            return "\nWait for cal check";
         if (f.choice == Choice::Calibrate && !s.valid)
             return "\nWait for stable peak\nProbe may sound";
         if ((f.choice == Choice::Enable || f.choice == Choice::Continuous) && !s.calibrated)
@@ -306,9 +315,9 @@ protected:
             if (mode_ == Mode::Locked && choice_ == Choice::Reset)
                 result = Request::Reset;
         }
-        const bool local = choice_ == Choice::Calibrate || choice_ == Choice::Enable || choice_ == Choice::Continuous;
         select(Choice::Status, !(visible_ && choice_ == Choice::Dark));
-        if (local) confirmed_ = result;
+        if (result == Request::Calibrate || result == Request::Enable || result == Request::Continuous)
+            confirmed_ = result;
         return {result, now};
     }
 

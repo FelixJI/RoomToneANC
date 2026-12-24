@@ -349,8 +349,10 @@ public:
         if (remote && !panel_.offered()) {
             auto expected = displayed_offer_;
             if (!s.offer->compare_exchange_strong(expected, 0) &&
-                (request == ui::Request::Maintain || request == ui::Request::Enable || request == ui::Request::Continuous))
+                (request == ui::Request::Maintain || request == ui::Request::Enable || request == ui::Request::Continuous)) {
                 request = ui::Request::None;
+                panel_.invalidate(); // The withdrawn offer cannot leave a confirmation hint.
+            }
         }
         if (s.offer && s.offer_id && !remote && displayed_offer_ != s.offer_id) {
             displayed_offer_ = s.offer_id;
@@ -525,6 +527,8 @@ public:
             float(std::abs(u) / roomtone::Control::limit), drops_, reason_};
         status.single = single_;
         status.calibrated = calibrated_;
+        status.verifying = mode_ == Mode::Listening && !calibrated_ &&
+            (previous == Mode::Calibrating || (estimate_.reason && !std::strcmp(estimate_.reason, "verify")));
         status.valid = estimate_.valid && mode_ != Mode::Calibrating && mode_ != Mode::Withdraw;
         status.candidate = mode_ != Mode::Calibrating && (candidate_ || roomtone::qualified(estimate_));
         status.external = previous == Mode::Controlling;

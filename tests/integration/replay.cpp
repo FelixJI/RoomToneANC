@@ -55,7 +55,41 @@ struct Pair {
     }
 };
 
+void confirm_while_verifying() {
+    scenario="verify_confirm";
+    for(bool repeat : {false,true}) {
+        Rig<ui::Adv,cardputer_adv::Board> b;
+        const auto select=calibration+probes+1, confirm=select+29;
+        unsigned frames=0;
+        for(at=0;at<verified+160;++at) {
+            const unsigned key=repeat?31:15;
+            const unsigned code=at==select?128+key:at==select+1?key:at==confirm?128+67:at==confirm+1?67:0;
+            if(code) require(b.panel.keys.push(code,ui::local::Stamp((at+68)*8000u)),"physical key");
+            b.clock(Fault::none,true);
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i)
+                x[i]=float(.12*std::cos(simulation::tau*tone*(at*block+i)/audio::rate+.7));
+            b.sample(x,Fault::none);
+            if(at<select) continue;
+            require(!b.guard.snapshot().grants && b.sink.applied==audio::Block{},"early confirmation granted");
+            if(at==confirm)
+                require(std::string(b.guard.reason())=="uncalibrated","expected denial during check");
+            if(!b.out.draw) continue;
+            const std::string text=ui::render(b.out.frame).lines;
+            require(text.find("Calibrate first")==std::string::npos,"requested another probe during verification");
+            if(at<confirm) require(text.find("Wait for cal")!=std::string::npos,"early calibration cue");
+            else {
+                ++frames;
+                require(b.guard.calibrated() && text.find(repeat?"Repeat blocked":"Single blocked")!=std::string::npos &&
+                        text.find("Cal ready, reselect")!=std::string::npos,"stale calibration cue");
+            }
+        }
+        require(frames>=3,"missing post-verification frames");
+    }
+}
+
 void action_feedback() {
+    confirm_while_verifying();
     struct Case { const char* name; bool repeat; unsigned confirm; const char* action; const char* hint; };
     for (auto c : {Case{"uncalibrated",false,enable,"Single blocked","Calibrate first"},
                    Case{"uncalibrated",true,enable,"Repeat blocked","Calibrate first"},
