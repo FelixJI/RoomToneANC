@@ -11,6 +11,7 @@ python3 .github/test_check_repository.py -v
 python3 .github/check_repository.py
 python3 tests/tracker/run.py
 python3 tests/control/run.py
+python3 tests/control/test_matrix.py -v
 python3 tests/evaluate/run.py -v
 python3 tests/integration/run.py
 ```
