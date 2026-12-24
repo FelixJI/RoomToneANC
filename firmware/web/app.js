@@ -422,7 +422,8 @@ function reset() {
   recovery(c);
   el('recovery').open=!el('recovery').hidden;
   const uncertain=pendingStop?'停止未确认，请勿确认旧请求。':'';
-  notice('本页会话已结束，输出未知。手机无法停止。'+(maintenance?maintenanceWarning:
+  const update=c.uploading?'更新未确认。':'';
+  notice('本页会话已结束，输出未知。手机无法停止。'+(maintenance?update+maintenanceWarning:
     uncertain+mayStart),true);
   window.scrollTo(0,0);
   controls();
@@ -687,9 +688,9 @@ el('upload').onclick=()=>{
     if (session!==c) return;
     const ok=xhr.status===200 && xhr.responseText==='restart';
     reset();
-    notice(ok?'签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。':
-      '更新未确认，请勿断电或重复提交。先在本机核对更新状态和引导结果。',!ok);
-    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
+    // A lost reply does not end maintenance. Keep the warning from reset().
+    if (ok) notice('签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。');
+    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'请先在本机核对更新和引导结果。');
   };
   xhr.send(file);
 };

@@ -227,7 +227,7 @@ async function replay(browser,width,failedUpload=false) {
     if (failedUpload) {
       await page.locator('#notice').filter({hasText:'更新未确认'}).waitFor();
       assert.doesNotMatch(await page.innerText('#guard'),/手动重启|启动槽已提交|签名已通过/);
-      assert.match(await page.innerText('#guard'),/请勿断电/);
+      assert.match(await page.innerText('#guard'),/会话.*输出未知.*手机无法停止.*更新未确认.*请勿断电、重启、清网或重复上传/);
       assert(await page.isDisabled('#upload'));
     } else {
       await page.locator('#progress').filter({hasText:'启动槽已提交，首启失败时尝试回滚'}).waitFor();
