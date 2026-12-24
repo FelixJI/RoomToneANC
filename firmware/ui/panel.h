@@ -59,6 +59,18 @@ struct DisplayCount {
     }
 };
 
+// Eight characters leave room for the history footer. One 8 ms block
+// displays as 0.01 s. Long runs use whole seconds and the same count cap.
+struct DisplaySeconds {
+    char text[9]{};
+    explicit DisplaySeconds(Sample samples) {
+        if (samples / 16000 >= 99999)
+            std::snprintf(text, sizeof text, "%s", DisplayCount(samples / 16000).text);
+        else
+            std::snprintf(text, sizeof text, "%.2f", double(samples) / 16000);
+    }
+};
+
 inline const char* outcome(const Frame& f) {
     switch (f.feedback) {
     case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak and retry"
@@ -167,18 +179,21 @@ inline Text render(const Frame& frame) {
     const auto reason = s.reason ? s.reason : "";
     const DisplayCount events(a.events), drops(a.drops), faults(a.faults);
     if (frame.choice == Choice::History) {
-        char point[64] = "--";
+        // History points are confirmed peaks (95–105 Hz). The range, drift
+        // and mic level (-200 dBFS floor) each fit on two short lines.
+        char point[40] = "--";
         if (s.past.valid)
             std::snprintf(point, sizeof point, "%s %.2f Hz\nMic %.1f dBFS",
                           s.past.external ? "Ext" : "Mic", s.past.hz, s.past.mic_db);
-        char range[64] = "--";
+        char range[40] = "--";
         if (a.total)
             std::snprintf(range, sizeof range, "%.2f..%.2f Hz\nDrift %+.3f Hz", a.low, a.high, a.drift);
         std::snprintf(text.lines, sizeof text.lines,
-                      "%s%s%.16s%s\nHistory -%u/%u\n%s\n%s\nEvents %s\nNow %.2f s\nSum %.2f s\nDrop %s Fault %s",
+                      "%s%s%.16s%s\nHistory -%u/%u\n%s\n%s\nLock runs %s\nNow %ss\nSum %ss\nCand only %ss\nDrop %s Fault %s",
                       mode, s.mode == Mode::Locked ? " " : "", s.mode == Mode::Locked ? reason : "", next_step(frame),
                       s.age, unsigned(a.count), point, range, events.text,
-                      double(a.current)/16000, double(a.total)/16000, drops.text, faults.text);
+                      DisplaySeconds(a.current).text, DisplaySeconds(a.total).text,
+                      DisplaySeconds(a.candidate_only).text, drops.text, faults.text);
         return text;
     }
     char data[112] = "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --";
@@ -188,14 +203,17 @@ inline Text render(const Frame& frame) {
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
     const auto message = outcome(frame);
+    char candidates[24] = "";
+    if (s.mode == Mode::Listening && frame.choice == Choice::Status && !message)
+        std::snprintf(candidates, sizeof candidates, "\nCand only %ss", DisplaySeconds(a.candidate_only).text);
     std::snprintf(text.lines, sizeof text.lines,
-                  "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nEvents %s\nDrop %s Fault %s%s",
+                  "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nLock runs %s%s\nDrop %s Fault %s%s",
                   mode, window, message ? "" : "> ", message ? message : action,
                   std::strcmp(reason, "ok") == 0 ? "Tone detected" :
                   std::strcmp(reason, "peak_check") == 0 ? "Checking peaks" :
                   std::strcmp(reason, "ambiguous") == 0 ? "Unclear peak" : reason,
                   data, s.calibrated ? "Y" : "N",
-                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text,
+                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text, candidates,
                   drops.text, faults.text, next_step(frame));
     return text;
 }

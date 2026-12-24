@@ -543,9 +543,14 @@ public:
         if constexpr (collect) {
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
             if (clear) trends_.clear(now, drops_);
-            if (mode_ != Mode::Muted)
-                trends_.update(now, status.valid, status.hz, status.relative_db, status.external, drops_,
+            if (mode_ != Mode::Muted) {
+                const bool checking = status.candidate && !status.verifying &&
+                    (mode_ == Mode::Listening || mode_ == Mode::Waiting || mode_ == Mode::Recur);
+                const auto peak = status.valid ? ui::PeakState::Confirmed :
+                                  checking ? ui::PeakState::Candidate : ui::PeakState::None;
+                trends_.update(now, peak, status.hz, status.relative_db, status.external, drops_,
                                mode_ == Mode::Locked, reason_ && std::strcmp(reason_, "stop") == 0);
+            }
             status.summary = trends_.summary();
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);

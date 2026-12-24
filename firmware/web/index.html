@@ -66,7 +66,8 @@ dl,.choices,.charts,.columns{display:grid;gap:14px;grid-template-columns:1fr 1fr
 dl{grid-template-columns:repeat(4,1fr);margin-top:14px}
 .metrics{border-top:1px solid var(--line);margin-top:0;padding-top:14px}
 dd{margin:2px 0 0;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-#db,#peak,#version,#raw,#current,#duration{font-family:var(--mono)}
+#db,#peak,#version,#raw,#current,#duration,#candidateOnly{font-family:var(--mono)}
+#candidateOnly{color:var(--ink);overflow-wrap:anywhere}
 #version{font-size:.85rem}
 .choices{margin-top:12px;grid-template-columns:repeat(4,1fr);gap:8px}
 .choices button{padding-inline:5px}
@@ -158,17 +159,18 @@ footer{padding-block:16px 32px;font-size:.8rem;text-align:center;color:var(--mut
     </section>
     <section class="readings" aria-label="监听趋势">
       <div class="row"><h2>本次监听</h2><button type="button" id="export">导出匿名摘要</button></div>
+      <dl>
+        <div><dt>连续锁定段数</dt><dd id="events">—</dd></div>
+        <div><dt>本段锁定</dt><dd id="current">—</dd></div>
+        <div><dt>累计锁定</dt><dd id="duration">—</dd></div>
+        <div><dt>故障次数</dt><dd id="faults">—</dd></div>
+      </dl>
+      <p class="note">仅候选累计 <strong id="candidateOnly">—</strong>。包含锁定前的复核时间，不能用来推算嗡声时长。校准或失锁会分段，同一次嗡声可能有多段锁定。</p>
       <div class="charts">
         <figure><figcaption>主频走势 <span>95–105 Hz</span></figcaption><svg id="freq" class="trend" viewBox="0 0 320 80" role="img" aria-label="主频趋势图"></svg></figure>
         <figure><figcaption>麦克风相对电平 <output id="db">—</output></figcaption><svg id="level" class="trend" viewBox="0 0 320 80" role="img" aria-label="相对电平趋势图"></svg></figure>
       </div>
-      <p class="note">最近 16 个记录点从左到右排列，缺测留空。主频来源变化处断开。控制时麦克风读数是残差，dBFS 不能证明实际降噪。摘要不含声音、设备标识或精确时间。</p>
-      <dl>
-        <div><dt>事件次数</dt><dd id="events">—</dd></div>
-        <div><dt>本次连续锁定</dt><dd id="current">—</dd></div>
-        <div><dt>累计锁定</dt><dd id="duration">—</dd></div>
-        <div><dt>故障次数</dt><dd id="faults">—</dd></div>
-      </dl>
+      <p class="note">最近 16 个记录点从左到右排列，缺测留空。主频来源变化处断开。控制时麦克风读数是残差，dBFS 不能证明实际降噪。导出不含候选时长、声音、设备标识或精确时间。</p>
     </section>
     <div class="columns">
       <section>

@@ -98,6 +98,10 @@ int main(int argc,char** argv) {
             owner.step(samples,true,false);
             assert(port.enabled && wire.pin);
             advance();
+            // The candidate disappears before the first paired read.
+            prior.estimate.reason="stabilizing";
+            tick();
+            prior.estimate.reason="silence";
         } else if(op=="pair") {
             if(!wire.pin) {
                 owner.step(samples,false,true);

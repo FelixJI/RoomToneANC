@@ -38,7 +38,41 @@ void guidance(Board& board, bool atom) {
     }
 }
 
+void listen(bool atom) {
+    ui::Frame f{};
+    f.lit=true;
+    f.button=atom;
+    auto& s=f.status;
+    s.mode=ui::Mode::Listening;
+    s.hz=104.99f; s.relative_db=-200; s.prominence_db=180; s.confidence=1;
+    s.valid=s.candidate=s.calibrated=true;
+    s.reason="ok";
+    s.summary.faults=s.summary.events=UINT64_MAX;
+    s.summary.drops=UINT32_MAX;
+    for (auto feedback : {ui::Feedback::None,ui::Feedback::NoPeak,ui::Feedback::NoCal}) {
+        f.feedback=feedback;
+        for (auto duration : {ui::Sample(128),ui::Sample(99998)*16000,ui::Sample(UINT64_MAX)}) {
+            s.summary.candidate_only=duration;
+            auto t=ui::render(f);
+            web::show_pin(f,t,10000001);
+            assert(std::strstr(t.lines,"Pair 10000000") && std::strstr(t.lines,"Fault 9999999+"));
+            if (feedback==ui::Feedback::None) {
+                const char* value=duration==128 ? "0.01s" : duration==UINT64_MAX ? "9999999+s" : "99998.00s";
+                assert(std::strstr(t.lines,"Cand only ") && std::strstr(t.lines,value));
+            } else {
+                assert(!std::strstr(t.lines,"Cand only ") && std::strstr(t.lines,"blocked"));
+            }
+#if ROOMTONE_LAUNCHER
+            if (!atom) assert(std::strstr(t.lines,"Esc to stop and lock"));
+#endif
+            assert(ui::raster(t.lines,atom?128:240,atom?128:135,[](auto,auto,auto){return true;}));
+        }
+    }
+}
+
 int main() {
+    listen(true);
+    listen(false);
     ui::Atom atom;
     ui::Adv adv;
     guidance(atom,true);

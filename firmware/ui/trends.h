@@ -8,8 +8,11 @@ struct Point {
     float hz{}, mic_db{};
 };
 
+// The same block cannot contribute to both clocks.
+enum class PeakState { None, Candidate, Confirmed };
+
 struct Summary {
-    std::uint64_t events{}, current{}, total{}, on{}, off{}, faults{}, evicted{}, ended{};
+    std::uint64_t events{}, current{}, total{}, candidate_only{}, on{}, off{}, faults{}, evicted{}, ended{};
     std::uint32_t drops{}, count{};
     float low{}, high{}, drift{};
 };
@@ -41,7 +44,7 @@ public:
         epoch_ = now;
         baseline_ = drops;
     }
-    void update(Clock now, bool valid, float hz, float mic_db, bool external,
+    void update(Clock now, PeakState peak, float hz, float mic_db, bool external,
                 std::uint32_t drops, bool locked, bool manual = false) {
         if (!initialized_) clear(now, drops);
         if (seen_ && now - prev_ != 128) finish(prev_ + 128);
@@ -50,7 +53,9 @@ public:
         if (fault && !locked_) ++s_.faults;
         locked_ = fault;
         s_.drops = drops - baseline_;
-        valid = valid && !locked && std::isfinite(mic_db) && hz >= 95 && hz <= 105;
+        if (peak == PeakState::Candidate && !locked) s_.candidate_only += 128;
+        const bool valid = peak == PeakState::Confirmed && !locked &&
+                           std::isfinite(mic_db) && hz >= 95 && hz <= 105;
         if (valid) {
             if (!s_.current) {
                 ++s_.events;
