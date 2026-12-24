@@ -2,12 +2,12 @@
 
 Output goes to stdout, or with --output to a new file created exclusively inside the
 system temporary directory. Existing files, docs/ and measurements.csv are never written.
-Exit codes: 0 computed (verdict is printed, simulated only); 1 rejected input (missing,
-duplicate, unknown or sensitive column, ragged row, mixed configuration, unparsable record,
-real-pass claim, non-anonymous field); 2 usage error (including a repeated --board, --issue
-or --commit) or refused output path.
-Rejections never echo cell values, configuration values or file system paths; a rejected
---retest record is located by its input index only.
+Exit 0 means the calculation finished. Check the simulated verdict separately.
+Exit 1 means rejected input, including duplicate --commit or --recovery in report.
+Exit 2 means a usage error or a refused output path. In bench, specifying --board,
+--issue or --commit more than once is a usage error.
+Rejections never echo cell values, configuration values or file system paths.
+A rejected --retest record is located by its input index only.
 """
 import argparse
 import csv
