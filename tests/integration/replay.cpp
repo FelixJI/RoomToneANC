@@ -89,8 +89,8 @@ void action_feedback() {
                     require(screen.find(c.action)!=std::string::npos,"missing action outcome");
                     require(screen.find(c.hint)!=std::string::npos,"missing next step");
                     if (!denied)
-                        require(screen.find(atom?"Press key":"Esc")!=std::string::npos &&
-                                screen.find(atom?"Esc":"Press key")==std::string::npos,"wrong exit");
+                        require(screen.find(atom?"Screen key":"Esc")!=std::string::npos &&
+                                screen.find(atom?"Esc":"Screen key")==std::string::npos,"wrong exit");
                     if (scenario=="uncalibrated")
                         require(screen.find("100.00 Hz Mic")!=std::string::npos,"lost live lock");
                 }

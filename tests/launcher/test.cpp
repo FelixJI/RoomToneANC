@@ -71,7 +71,7 @@ bool release() {
     return ok && fail != 6;
 }
 
-void reentry() {
+void reentry(bool escape) {
     static_assert(ui::Adv::capabilities.launcher_exit && !ui::Atom::capabilities.launcher_exit);
     Lifecycle app;
     Guard<ui::Adv> g;
@@ -79,15 +79,28 @@ void reentry() {
     s.ready = s.keys_released = s.path_verified = true;
     Dispatch d{};
     Result done{};
-    for (unsigned i = 0; i <= 70; ++i) {
+    const unsigned end = escape ? 128 : 70;
+    bool wait_drawn = false;
+    for (unsigned i = 0; i <= end; ++i) {
         s.key = i == 5 ? 143 : i == 6 ? 15 : i == 65 ? 195 : i == 66 ? 67 : 0;
-        s.reboot = i == 70;
+        if (escape && i == end) s.key = 129;
+        s.reboot = !escape && i == 70;
         app.tick(g, i * block, s, &done, d);
         done.first = i * block;
         done.session = d.ticket.session;
         done.calibrated = true; // inject compatible session from the calibration owner
         s.displayed = d.draw ? d.frame.revision : 0;
         if (i == 69) assert(g.calibrated() && g.mode() == Mode::Waiting && g.snapshot().grants == 1);
+        if (escape && i>69 && d.draw && g.mode()==Mode::Waiting) {
+            wait_drawn = true;
+            const auto text = ui::render(d.frame);
+            assert(std::strstr(text.lines,"Esc to stop") && !std::strstr(text.lines,"cancel"));
+        }
+    }
+    if (escape) {
+        assert(wait_drawn && g.mode()==Mode::Locked && !g.calibrated() && std::string(g.reason())=="stop" &&
+               !g.summary().faults && d.output==audio::Block{} && !d.ticket.enable && !d.exit_requested);
+        return;
     }
     assert(g.mode() == Mode::Muted && !g.calibrated() && !g.snapshot().grants &&
            !d.ticket.enable && d.output == audio::Block{} && app.view().revoke);
@@ -231,7 +244,8 @@ void replay() {
 }
 
 int main() {
-    reentry();
+    reentry(false);
+    reentry(true);
     const auto before = sentinels;
     for (fail = 0; fail <= 13; ++fail) {
         replay();

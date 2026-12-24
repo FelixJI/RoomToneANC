@@ -294,7 +294,13 @@ void trends_ui() {
     s.mode = Mode::Recur;
     s.remaining = 21;
     assert(adv.frame(12000, s, f));
-    assert(std::string(render(f).lines).find("Recur 21s") == 0);
+    const std::string recurring=render(f).lines;
+    assert(recurring.find("Recur 21s once") == 0);
+#if ROOMTONE_LAUNCHER
+    assert(recurring.find("Esc to stop and lock")!=std::string::npos);
+#else
+    assert(recurring.find("Esc to cancel")!=std::string::npos);
+#endif
     s.mode = Mode::Listening;
     s.past = {true, true, 99.5f, -18};
     s.summary.count = 2;

@@ -48,9 +48,19 @@ struct Text {
     char lines[256]{};
 };
 
+// Keep room for the ADV diagnostic footer and the Atom pairing line.
+struct DisplayCount {
+    char text[9]{};
+    explicit DisplayCount(std::uint64_t value) {
+        if (value > 9999999) std::snprintf(text, sizeof text, "9999999+");
+        else std::snprintf(text, sizeof text, "%u", unsigned(value));
+    }
+};
+
 inline const char* outcome(const Frame& f) {
     switch (f.feedback) {
-    case Feedback::NoPeak: return "Cal blocked\nWait for stable peak";
+    case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak and retry"
+                                                : "Cal blocked\nWait for stable peak";
     case Feedback::NoCal: return f.repeat ? "Repeat blocked\nCalibrate first" : "Single blocked\nCalibrate first";
     case Feedback::Frequency: return f.repeat ? "Repeat blocked\nHz changed: check cal" : "Single blocked\nHz changed: check cal";
     case Feedback::Cancelled: return "Wait cancelled";
@@ -63,16 +73,32 @@ inline const char* next_step(const Frame& f) {
     const auto& s = f.status;
     switch (s.mode) {
     case Mode::Controlling: case Mode::Calibrating: case Mode::Withdraw:
-        return f.button ? "\nPress key to stop" : "\nEsc to stop";
+        return f.button ? "\nScreen key to stop" : "\nEsc to stop";
     case Mode::Waiting: case Mode::Recur:
-        return f.button ? "\nPress key to cancel" : "\nEsc to cancel";
+#if ROOMTONE_LAUNCHER
+        if (!f.button) return "\nEsc to stop and lock";
+#endif
+        return f.button ? "\nScreen key to cancel" : "\nEsc to cancel";
     case Mode::Locked:
-        if (f.choice == Choice::Status)
-            return f.button ? "\nCheck cause first\nTap for reset menu" : "\nCheck cause first\n4 selects reset";
+        if (f.choice == Choice::History) return "\n4 selects reset";
+        if (f.choice == Choice::Status) {
+            if (f.button) return "\nCheck cause first\nTap for reset menu";
+#if ROOMTONE_LAUNCHER
+            return "\nCheck cause first\n4 selects reset\n9 selects exit";
+#else
+            return "\nCheck cause first\n4 selects reset";
+#endif
+        }
         break;
     case Mode::Listening:
-        if (f.choice == Choice::Status)
-            return f.button ? "\nTap for menu" : "\n2 Cal 3 Once 6 Repeat";
+        if (f.choice == Choice::Status) {
+            if (f.button) return "\nTap screen key";
+#if ROOMTONE_LAUNCHER
+            return "\n2 Cal 3 Once 6 Repeat\nEsc to stop and lock";
+#else
+            return "\n2 Cal 3 Once 6 Repeat";
+#endif
+        }
         if (f.choice == Choice::Calibrate && !s.valid)
             return "\nWait for stable peak\nProbe may sound";
         if ((f.choice == Choice::Enable || f.choice == Choice::Continuous) && !s.calibrated)
@@ -127,6 +153,8 @@ inline Text render(const Frame& frame) {
     }
     const auto& s = frame.status;
     const auto& a = s.summary;
+    const auto reason = s.reason ? s.reason : "";
+    const DisplayCount events(a.events), drops(a.drops), faults(a.faults);
     if (frame.choice == Choice::History) {
         char point[64] = "--";
         if (s.past.valid)
@@ -136,10 +164,10 @@ inline Text render(const Frame& frame) {
         if (a.total)
             std::snprintf(range, sizeof range, "%.2f..%.2f Hz\nDrift %+.3f Hz", a.low, a.high, a.drift);
         std::snprintf(text.lines, sizeof text.lines,
-                      "History -%u/%u\n%s\n%s\nEvents %llu\nNow %.2f s\nSum %.2f s\nDrop %u Fault %llu%s",
-                      s.age, unsigned(a.count), point, range, (unsigned long long)a.events,
-                      double(a.current)/16000, double(a.total)/16000, unsigned(a.drops), (unsigned long long)a.faults,
-                      next_step(frame));
+                      "%s%s%.16s%s\nHistory -%u/%u\n%s\n%s\nEvents %s\nNow %.2f s\nSum %.2f s\nDrop %s Fault %s",
+                      mode, s.mode == Mode::Locked ? " " : "", s.mode == Mode::Locked ? reason : "", next_step(frame),
+                      s.age, unsigned(a.count), point, range, events.text,
+                      double(a.current)/16000, double(a.total)/16000, drops.text, faults.text);
         return text;
     }
     char data[112] = "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --";
@@ -147,15 +175,14 @@ inline Text render(const Frame& frame) {
         std::snprintf(data, sizeof data, "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
                       s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence);
     char window[24] = "";
-    if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us", s.remaining);
+    if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
     const auto message = outcome(frame);
-    const auto reason = s.reason ? s.reason : "";
     std::snprintf(text.lines, sizeof text.lines,
-                  "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nEvents %llu\nDrop %u Fault %llu%s",
+                  "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nEvents %s\nDrop %s Fault %s%s",
                   mode, window, message ? "" : "> ", message ? message : action,
                   std::strcmp(reason, "ok") == 0 ? "Tone detected" : reason, data, s.calibrated ? "Y" : "N",
-                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", (unsigned long long)a.events,
-                  unsigned(a.drops), (unsigned long long)a.faults, next_step(frame));
+                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text,
+                  drops.text, faults.text, next_step(frame));
     return text;
 }
 
