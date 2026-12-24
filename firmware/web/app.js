@@ -185,6 +185,12 @@ function validQuietWait(s) {
   if (s.afterQuiet!==true || s.mode!=='wait' || s.single || !s.cal || s.output ||
       s.external || s.pending || s.remaining || s.outcome!==undefined ||
       (s.verifying!==undefined && s.verifying!==false)) return false;
+  // Withdrawal ended at least one lock. A live lock, if any, started
+  // later. Use whole 8 ms blocks to reject impossible totals only.
+  const ended=s.events-(s.valid?1:0);
+  if (ended<1 || !knownDuration(s.current) || !knownDuration(s.duration) ||
+      s.valid!==(s.current>0) ||
+      Math.round(s.duration*1000)-Math.round(s.current*1000)<ended*8) return false;
   switch (s.reason) {
     case 'quiet': return !s.candidate && !s.valid;
     case 'wait': return !s.valid || s.candidate;

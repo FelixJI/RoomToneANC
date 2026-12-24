@@ -80,7 +80,7 @@ async function replay(browser,width,failedUpload=false) {
   page.setDefaultTimeout(5500);
   await page.goto('https://room.test/');
   const good={...s};
-  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,afterQuiet:true},
+  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,current:0,afterQuiet:true},
                 width<500?{target:'adv-update'}:{version:failedUpload?'a16-test':'LNC-fixture'});
   await page.fill('#code',pin);
   await page.click('#pair button');
@@ -582,6 +582,7 @@ async function delayedReplies(browser) {
   assert(await button('continuous').isDisabled());
   await visibleStop();
   assert.doesNotMatch(await page.textContent('#explain'),/已撤出/); // legacy snapshot
+  s.current=0;
   const priorWait={...s};
   s.afterQuiet=true;
   const paused=page.locator('#explain').filter({hasText:'已撤出控制'});
@@ -590,19 +591,23 @@ async function delayedReplies(browser) {
   assert.match(await page.textContent('#reason'),/双音/);
   assert(await button('cancel').isEnabled());
   await visibleStop();
-  Object.assign(s,{reason:'frequency',valid:true,hz:93});
+  Object.assign(s,{reason:'frequency',valid:true,current:.008,hz:93});
   await page.locator('#reason').filter({hasText:'主频与校准不匹配'}).waitFor();
   assert.match(await paused.textContent(),/取消.*核对.*自动渐入/);
   assert.equal(await page.textContent('#hz'),'93.00 Hz');
-  Object.assign(s,{reason:'wait',candidate:false,valid:false,hz:0});
+  assert.equal(await page.textContent('#current'),'0.01 秒');
+  Object.assign(s,{reason:'wait',candidate:false,valid:false,current:0,hz:0});
   await page.locator('#reason').filter({hasText:'等待符合'}).waitFor();
+  assert.equal(await page.textContent('#current'),'0.00 秒');
   const waiting={...s};
+  const locked={reason:'frequency',candidate:true,valid:true,hz:93,current:.008};
   for (const bad of [{afterQuiet:1},{single:true},{cal:false},{mode:'withdraw',reason:'source_lost'},
                      {board:'Cardputer ADV',version:'ADV-test'},{board:'Cardputer ADV',version:'adv-test',afterQuiet:false},
                      {version:'a16-other'},{target:'ADV-other'},
                      {remaining:3},{reason:'frequency'},{reason:'recheck'},
-                     {reason:'ambiguous',valid:true,candidate:true,hz:93},{reason:'quiet',valid:true,hz:93},
-                     {reason:'frequency',valid:true,hz:93}]) {
+                     {...locked,reason:'ambiguous'},{...locked,reason:'quiet'},{...locked,candidate:false},
+                     {current:8},{events:0,duration:0},{events:0},{duration:0},{duration:.009},
+                     {...locked,current:0},{...locked,duration:.008},{...locked,events:1},{events:4000}]) {
     Object.assign(s,bad);
     await page.waitForSelector('#stale');
     assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
