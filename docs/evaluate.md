@@ -76,7 +76,7 @@
 `bench --retest` 的 `stop_checks` 和 `report` 对应形态的每条 bench 记录将触发点作为相对零点。
 
 - `last_before_offset` 与 `last_offset` 分别是两个非零点减去 trigger 的结果。负数表示早于触发。
-- `delay_samples` 是 zero 减去 trigger，`limit_samples` 是上限。无法计算的间隔显示 null。复检仅给出间隔和数字检查结论，不回显原始时钟起点。工具不能判断输入采用了什么时钟，禁止填入绝对时间。
+- `delay_samples` 是 zero 减去 trigger，`limit_samples` 是上限。无法计算的间隔显示 null。复检不回显时钟起点。为防止时钟与零占位混填后泄露原数，报告只显示从触发前 128 点到触发后 32000 点的间隔，超出范围的字段显示 null 并列入 `hidden_offsets`。判定始终使用原值和各自的期限。工具不能判断输入采用了什么时钟，禁止填入绝对时间。
 
 缺前序活动证据会让 V5 和 V10 缺证据。时序矛盾或超限优先判 FAIL，其他缺项同时保留。单项时序合格不能覆盖同一次复检的其他失败或实测缺口。
 

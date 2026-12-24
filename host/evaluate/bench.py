@@ -315,11 +315,18 @@ def assess(data, commit=None):
         delay = zero - trigger if trigger is not None and zero is not None else None
         if delay is not None and not 0 <= delay <= limit:
             failures.append(f"{kind} 归零不在触发后 0–{limit} 样本内")
-        # Include intervals, never copy a supplied clock origin to the report.
-        stop_checks[kind] = dict(
-            last_before_offset=prior - trigger if prior is not None and trigger is not None else None,
-            last_offset=last - trigger if last is not None and trigger is not None else None,
-            delay_samples=delay, limit_samples=limit, verdict=checkpoint("V5"))
+        # A clock mixed with a zero sentinel can leak through subtraction.
+        # Bound only the displayed offsets to the widest V5 observation window.
+        offsets = dict(last_before_offset=prior, last_offset=last, delay_samples=zero)
+        hidden = []
+        for key, sample in offsets.items():
+            distance = sample - trigger if sample is not None and trigger is not None else None
+            if distance is not None and not -BLOCK <= distance <= 2 * RATE:
+                hidden.append(key)
+                distance = None
+            offsets[key] = distance
+        stop_checks[kind] = dict(**offsets, hidden_offsets=hidden, limit_samples=limit,
+                                 verdict=checkpoint("V5"))
     # V10 requires V5 even when the independent fault checks succeeded.
     gates["V10"] = min(gates["V5"], gates["V10"], key=VERDICTS.index)
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"

@@ -921,6 +921,29 @@ class OfflineReport(unittest.TestCase):
                     self.assertEqual(entry["gates"][gate]["simulated"], "SIMULATED_PASS")
             self.assertEqual(variants["adv"]["bench"][0]["stop_checks"]["fault"]["delay_samples"], 1601)
 
+    def test_retest_does_not_echo_a_mixed_clock(self):
+        data = self.complete()
+        data["stops"]["emergency"] = dict(trigger=1234567890, last=0, zero=1234567890)
+        data["stops"]["fault"] = dict(trigger=0, last=1234567889, zero=1234567890)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            for cmd in (("bench", "--board", bench.ADV, "--issue", "#16", "--retest", str(path)),
+                        ("report", "--bench", "adv", str(path))):
+                run = cli(*cmd, "--commit", self.commit)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertNotIn("12345678", run.stdout + run.stderr)
+                result = json.loads(run.stdout)
+                if cmd[0] == "report":
+                    result = result["variants"]["adv"]["bench"][0]
+                self.assertEqual(result["verdict"], "FAIL")
+                stop = result["stop_checks"]
+                self.assertEqual(stop["emergency"]["verdict"], "EVIDENCE_MISSING")
+                self.assertIn("last_offset", stop["emergency"]["hidden_offsets"])
+                self.assertEqual(stop["fault"]["verdict"], "FAIL")
+                self.assertIn("delay_samples", stop["fault"]["hidden_offsets"])
+                self.assertIsNone(stop["fault"]["delay_samples"])
+
     def test_report_cli(self):
         with TemporaryDirectory() as tmp:
             recovery = Path(tmp) / "recovery.json"
