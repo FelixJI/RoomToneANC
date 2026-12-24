@@ -4,8 +4,9 @@ Verdicts are simulated only: FAIL, EVIDENCE_MISSING or SIMULATED_PASS. They neve
 close a real field goal. Invalid groups are retained in the report, never dropped.
 """
 from collections import Counter
+from sys import float_info
 
-from .attenuation import MissingField, attenuation, median
+from .attenuation import BAND_HZ, MissingField, attenuation, median
 
 CONFIG = ("板型", "固件提交", "校准代号", "音量档")
 POSITION = "测点"
@@ -13,7 +14,7 @@ EVENT = "事件代号"
 GROUP_KEY = (*CONFIG, POSITION, EVENT, "组号")
 MIN_GROUPS = 3
 MIN_EVENTS = 2
-CAL_TOLERANCE_HZ = 0.05  # Control::tolerance_hz, independent of center rounding
+CAL_TOLERANCE_HZ = 0.05 + BAND_HZ[1] * float_info.epsilon  # Binary64 rounding in Control::matches
 TARGET_MEDIAN_DB = 6.0
 TARGET_GROUP_DB = 3.0
 NEIGHBOR_MAX_RISE_DB = 3.0
@@ -92,7 +93,13 @@ def _frequency_conflict(results):
     # the full intersection. Break ties by group key, independent of CSV order.
     low = min(valid, key=lambda g: (max(g["off_peaks_hz"]), g["key"]))
     high = max(valid, key=lambda g: (min(g["off_peaks_hz"]), g["key"]))
-    if min(high["off_peaks_hz"]) - max(low["off_peaks_hz"]) <= 2 * CAL_TOLERANCE_HZ + EPS:
+    left, right = max(low["off_peaks_hz"]), min(high["off_peaks_hz"])
+    if left >= right:
+        return []
+    # For disjoint ranges the nearest binary64 midpoint minimizes the larger
+    # distance. Test both offsets, since they need not round symmetrically.
+    midpoint = (left + right) / 2
+    if max(midpoint - left, right - midpoint) <= CAL_TOLERANCE_HZ:
         return []
     return [dict(point=g["key"][4], event=g["key"][5], group=g["key"][6],
                  off_peaks_hz=g["off_peaks_hz"]) for g in (low, high)]

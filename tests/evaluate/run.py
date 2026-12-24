@@ -224,6 +224,15 @@ class Groups(unittest.TestCase):
         chain = [peaks(r, (93, 93.08, 93.16)[i // 4]) for i, r in enumerate(qualified_set())]
         self.assertEqual(summarize(chain)["verdict"], "EVIDENCE_MISSING")
 
+    def test_shared_frequency_matches_controller_rounding_at_both_ends(self):
+        # At the nearest representable midpoint, the two offsets can differ.
+        # Rounding the total separation alone misses the second rejection.
+        for hz, action in ((93.1, "POSSIBLE"), (93.10000000000002, "POSSIBLE"),
+                           (93.1000000005, "RECHECK"), (93.10000000000004, "RECHECK")):
+            with self.subTest(hz=hz):
+                rows = [peaks(r, 93 if r["测点"] == "P0" else hz) for r in qualified_set()]
+                self.assertEqual(summarize(rows)["action"], action)
+
     def test_right_neighbor_alone_can_break_frequency_agreement(self):
         rows = [peaks(r, 93) for r in qualified_set()]
         right = [peaks(r, 100) if r["测点"] == "PR" else r for r in rows]
