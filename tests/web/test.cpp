@@ -118,8 +118,13 @@ void exercise(bool launcher) {
     assert(hit("POST","/command","stop","7")==204);
     tick(true);
     assert(guard.mode()==Mode::Locked && !port.pending() && guard.snapshot().grants==1);
+    assert(hit("POST","/command","maintain","8")==403);
+    assert(hit("GET","/state")==200 && std::strstr(res.body,R"("next":9,)"));
+    assert(hit("POST","/command","stop","9")==204);
+    tick();
+    assert(guard.mode()==Mode::Locked && !guard.summary().faults);
     now += 300*second;
-    assert(hit("POST","/command","single","8")==403);
+    assert(hit("POST","/command","single","10")==403);
     web.revoke();
     assert(hit("GET","/state")==403);
     code=web.pair(now);

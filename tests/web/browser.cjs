@@ -26,12 +26,13 @@ async function tls() {
   } finally { server.close(); }
 }
 
-async function replay(browser,width) {
+async function replay(browser,width,failedUpload=false) {
   const page=await browser.newPage({viewport:{width,height:844}});
   let token=crypto.randomBytes(24).toString('hex');
   const pin=String(crypto.randomInt(10000000,100000000));
   const calls=[];
-  let uploads=0;
+  let uploads=0, finishUpload;
+  const uploading=new Promise(resolve=>{finishUpload=resolve;});
   let offline=false, delay=false, sendLate, signalHeld;
   const held = new Promise(resolve=>{signalHeld=resolve;});
   const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
@@ -57,7 +58,7 @@ async function replay(browser,width) {
       assert.equal(width,1280);
       assert.equal(req.postDataBuffer().length,4096);
       ++uploads;
-      return route.fulfill({body:'restart'});
+      return uploading.then(()=>route.fulfill({status:failedUpload?503:200,body:'restart'}));
     }
     if (url.pathname==='/state') {
       if (s.reboot) return route.fulfill({status:403});
@@ -164,7 +165,18 @@ async function replay(browser,width) {
     await page.locator('#notice').filter({hasText:'确认'}).waitFor();
     s.maintenance=true;
     await page.click('#upload');
-    await page.locator('#progress').filter({hasText:'启动槽已提交'}).waitFor();
+    await page.locator('#notice').filter({hasText:'请勿断电'}).waitFor();
+    assert.equal(await page.textContent('#output'),'未知');
+    assert.doesNotMatch(await page.textContent('#desk'),/手动重启/);
+    finishUpload();
+    if (failedUpload) {
+      await page.locator('#notice').filter({hasText:'更新未确认'}).waitFor();
+      assert.doesNotMatch(await page.textContent('#desk'),/手动重启|启动槽已提交/);
+      assert(await page.isDisabled('#upload'));
+    } else {
+      await page.locator('#progress').filter({hasText:'启动槽已提交'}).waitFor();
+      assert.match(await page.textContent('#notice'),/手动重启/);
+    }
     assert.equal(uploads,1);
   }
   await page.close();
@@ -180,7 +192,13 @@ async function delayedReplies(browser) {
     mode:'listen',single:false,cal:true,output:false,valid:true,hz:100,db:-22,confidence:.97,
     events:2,duration:31,current:8,drops:0,faults:0,limit:0,reason:'ok',history:[[100,-22,0]]};
   let session = 0, revoke = false, offline = false, holdState, holdCommand, conflict = false;
-  let upload = false;
+  let upload=false, dropped=false, next=1;
+  // Waiting for the next request proves the prior poll finished handling the response.
+  async function consumePending() {
+    const reply=await page.waitForResponse(r=>r.url().endsWith('/state') && r.status()===200);
+    assert.equal((await reply.json()).pending,true);
+    await page.waitForRequest(r=>r.url().endsWith('/state'));
+  }
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   function gate() {
@@ -197,12 +215,15 @@ async function delayedReplies(browser) {
     if(url.pathname==='/') return route.fulfill({path:'firmware/web/index.html'});
     if(url.pathname==='/app.js') return route.fulfill({path:'firmware/web/app.js'});
     if(url.pathname==='/favicon.ico') return route.fulfill({status:204});
-    if(url.pathname==='/pair') return route.fulfill({body:String(++session).repeat(48)});
+    if(url.pathname==='/pair') {
+      next=1;
+      return route.fulfill({body:String(++session).repeat(48)});
+    }
     assert.equal(req.headers()['x-session'],String(session).repeat(48));
     if(url.pathname==='/state') {
       if (revoke) return route.fulfill({status:403});
       if (offline) return route.abort();
-      const json={...s,next:1+commands.filter(c=>c.session===session).length};
+      const json={...s,next};
       if (holdState) { const hold=holdState; holdState=null; await hold.wait(); }
       return route.fulfill({json});
     }
@@ -210,7 +231,9 @@ async function delayedReplies(browser) {
     assert.equal(url.pathname,'/command');
     const cmd=req.postData();
     commands.push({session,cmd,seq:Number(req.headers()['x-sequence'])});
+    if (dropped) return route.abort();
     if (conflict) return route.fulfill({status:409});
+    assert.equal(commands.at(-1).seq,next++);
     if (holdCommand && cmd!=='stop') {
       const hold=holdCommand;
       holdCommand=null;
@@ -266,6 +289,30 @@ async function delayedReplies(browser) {
   assert(await button('cancel').isEnabled());
   Object.assign(s,{mode:'control',valid:true,output:true,external:true,reason:'control'});
   await page.locator('#mode').filter({hasText:'单次 · 控制'}).waitFor();
+  // Reject a mixed exclusive/active response even after requesting maintenance.
+  Object.assign(s,{mode:'listen',output:false,reason:'ok',single:false,external:false});
+  await page.waitForSelector('#prepare:enabled');
+  await page.setInputFiles('#image',{name:'fixture.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(64)});
+  await page.click('#prepare');
+  Object.assign(s,{maintenance:true,mode:'control',output:true,reason:'control',external:true});
+  await page.waitForSelector('#stale');
+  await visibleStop();
+  assert(await page.isDisabled('#upload'));
+  delete s.maintenance;
+  Object.assign(s,{mode:'listen',output:false,reason:'ok',external:false});
+  await page.waitForSelector('#prepare:enabled');
+  // The device has left listening since the last read. A denied request consumes
+  // its sequence but does not end this session or its ability to stop.
+  const denied=holdCommand=gate();
+  await page.click('#prepare');
+  await denied.started;
+  Object.assign(s,{mode:'control',output:true,reason:'control',external:true});
+  denied.release(403);
+  await page.locator('#output').filter({hasText:'是'}).waitFor();
+  await visibleStop();
+  await stop.click();
+  await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
+  assert.deepEqual(commands.slice(-2).map(c=>[c.cmd,c.seq]),[['maintain',6],['stop',7]]);
   const previous=holdCommand=gate();
   await button('listen').click();
   await previous.started;
@@ -311,20 +358,43 @@ async function delayedReplies(browser) {
   assert(await button('single').isDisabled());
   Object.assign(s,{reason:'ok',target:'atom-update'});
   await page.waitForSelector('#prepare:enabled');
+  // A reply after returning to the foreground cannot invite an old approval.
+  const slow=holdCommand=gate();
+  await button('single').click();
+  await slow.started;
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('#stale');
+  slow.release(204);
+  await page.locator('#notice').filter({hasText:'请勿确认'}).waitFor();
+  await page.waitForSelector('#stale',{state:'hidden'});
   // A conflicting stop must never replay itself or invite approval of a previous action.
   conflict=true;
   await stop.click();
   await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
   conflict=false;
   s.pending=true;
-  await page.waitForSelector('#stale');
+  await consumePending();
+  assert(await page.isVisible('#stale'));
   assert(await page.isDisabled('#prepare') && await page.isDisabled('#export'));
   assert.doesNotMatch(await page.textContent('#notice'),/确认预期操作/);
+  dropped=offline=true;
+  for (let attempt=0;attempt<2;++attempt) {
+    await stop.click();
+    await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
+  }
+  dropped=offline=false;
+  await consumePending();
+  assert(await page.isVisible('#stale'));
+  assert(await page.isDisabled('#export'));
+  await visibleStop();
+  await stop.click();
+  await page.locator('#notice').filter({hasText:'已送达'}).waitFor();
   Object.assign(s,{pending:false,mode:'locked',reason:'clipping',cal:false,valid:false,faults:1});
   await page.locator('#reason').filter({hasText:'削波'}).waitFor();
   assert.match(await page.textContent('#explain'),/排除异常/);
   assert.equal(await page.textContent('#faults'),'1');
-  assert.deepEqual(commands.filter(c=>c.session===2).map(c=>c.cmd),['stop','stop']);
+  assert.deepEqual(commands.filter(c=>c.session===2).map(c=>[c.cmd,c.seq]),
+    [['stop',1],['single',2],['stop',3],['stop',3],['stop',4],['stop',3]]);
   assert(!upload);
   assert.deepEqual(errors,[]);
   await page.close();
@@ -333,6 +403,10 @@ async function delayedReplies(browser) {
 (async()=>{
   await tls();
   const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN});
-  try { await delayedReplies(browser); for (const width of [360,1280]) await replay(browser,width); }
+  try {
+    await delayedReplies(browser);
+    for (const width of [360,1280]) await replay(browser,width);
+    await replay(browser,1280,true);
+  }
   finally { await browser.close(); }
 })().catch(err=>{console.error(err.message); process.exitCode=1;});

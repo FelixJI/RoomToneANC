@@ -181,7 +181,8 @@ function stale(c) {
 
 function receive(c,s) {
   if (s?.maintenance===true || s?.expired===true) {
-    if (!c.report?.target || c.report.variant!=='Standalone' || (s.maintenance && s.expired) ||
+    if (Object.keys(s).length!==1 || !c.maintenanceRequested ||
+        !c.report?.target || c.report.variant!=='Standalone' ||
         (c.exclusive==='expired' && s.maintenance)) throw Error();
     c.exclusive=s.expired?'expired':'maintenance';
     clearReadings();
@@ -189,13 +190,16 @@ function receive(c,s) {
     show('output','否');
     show('cal','无效');
     show('reason','已退出监听');
-    show('explain','维护期间控制不可用，核对本机状态后手动重启。');
+    show('explain','维护期间控制不可用，请核对本机和下方上传状态。');
     show('confirm','请查看下方维护区。');
-    notice(s.expired?'上传已过期，请重启':'本机已确认，请核对选定的应用镜像');
+    notice(s.expired?'上传已过期，请核对本机恢复指引':'本机已确认，请核对选定的应用镜像');
   } else {
-    if (c.exclusive || !validState(s) || (c.stopNotice && s.pending)) throw Error();
-    c.report=s;
+    if (c.exclusive || !validState(s)) throw Error();
+    // A pending action after a stop is unsafe to confirm. Its sequence still lets
+    // the user retry a lost stop explicitly, without replaying any command.
     c.seq=s.next-1;
+    if (c.stopNotice && s.pending) throw Error();
+    c.report=s;
     showState(s);
     if (s.mode==='locked') c.stopNotice='';
     if (c.stopNotice) notice(c.stopNotice,true);
@@ -278,6 +282,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     const revision=++c.revision;
     const current=()=>c===session && revision===c.revision;
     c.command=cmd;
+    c.maintenanceRequested=false;
     c.stopNotice='';
     c.fresh=false;
     controls();
@@ -294,13 +299,16 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     try {
       const res=await request('/command',cmd,{'X-Sequence':String(++c.seq)});
       if (!current()) return;
-      if (res.status===403) return reset();
+      // A denied maintenance request can return 403 on a live session.
+      // Only the state endpoint can invalidate the session here.
       if (res.status!==204) throw Error();
+      c.maintenanceRequested=cmd==='maintain';
       if (stop) {
         c.stopNotice='停止请求已送达，尚未确认静音。请查看本机。';
         notice(c.stopNotice,true);
       } else if (['single','continuous','maintain'].includes(cmd)) {
-        notice('已送达。请在 15 秒内核对本机提示，确认预期操作。');
+        if (!el('stale').hidden) notice('读数已过期，请勿确认此前的操作。等待新状态并查看本机。',true);
+        else notice('已送达，尚未确认操作。请核对本机，15 秒内有效。');
       } else notice('请求已送达，请查看本机状态。');
     } catch {
       if (!current()) return;
@@ -333,6 +341,14 @@ el('upload').onclick=()=>{
   const c=session, file=el('image').files[0];
   if (!c || !file || el('upload').disabled) return;
   c.uploading=true;
+  el('link').removeAttribute('data-live');
+  show('link','等待更新结果');
+  show('mode','正在上传校验');
+  show('output','未知');
+  show('reason','已暂停读取状态');
+  show('explain','正在等待设备返回校验结果。请勿断电或重启。');
+  show('progress','上传中，请勿断电或重启。');
+  notice('正在上传校验，请勿断电或重启。',true);
   clearTimeout(c.timer);
   clearTimeout(c.expiry);
   controls();
@@ -351,8 +367,10 @@ el('upload').onclick=()=>{
     show('link','会话已结束');
     show('mode','请核对本机');
     show('output','未知');
+    show('reason',ok?'签名校验已通过':'更新结果未知');
+    show('explain',ok?'请按本机指引手动重启并核对首启自检。':'请勿断电或重复提交。先在本机核对更新状态和引导结果。');
     notice(ok?'签名已通过，请手动重启并核对首启自检':'更新未确认，请在本机核对，不要重复提交',!ok);
-    show('progress',ok?'启动槽已提交，首启失败时回滚':'保留静音。核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
+    show('progress',ok?'启动槽已提交，首启失败时回滚':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
   };
   xhr.send(file);
 };
