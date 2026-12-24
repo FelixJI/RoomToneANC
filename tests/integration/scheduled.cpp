@@ -118,6 +118,9 @@ struct System : Fixture {
     }
     void connect() {
         require(site.configure("fixture","simulated") && site.online(origin,true,200000),"station");
+        pair();
+    }
+    void pair() {
         const auto pin=site.pair(at*block);
         require(pin,"pairing");
         ui::Frame frame{};
@@ -545,6 +548,16 @@ void waiting_evidence() {
             require(std::strstr(reply.body,number) && !std::strstr(reply.body,"calibrationHz") &&
                     panel.find(c.first==92.96?"Prior 92.96 Hz":"Prior 93.04 Hz")!=std::string::npos,
                     "wrong prior reference");
+            // Pair after the prior carrier has left the 16-point ring.
+            // No intervening draw. Pairing clears action hints, not this comparison.
+            require(r.summary.count==16,"history not filled");
+            for (const auto& point : report.history)
+                require(!point.valid || std::abs(point.hz-c.first)>.0005,"prior carrier still in history");
+            s.pair();
+            s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+            require(reply.code==200 && std::strstr(reply.body,number) &&
+                    !std::strstr(reply.body,"calibrationHz") && !std::strstr(reply.body,"outcome") &&
+                    s.guard.snapshot().grants==1,"previous frequency missing after late pairing");
         } else if (c.heard==100) {
             require(std::strstr(reply.body,R"("calibrationHz":93.000)") && !std::strstr(reply.body,"previousHz") &&
                     panel.find("Cal 93.00 Hz")!=std::string::npos,"wrong calibration reference");
