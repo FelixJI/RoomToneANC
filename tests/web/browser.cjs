@@ -35,7 +35,7 @@ async function replay(browser,width,failedUpload=false) {
   const uploading=new Promise(resolve=>{finishUpload=resolve;});
   let offline=false, delay=false, sendLate, signalHeld;
   const held = new Promise(resolve=>{signalHeld=resolve;});
-  const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
+  const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:(width<500?'lnc-':'adv-')+'X'.repeat(27),
     single:false,current:4,pending:false,target:'',external:false,candidate:true,prominence:12.5,remaining:0,
     mode:'listen',cal:true,output:false,valid:true,hz:99.6,db:-26,confidence:.97,
     events:3,duration:28,candidateOnly:8,drops:0,faults:0,limit:0,reason:'ok',
@@ -79,8 +79,23 @@ async function replay(browser,width,failedUpload=false) {
   });
   page.setDefaultTimeout(5500);
   await page.goto('https://room.test/');
+  const good={...s};
+  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,current:0,afterQuiet:true,
+                   history:Array(16).fill(null)},
+                width<500?{target:'adv-update'}:{version:failedUpload?'a16-test':'LNC-fixture'});
   await page.fill('#code',pin);
   await page.click('#pair button');
+  await page.waitForSelector('#stale');
+  assert.equal(await page.textContent('#mode'),'状态未知');
+  assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
+  assert(await page.isDisabled('[data-cmd=cancel]') && await page.isEnabled('[data-cmd=stop]'));
+  // First accepted response on this page, with no prior live state.
+  Object.assign(s,{version:good.version,target:good.target});
+  await page.locator('#explain').filter({hasText:'已撤出控制'}).waitFor();
+  assert.match(await page.textContent('#exit'),width<500?/锁止/:/取消等待/);
+  assert(await page.isEnabled('[data-cmd=cancel]') && await page.isEnabled('[data-cmd=stop]'));
+  Object.assign(s,good);
+  delete s.afterQuiet;
   await page.waitForSelector('#freq path',{state:'attached'});
   assert.equal(await page.locator('#level path').count(),15);
   assert.equal(await page.textContent('#peak'),'12.5 dB');
@@ -97,6 +112,15 @@ async function replay(browser,width,failedUpload=false) {
     assert.match(await page.textContent('#exit'),/Esc/);
   };
   await inView();
+  if (s.variant==='Launcher') {
+    const listening={...s};
+    Object.assign(s,{mode:'recur',single:true,remaining:9,valid:false,reason:'peak_check'});
+    await page.locator('#exit').filter({hasText:'锁止'}).waitFor();
+    assert.match(await page.textContent('#explain'),/9 秒/);
+    assert(await page.locator('[data-cmd=cancel]').isEnabled());
+    await inView();
+    Object.assign(s,listening);
+  }
   Object.assign(s,{verifying:false,outcome:'single_no_cal',outcomeMs:2500});
   await page.locator('#outcome').filter({hasText:'重新选择'}).waitFor();
   assert.equal(await page.textContent('#hz'),'99.60 Hz');
@@ -493,12 +517,12 @@ async function delayedReplies(browser) {
   assert.match(await page.textContent('#source'),/候选/);
   assert(await button('cancel').isEnabled());
   assert.match(await page.textContent('#exit'),/Esc.*取消等待/);
-  Object.assign(s,{variant:'Launcher',reason:'peak_check',target:''});
-  await page.locator('#exit').filter({hasText:'锁止'}).waitFor();
-  assert.match(await page.textContent('#explain'),/9 秒/);
-  assert(await button('cancel').isEnabled());
+  Object.assign(s,{variant:'Launcher',version:'lnc-test',reason:'peak_check',target:''});
+  await page.waitForSelector('#stale');
+  assert.doesNotMatch(await page.textContent('#exit'),/取消等待|锁止/);
+  assert(await button('cancel').isDisabled());
   await visibleStop();
-  Object.assign(s,{variant:'Standalone',target:'adv-update',mode:'control',valid:true,output:true,external:true,reason:'control'});
+  Object.assign(s,{variant:'Standalone',version:'adv-test',target:'adv-update',mode:'control',valid:true,output:true,external:true,reason:'control'});
   await page.locator('#mode').filter({hasText:'单次 · 控制'}).waitFor();
   // Reject a mixed exclusive/active response even after requesting maintenance.
   Object.assign(s,{mode:'listen',output:false,reason:'ok',single:false,external:false});
@@ -563,7 +587,52 @@ async function delayedReplies(browser) {
   assert.equal(await page.textContent('#output'),'否');
   assert(await button('continuous').isDisabled());
   await visibleStop();
-  Object.assign(s,{mode:'recur',single:true,remaining:7});
+  assert.doesNotMatch(await page.textContent('#explain'),/已撤出/); // legacy snapshot
+  s.current=0;
+  const priorWait={...s};
+  s.afterQuiet=true;
+  const paused=page.locator('#explain').filter({hasText:'已撤出控制'});
+  await paused.waitFor();
+  assert.match(await paused.textContent(),/信号曾减弱.*暂不输出.*自动渐入.*取消/);
+  assert.match(await page.textContent('#reason'),/双音/);
+  assert(await button('cancel').isEnabled());
+  await visibleStop();
+  Object.assign(s,{reason:'frequency',valid:true,current:.008,hz:93});
+  await page.locator('#reason').filter({hasText:'主频与校准不匹配'}).waitFor();
+  assert.match(await paused.textContent(),/取消.*核对.*自动渐入/);
+  assert.equal(await page.textContent('#hz'),'93.00 Hz');
+  assert.equal(await page.textContent('#current'),'0.01 秒');
+  Object.assign(s,{reason:'wait',candidate:false,valid:false,current:0,hz:0});
+  await page.locator('#reason').filter({hasText:'等待符合'}).waitFor();
+  assert.equal(await page.textContent('#current'),'0.00 秒');
+  const waiting={...s};
+  const locked={reason:'frequency',candidate:true,valid:true,hz:93,current:.008};
+  for (const bad of [{afterQuiet:1},{single:true},{cal:false},{mode:'withdraw',reason:'source_lost'},
+                     {board:'Cardputer ADV',version:'ADV-test'},{board:'Cardputer ADV',version:'adv-test',afterQuiet:false},
+                     {version:'a16-other'},{target:'ADV-other'},
+                     {remaining:3},{reason:'frequency'},{reason:'recheck'},
+                     {...locked,reason:'ambiguous'},{...locked,reason:'quiet'},{...locked,candidate:false},
+                     {current:8},{events:0,duration:0},{events:0},{duration:0},{duration:.009},
+                     {events:1,duration:.008},{events:2,duration:.016},{...locked,duration:.016},
+                     {...locked,current:0},{...locked,duration:.008},{...locked,events:1},{events:4000}]) {
+    Object.assign(s,bad);
+    await page.waitForSelector('#stale');
+    assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
+    assert(await button('cancel').isDisabled());
+    await visibleStop();
+    Object.assign(s,waiting);
+    await paused.waitFor();
+  }
+  offline=true;
+  await page.waitForSelector('#stale');
+  assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
+  offline=false;
+  await paused.waitFor();
+  await visibleStop();
+  s.afterQuiet=false;
+  await page.locator('#explain').filter({hasText:/^持续等待中/}).waitFor();
+  assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
+  Object.assign(s,priorWait,{mode:'recur',single:true,remaining:7});
   await page.locator('#explain').filter({hasText:'7 秒'}).waitFor();
   s.valid=true;
   await page.waitForSelector('#stale');

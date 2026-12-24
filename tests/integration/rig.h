@@ -89,6 +89,7 @@ struct Rig {
     Sample last{}, active_blocks{}, probe_blocks{};
     bool available{};
     bool continuous{};
+    unsigned arm_at=enable;
     Command command{};
 
     // Two distinct physical gestures, completed on the same block.
@@ -117,8 +118,8 @@ struct Rig {
         if (authorize) {
             if (scenario != "uncalibrated") gesture(650, calibration, 11, false);
             if (scenario != "unconfirmed") {
-                gesture(1900, enable, continuous ? 31 : 15, true);
-                if (atom && continuous && at >= 1950 && at < 1955) signals.high = false;
+                gesture(arm_at-250, arm_at, continuous ? 31 : 15, true);
+                if (atom && continuous && at >= arm_at-200 && at < arm_at-195) signals.high = false;
             }
             if (scenario == "reset") gesture(3100, 3350, 21, false);
             if (scenario == "bad_probe" && (guard.mode() == Mode::Locked || at == 1401))

@@ -30,10 +30,33 @@ void guidance(Board& board, bool atom) {
                             : (atom?"Screen key to stop":"Esc to stop");
             assert(std::strstr(text.lines,cue));
             assert(!std::strstr(text.lines,atom?"Esc":"Screen key"));
+            assert(!std::strstr(text.lines,"Control paused"));
             if (mode==ui::Mode::Controlling || mode==ui::Mode::Withdraw)
                 assert(std::strstr(text.lines,single?"once":"repeat"));
             assert(ui::raster(text.lines,atom?128:240,atom?128:135,
                               [](unsigned,const auto*,unsigned){return true;}));
+            if (mode==ui::Mode::Waiting && !single) {
+                state.remaining=0;
+                state.calibrated=state.valid=state.after_quiet=true;
+                state.hz=110;
+                state.relative_db=-125;
+                state.prominence_db=150;
+                state.reason="frequency";
+                assert(board.frame(now,state,frame));
+                now+=8000;
+                auto paused=ui::render(frame);
+                web::show_pin(frame,paused,10000001);
+                assert(std::strstr(paused.lines,"Wait repeat\nControl paused\nSignal was low\nMay auto-resume"));
+                assert(std::strstr(paused.lines,"frequency") && std::strstr(paused.lines,cue));
+                assert(std::strstr(paused.lines,"Pair 10000000"));
+                assert(ui::raster(paused.lines,atom?128:240,atom?128:135,
+                                  [](unsigned,const auto*,unsigned){return true;}));
+                assert(!std::strcmp(ui::render(frame,frame.sampled+16000).lines,"Stale"));
+                frame.status.relative_db=frame.status.prominence_db=1e30f;
+                const auto overflow=ui::render(frame);
+                assert(std::strstr(overflow.lines,"Check reading") && std::strstr(overflow.lines,cue));
+                assert(!std::strstr(overflow.lines,"110.00 Hz"));
+            }
         }
     }
 }
