@@ -366,14 +366,16 @@ void operating_band() {
 // A phone can miss the entire withdrawal between two reads. Also start
 // a fresh service session in the fixture to rule out browser-side memory.
 // Device link loss closes the real station. Its setup requires Listening.
-void repeat_memory(bool fresh_session) {
-    scenario=fresh_session ? "repeat with new service session" : "repeat after phone read gap";
+void repeat_memory(bool fresh_session, bool interrupted=false) {
+    scenario=interrupted ? "interrupted sampling after reconnect" :
+             fresh_session ? "repeat with new service session" : "repeat after phone read gap";
     at=0;
     System s;
     s.frequency=93;
     s.continuous=true;
     require(s.scheduler.start(),"boot");
-    constexpr unsigned seen=event+1500, rearm=seen+360, end=rearm+1500;
+    constexpr unsigned seen=event+1500, rearm=seen+360, back=seen-350;
+    const unsigned end=rearm+(interrupted?92:1500);
     bool controlled=false, withdrew=false;
     std::string panel;
     for (;at<=end;++at) {
@@ -386,6 +388,10 @@ void repeat_memory(bool fresh_session) {
             s.arm_at=rearm;
         }
         s.missing=at>=event;
+        // Drop one block in every 99 before the first read. Start clean
+        // on the next grant, then read before its first spectrum.
+        if (interrupted && at>=back)
+            s.missing=at<=seen ? (at-back)%99==98 : at<=rearm;
         s.step();
         const auto state=s.guard.snapshot();
         if (at==event-100) {
@@ -409,6 +415,10 @@ void repeat_memory(bool fresh_session) {
         s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
         require(reply.code==200 && std::strstr(reply.body,paused?R"("afterQuiet":true)":R"("afterQuiet":false)"),
                 "wrong wait history after reconnect");
+        if (interrupted)
+            require(panel.find(paused?"Sampling again":"Need samples")!=std::string::npos &&
+                    std::strstr(reply.body,paused?R"("reason":"retry_level")":R"("reason":"warmup")"),
+                    "missing interruption or leaked into a new grant");
     }
     s.stop();
 }
@@ -1229,6 +1239,7 @@ int main(int argc,char** argv) {
     operating_band();
     repeat_memory(false);
     repeat_memory(true);
+    repeat_memory(true,true);
     interrupted_sampling();
     waiting_evidence();
     changed_carrier();
