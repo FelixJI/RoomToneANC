@@ -649,7 +649,8 @@ async function delayedReplies(browser) {
   assert(await button('cancel').isEnabled());
   await visibleStop();
   for (const [reason,label] of [['weak_tone','带内信号太弱'],['retry_peak','上轮主峰不突出'],
-                                 ['retry_range','上轮主峰超出范围'],['warmup','正在积累样本']]) {
+                                 ['retry_range','上轮主峰超出范围'],['retry_level','幅度初筛短暂中断'],
+                                 ['warmup','正在积累样本']]) {
     s.reason=reason;
     await page.locator('#reason').filter({hasText:label}).waitFor();
     assert.match(await page.textContent('#source'),/幅度初筛.*主峰未确认/);
@@ -680,6 +681,8 @@ async function delayedReplies(browser) {
                      {board:'Cardputer ADV',version:'ADV-test'},{board:'Cardputer ADV',version:'adv-test',afterQuiet:false},
                      {version:'a16-other'},{target:'ADV-other'},
                      {remaining:3},{reason:'frequency'},{reason:'recheck'},{reason:'retry_peak'},
+                     {reason:'retry_level'},{...locked,reason:'retry_level'},
+                     {mode:'listen',candidate:true,afterQuiet:false,reason:'retry_level'},
                      {...locked,reason:'weak_tone'},{...locked,reason:'event_frequency'},
                      {...locked,reason:'ambiguous'},{...locked,reason:'quiet'},{...locked,candidate:false},
                      {current:8},{events:0,duration:0},{events:0},{duration:0},{duration:.009},
@@ -740,6 +743,7 @@ async function delayedReplies(browser) {
                      {remaining:0,reason:'weak_tone',valid:false,current:0,deadlineCheck:'checking'},
                      {remaining:0,reason:'recheck',current:1.008,duration:3,deadlineCheck:'checking'},
                      {remaining:0,reason:'retry_peak',valid:false,current:0,deadlineCheck:'checking'},
+                     {remaining:0,reason:'retry_level',valid:false,current:0,deadlineCheck:'late'},
                      {remaining:0,reason:'ambiguous',valid:false,current:0,deadlineCheck:'unmatched'},
                      {remaining:0,reason:'recheck',current:40,duration:41,deadlineCheck:'checking'}]) {
     Object.assign(s,bad,{hz:97});
@@ -771,6 +775,19 @@ async function delayedReplies(browser) {
   await page.locator('#explain').filter({hasText:'30 秒'}).waitFor();
   assert.equal(await page.textContent('#hz'),'—');
   await visibleStop();
+  assert.match(await page.textContent('#reason'),/正在积累样本.*若中断/);
+  s.reason='retry_level'; // possible even before the first one-second spectrum
+  await page.locator('#reason').filter({hasText:'幅度初筛短暂中断'}).waitFor();
+  assert.match(await page.textContent('#explain'),/30 秒.*自动渐入.*取消/);
+  assert.match(await page.textContent('#reason'),/重新取样.*勿调高音量/);
+  for (const [deadlineCheck,cue] of [['checking',/同频检查通过.*自动渐入/],['unmatched',/同频证据不足.*不会恢复/]]) {
+    Object.assign(s,{remaining:0,deadlineCheck});
+    await page.locator('#explain').filter({hasText:cue}).waitFor();
+    assert.equal(await page.textContent('#hz'),'—');
+    assert(await button('cancel').isEnabled());
+    await visibleStop();
+  }
+  delete s.deadlineCheck;
   Object.assign(s,mismatch,{remaining:0,reason:'low_level'});
   await page.locator('#reason').filter({hasText:'当前幅度未过初筛'}).waitFor();
   assert.match(await page.textContent('#explain'),/已到期.*不再接受/);

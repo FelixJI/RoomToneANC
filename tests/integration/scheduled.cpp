@@ -413,6 +413,56 @@ void repeat_memory(bool fresh_session) {
     s.stop();
 }
 
+// Missing a level check restarts sampling even if the last spectrum
+// has not completed. A full second below the trigger starts a fresh wait.
+void interrupted_sampling() {
+    constexpr unsigned back=event+500, cut=back+98;
+    for (bool repeat : {false,true}) for (unsigned gap : {1u,warmup_blocks-1,warmup_blocks}) {
+        scenario="interrupted level "+std::to_string(gap);
+        at=0;
+        System s;
+        s.frequency=93;
+        s.continuous=repeat;
+        require(s.scheduler.start(),"boot");
+        const auto resume=cut+gap;
+        const auto enable_at=resume+warmup_blocks+steady_blocks;
+        const bool retry=gap<warmup_blocks;
+        unsigned frames=0;
+        for (;at<=enable_at+1;++at) {
+            if (at==80) s.connect();
+            s.missing=(at>=event && at<back) || (at>=cut && at<resume);
+            s.step();
+            if (at==event-1) require(s.sink.applied!=audio::Block{},"no initial control");
+            if (at<back) continue;
+            require(s.out.ticket.enable==(at==enable_at) && (s.sink.applied!=audio::Block{})==(at>enable_at),
+                    "interrupted recheck timing");
+            if (!s.out.draw) continue;
+            const auto& r=s.out.frame.status;
+            if (at<=cut) require(std::string_view(r.reason)=="warmup","predicted interruption");
+            if (at<=resume || at>resume+warmup_blocks) {
+                require(std::string_view(r.reason)!="retry_level","outdated interruption");
+                continue;
+            }
+            require(r.candidate && !r.valid && !r.summary.current && r.after_quiet==repeat &&
+                    r.mode==(repeat?Mode::Waiting:Mode::Recur),"new run used an old lock");
+            auto text=ui::render(s.out.frame);
+            require(std::strstr(text.lines,retry?"Level was low":"Need samples") &&
+                    std::strstr(text.lines,retry?"Sampling again":"Level only") &&
+                    std::strstr(text.lines,"May auto-resume") && std::strstr(text.lines,"-- Hz"),
+                    "wrong reason after interruption");
+            if (!frames++) {
+                web::Response reply{};
+                s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+                require(reply.code==200 && std::strstr(reply.body,retry?R"("reason":"retry_level")":
+                                                                       R"("reason":"warmup")"),
+                        "wrong restart reason in station state");
+            }
+        }
+        require(frames && s.guard.snapshot().grants==1,"unobserved restart or new grant");
+        s.stop();
+    }
+}
+
 // An amplitude projection can pass even with no usable peak. A recurrence
 // also has a second frequency reference, unlike continuous waiting.
 void waiting_evidence() {
@@ -486,10 +536,11 @@ void waiting_evidence() {
             require(s.out.draw && s.guard.snapshot().candidate==(draw-1)*block &&
                     s.guard.estimate().confirmed() && s.guard.estimate().hz==100,"missed stale peak fixture");
             require(!fresh.valid && fresh.candidate && !fresh.summary.current &&
-                    std::strstr(ui::render(s.out.frame).lines,"Level only"),"old lock on new candidate");
+                    !fresh.hz && !fresh.prominence_db && !fresh.confidence &&
+                    std::strstr(ui::render(s.out.frame).lines,"Sampling again"),"old lock on new candidate");
             require(web::port.copy(draw*block,report) && !report.state.valid && !report.state.hz &&
                     report.state.summary.total==s.guard.summary().total &&
-                    std::string_view(report.state.reason)=="warmup","old lock in published state");
+                    std::string_view(report.state.reason)=="retry_level","old lock in published state");
         }
         if (c.heard==88 || c.heard==112) {
             // A new projection must not inherit a rejection from the old one.
@@ -1178,6 +1229,7 @@ int main(int argc,char** argv) {
     operating_band();
     repeat_memory(false);
     repeat_memory(true);
+    interrupted_sampling();
     waiting_evidence();
     changed_carrier();
 #if ROOMTONE_cardputer_adv

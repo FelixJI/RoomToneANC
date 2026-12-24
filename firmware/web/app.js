@@ -30,6 +30,7 @@ const reasons = {
   low_prominence:'主峰与背景不够分明', ambiguous:'证据不足，无法确认唯一主峰',
   unstable:'主频还不稳定', out_of_band:`主峰超出 ${bandLow}–${bandHigh} Hz`, stabilizing:'正在确认稳定性',
   peak_check:'正在排查相近双音', ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
+  retry_level:'幅度初筛短暂中断，正在重新取样。请勿调高音量',
   retry_peak:'上轮主峰不突出，正在重新采样', retry_range:'上轮主峰超出范围，正在重新采样',
   retry_unstable:'上轮主频不稳，正在重新采样', retry_ambiguous:'上轮无法确认单峰，正在重新采样',
   cal_frequency:'主频与校准不匹配', event_frequency:'主频与上次控制频率不符',
@@ -157,7 +158,7 @@ function clearReadings() {
 }
 
 const belowTrigger=['low_level','low_cal','low_event','low_check','low_peaks'];
-const levelOnly=['warmup','weak_tone','silence','retry_peak','retry_range','retry_unstable','retry_ambiguous'];
+const levelOnly=['warmup','retry_level','weak_tone','silence','retry_peak','retry_range','retry_unstable','retry_ambiguous'];
 const waitingDetector=[...levelOnly,'low_prominence','out_of_band','unstable','stabilizing'];
 
 function sourceText(s,waiting) {
@@ -207,6 +208,7 @@ function showState(s) {
   show('raw',s.reason || '—');
   // Older snapshots use one code for both recurrence references.
   show('reason',oldLock?'正核对截止前的候选，当前主峰未知':
+    waiting && s.reason==='warmup'?'正在积累样本。幅度初筛若中断，将重新取样':
     s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
     s.afterQuiet && s.reason==='quiet'?'停声复核完成':
     s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
@@ -268,11 +270,11 @@ function validDeadline(s) {
   if (!s.candidate) return false;
   // After one second the guard revokes a rejected spectrum. A weak
   // report clears the tracker and cannot finish a fresh check in time.
-  if (check==='unmatched') return !s.valid && ['warmup','weak_tone','peak_check','recheck'].includes(s.reason);
+  if (check==='unmatched') return !s.valid && ['warmup','retry_level','weak_tone','peak_check','recheck'].includes(s.reason);
   if (check==='late') return ['peak_check','recheck'].includes(s.reason);
   // A run with time left has at most 749 tracked blocks. Even the
   // earliest possible lock (block 625) covers at most one second.
-  return check==='checking' && s.current<=1 && ['warmup','peak_check','recheck'].includes(s.reason);
+  return check==='checking' && s.current<=1 && ['warmup','retry_level','peak_check','recheck'].includes(s.reason);
 }
 
 function validWaiting(s) {

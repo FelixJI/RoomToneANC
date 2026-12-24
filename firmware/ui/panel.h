@@ -236,6 +236,7 @@ inline Text render(const Frame& frame) {
     else if (why == "event_frequency") cause = "Prior Hz differ";
     else if (waiting) {
         if (why == "warmup") cause = "Need samples";
+        else if (why == "retry_level") cause = "Level was low";
         else if (why == "retry_peak") cause = "Peak was unclear";
         else if (why == "retry_range") cause = "Was out of band";
         else if (why == "retry_unstable") cause = "Was unstable";
