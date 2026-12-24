@@ -2,6 +2,7 @@
 const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
 const bandLow = 90, bandHigh = 110;
+const recurrenceSeconds = 30;
 const inBand = hz => Number.isFinite(hz) && hz >= bandLow && hz <= bandHigh;
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
@@ -179,6 +180,12 @@ function calibrationText(s) {
 }
 
 function showState(s) {
+  // At the deadline older firmware could still report the spectrum
+  // preceding a fresh trigger. Preserve cancellation and the mode,
+  // never attribute that old lock or mismatch to the new candidate.
+  const oldLock=s.mode==='recur' && !s.remaining && s.prefixMatch===undefined &&
+    s.valid && ['frequency','recur'].includes(s.reason);
+  if (oldLock) s={...s,valid:false,current:null};
   const atom=s.board==='AtomS3R V1B + A166';
   const launcher=s.variant==='Launcher';
   const waiting=['wait','recur'].includes(s.mode);
@@ -190,15 +197,16 @@ function showState(s) {
   show('mode',kind+modes[s.mode]);
   show('raw',s.reason || '—');
   // Older snapshots use one code for both recurrence references.
-  show('reason',s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
+  show('reason',oldLock?'正核对截止前的候选，当前主峰未知':
+    s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
     s.afterQuiet && s.reason==='quiet'?'停声复核完成':
     s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
   show('explain',explain(s));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
-  show('cal',calibrationText(s));
+  show('cal',oldLock?'已有，待核对':calibrationText(s));
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
-  show('source',sourceText(s,waiting));
+  show('source',oldLock?'上段读数未沿用':sourceText(s,waiting));
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
   show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');
@@ -228,6 +236,20 @@ function consistentLocks(s,priorControl) {
   return ended>0 && elapsed>=(ended+(priorControl?1:0))*8;
 }
 
+function possibleRecurrenceTime(s) {
+  // Withdrawal resets the tracker. The first spectrum takes 1 s and
+  // 40 more 100 ms reports are needed to lock (Tracker::analyze).
+  // Rounded-up seconds give an exclusive upper bound. Past zero a
+  // surviving run is itself limited to 751 blocks, well below 30 s.
+  const upper=Math.min(recurrenceSeconds,recurrenceSeconds+1-s.remaining);
+  if (s.reason==='quiet') return s.remaining===recurrenceSeconds;
+  if (s.valid || ['peak_check','low_peaks','out_of_band','retry_range'].includes(s.reason))
+    return s.current+5<upper;
+  if (['recheck','low_check','stabilizing','ambiguous','low_prominence','unstable',
+       'retry_ambiguous','retry_peak','retry_unstable'].includes(s.reason)) return upper>1;
+  return true;
+}
+
 function validDeadline(s) {
   // Older firmware did not report the pre-deadline decision.
   if (s.prefixMatch===undefined) return true;
@@ -244,25 +266,25 @@ function validWaiting(s) {
   if (s.afterQuiet!==undefined && typeof s.afterQuiet!=='boolean') return false;
   const recur=s.mode==='recur';
   if (s.afterQuiet && (s.mode!=='wait' || s.single)) return false;
-  // Withdrawal ended the previous lock. The counter rounds up. Past
-  // zero only a short, freshly triggered check can still be running.
-  if (recur && s.current>=Math.min(30,31-s.remaining)) return false;
+  if (recur && !possibleRecurrenceTime(s)) return false;
   if (!validDeadline(s)) return false;
   if (!recur && s.mode!=='wait')
     return !s.reason.startsWith('retry_') && !belowTrigger.includes(s.reason) &&
       !['event_frequency','cal_frequency'].includes(s.reason);
+  // A confirmed peak cannot fail the tracker's original thresholds.
+  if (s.valid && (s.prominence<10 || s.confidence<.85)) return false;
   if (!s.cal || s.output || s.external || s.pending || s.outcome!==undefined ||
       (s.verifying!==undefined && s.verifying!==false) || (recur?!s.single:s.remaining!==0) ||
       !consistentLocks(s,recur || s.afterQuiet===true)) return false;
   switch (s.reason) {
-    case 'quiet': return !s.candidate && !s.valid && (recur?s.remaining>0:!s.single && s.afterQuiet!==false);
+    case 'quiet': return !s.candidate && !s.valid && (recur || (!s.single && s.afterQuiet!==false));
     case 'wait': case 'recur': return s.reason===s.mode && (!s.valid || s.candidate);
     case 'recheck': return s.candidate;
     // Without a level trigger the previous lock may still be visible
     // for the final block. No new recurrence can start at that point.
     case 'low_level': case 'low_cal': return s.candidate && s.valid;
     case 'low_event': return recur && s.candidate && s.valid;
-    case 'frequency': return s.candidate && s.valid && (!recur || s.remaining>0);
+    case 'frequency': return s.candidate && s.valid;
     case 'cal_frequency': case 'event_frequency': return recur && s.remaining>0 && s.candidate && s.valid;
     case 'low_check': case 'low_peaks':
     case 'ambiguous': case 'peak_check': return s.candidate && !s.valid;
@@ -290,7 +312,7 @@ function validState(s) {
     validWaiting(s) && (s.reason!=='ok' || s.valid) &&
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
-    Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
+    Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=recurrenceSeconds &&
     (!s.valid || (inBand(s.hz) && [s.db,s.confidence,s.prominence].every(Number.isFinite) && s.confidence>=0 && s.confidence<=1)) &&
     Number.isInteger(s.next) && s.next>0 && s.next<=10001 && Array.isArray(s.history) && s.history.length<=16 &&
     s.history.every(point=>point===null || (Array.isArray(point) && point.length===3 &&
