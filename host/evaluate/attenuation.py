@@ -121,6 +121,23 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
                 continue
             if floors[key]:
                 out["floor"].append(key)
+    # A protection event is independent of whether a usable measurement followed.
+    out["protection"] = bool(str(row["保护原因"]).strip())
+    if out["protection"]:
+        reasons.append("保护触发")
+    # Preserve a computable rise even if another field invalidates the group.
+    for band, keys in BANDS.items():
+        if not all(k in powers for k in keys):
+            continue
+        pre, on, post = (powers[key] for key in keys)
+        if band == "narrow" and pre > 0 and post > 0 and abs(db(pre, post)) > MAX_BASELINE_DIFF_DB + EPS:
+            reasons.append(f"{band}基线差>2dB")
+        if pre <= 0 or post <= 0:
+            reasons.append(f"{band}关窗零值或触底")
+        elif on <= 0:
+            reasons.append(f"{band}开启窗零值,仅报测量下限")
+        else:
+            out[f"{band}_db"] = db(min(pre, post) + abs(pre - post) / 2, on)
     if unparsable:
         reasons.append("无法解析:" + ",".join(dict.fromkeys(unparsable)))
         return out
@@ -132,8 +149,6 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         return out
     if str(row["增益固定"]).strip().lower() not in GAIN_FIXED:
         reasons.append("增益变化")
-    if str(row["保护原因"]).strip():
-        reasons.append("保护触发")
     if drops > 0:
         reasons.append("掉块")
     if not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
@@ -142,19 +157,9 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         reasons.append("中心频率")
     if abs(pre_hz - post_hz) > MAX_PEAK_DIFF_HZ + EPS:
         reasons.append("频差>0.2Hz")
-    for band, keys in BANDS.items():
-        pre, on, post = (powers[key] for key in keys)
-        if band == "narrow" and pre > 0 and post > 0 and abs(db(pre, post)) > MAX_BASELINE_DIFF_DB + EPS:
-            reasons.append(f"{band}基线差>2dB")
-        if pre <= 0 or post <= 0:
-            reasons.append(f"{band}关窗零值或触底")
-        elif on <= 0:
-            reasons.append(f"{band}开启窗零值,仅报测量下限")
-        else:
-            out[f"{band}_db"] = db(min(pre, post) + abs(pre - post) / 2, on)
     if any(p < MIN_PROMINENCE_DB - EPS for p in prominence):
         reasons.append("突出度<10dB")
-    recorded_valid = str(row["有效性"]).strip()
+    recorded_valid = str(row["有效性"]).strip().casefold()
     for band, text in zip(("narrow", "wide"), (row["窄带衰减_dB"], row["宽带衰减_dB"])):
         value = out[f"{band}_db"]
         text = str(text).strip() if text is not None else ""
@@ -166,9 +171,13 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
             mismatch = True
         if mismatch:
             reasons.append(f"{band}衰减记录不符")
-    if recorded_valid in ("无效", "invalid") and not reasons:
+    if recorded_valid in ("无效", "invalid"):
         reasons.append("记录标无效")
-    elif recorded_valid in ("有效", "valid") and reasons:
+    elif recorded_valid not in ("", "有效", "valid"):
+        reasons.append("有效性未知")
+    if str(row["无效原因"]).strip():
+        reasons.append("记录有无效原因")
+    if recorded_valid in ("有效", "valid") and reasons:
         reasons.append("有效性记录不符")
     out["valid"] = not reasons
     return out

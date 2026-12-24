@@ -59,6 +59,10 @@ def refuse_output(path):
 
 def render(report):
     lines = [f"mode: {report['mode']}  目标: {report['target']}  结论: {report['verdict']}  最差点: {report['worst_position']}"]
+    lines.append(report["next_step"])
+    for name, entry in report["positions"].items():
+        for cause in entry["failures"] + entry["warnings"]:
+            lines.append(f"  {name} · {cause}")
     for result in report["groups"]:
         key = result["key"]
         parts = []
@@ -76,8 +80,6 @@ def render(report):
             lines.append(f"  无效原因: {entry['invalid_reasons']}")
         if entry["missing_evidence"]:
             lines.append(f"  缺证据: {entry['missing_evidence']}")
-        for extra in entry["failures"] + entry["warnings"]:
-            lines.append(f"  {extra}")
     lines.append("以上为合成数据的模拟结果，不代表实机或现场通过。")
     return "\n".join(lines)
 
