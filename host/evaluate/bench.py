@@ -21,11 +21,11 @@ ALLOWED = {"#7": (ATOM,), "#16": (ADV,), "#30": (ADV,), "#32": (ADV, ATOM)}
 FORBIDDEN_KEYS = ("绝对时间", "时间戳", "timestamp", "设备id", "serial", "mac", "ssid", "音频", "wav",
                   "经度", "纬度", "地址")
 BOARDS = {
-    "cardputer_adv": dict(firmware="RoomToneANC-Cardputer-ADV.bin",
-                          keys="Esc 单击急停；键盘选择校准、确认启用",
+    "cardputer_adv": dict(firmware="RoomToneANC-Cardputer-ADV-Integrated.bin", prefix="ADV-",
+                          keys="控制或探测中按 Esc 急停，等待中按 Esc 取消。键盘选择校准、确认启用",
                           audio="板载麦克风与 ES8311；3.5 mm 静音插入，核实内置扬声器关闭"),
-    "atoms3r_v1b_a166": dict(firmware="RoomToneANC-AtomS3R-A166.bin",
-                             keys="输出中按下即停；静音时短按选择、长按确认",
+    "atoms3r_v1b_a166": dict(firmware="RoomToneANC-AtomS3R-A166-Integrated.bin", prefix="A16-",
+                             keys="输出中按下即停，等待中按屏幕键取消。监听时短按选择、长按确认",
                              audio="A166 板载麦克风拨到 ON，板载扬声器关闭，CTIA 座接 RCA"),
 }
 ISSUES = {
@@ -60,11 +60,18 @@ def precheck(board, issue, commit=None):
     revision = commit or "<固件提交>"
     cfg = BOARDS[board]
     launcher = issue == "#30"
+    # Only integrated targets call the scheduler. The default RAM self-test
+    # cannot exercise the calibration, control or stop paths in this plan.
+    target = ("cardputer_adv_launcher" if launcher else board) + "_integrated"
+    scope = "planning-only，默认版仅做静音内存自检。集成版仅供离线核对，禁止上板。实测须另行授权。"
     if launcher:
-        cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher.bin")
+        cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin", prefix="LNC-",
+                   keys="等待或控制中按 Esc 急停并锁止。正常取消等待可用网页取消")
+        scope += "Launcher 禁止自刷。"
     items = [
-        _item("C1", "板型、固件提交、构建目标、编解码器配置与固件名一致",
-              f"{board} / {cfg['firmware']} / {commit or '提交占位 <固件提交>'}", "构建记录与 SHA"),
+        _item("C1", "核对板型、集成目标、固件名、版本前缀、提交与编解码器配置",
+              f"{board} / {target} / {cfg['firmware']} / {cfg['prefix']} / {revision}",
+              "同提交构建记录与集成入口检查"),
         _item("C2", "校准代号绑定板型、音频配置、增益、音箱输入与摆位", "校准代号占位 <校准代号>", "校准日志"),
         _item("C3", "音量最低起、固定音量档，增益固定，音箱 LINE 输入", "音量档占位 <音量档>", "操作者确认"),
         _item("C4", cfg["audio"], "模拟：插线后麦克风连续采集，扬声器不参与", "插线与底噪复测"),
@@ -90,9 +97,9 @@ def precheck(board, issue, commit=None):
                  real=PENDING) for c, s, n, e, st in timeline]
     return dict(
         mode=SIMULATED, issue=issue, purpose=ISSUES[issue], board=board, firmware=cfg["firmware"],
-        config=dict(firmware_commit=revision, build_target=board + ("_launcher" if launcher else ""),
+        config=dict(firmware_commit=revision, build_target=target, version_prefix=cfg["prefix"],
                     variant="launcher" if launcher else "standalone", calibration="<校准代号>", volume="<音量档>",
-                    gain_fixed="是", authorization="planning-only，实测须另行授权"),
+                    gain_fixed="是", authorization=scope),
         layout=[dict(point=p, offset_cm=o, role=r) for p, o, r in LAYOUT],
         items=items, timeline=rows,
         calibration=[dict(prominence_db=12, amplitude_db=-3, phase_deg=angle)
@@ -145,7 +152,9 @@ def assess(data, commit=None):
     board, issue = data.get("board"), data.get("issue")
     template = precheck(board, issue, commit)
     _subset(data, template)
-    for key in ("firmware", "config", "purpose", "layout", "retest_rule", "missing"):
+    if data.get("firmware") != template["firmware"] or data.get("config") != template["config"]:
+        raise Refused("固件或配置不符，请停测并保持静音。核对同提交集成版的目标、文件和配置，保留原记录，勿改名套用")
+    for key in ("purpose", "layout", "retest_rule", "missing"):
         if data.get(key) != template[key]:
             raise Refused("预检配置与所选板型或形态不符")
     failures, missing = [], []

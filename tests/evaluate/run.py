@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -348,6 +349,7 @@ class Groups(unittest.TestCase):
 
 class Bench(unittest.TestCase):
     def test_precheck_is_simulated_and_anonymous(self):
+        matrix = runpy.run_path(str(ROOT / ".github/build_matrix.py"))
         for board in bench.BOARDS:
             for issue in bench.ISSUES:
                 if (board == "cardputer_adv" and issue == "#7") or (
@@ -367,10 +369,14 @@ class Bench(unittest.TestCase):
                 self.assertEqual(data["verdict"], "EVIDENCE_MISSING")
                 self.assertEqual(bench.retest(data), "EVIDENCE_MISSING")
                 self.assertTrue(bench.assert_anonymous(data))
-                self.assertEqual(data["config"]["build_target"],
-                                 "cardputer_adv_launcher" if issue == "#30" else board)
+                base = "cardputer_adv_launcher" if issue == "#30" else board
+                target = base + matrix["INTEGRATED"]
+                filename, _, prefix = matrix["BOARDS"][target]
+                self.assertEqual(data["config"]["build_target"], target)
                 self.assertEqual(data["config"]["variant"], "launcher" if issue == "#30" else "standalone")
-                self.assertEqual(data["firmware"].endswith("-Launcher.bin"), issue == "#30")
+                self.assertEqual(data["firmware"], filename)
+                self.assertEqual(data["config"]["version_prefix"], prefix + "-")
+                self.assertIn("禁止上板", data["config"]["authorization"])
                 self.assertEqual([p["point"] for p in data["layout"]], ["P0", "PL", "PR", "P1"])
         self.assertEqual(set(bench.ISSUES), {"#7", "#16", "#30", "#32"})
 
@@ -814,7 +820,7 @@ class OfflineReport(unittest.TestCase):
                 if key != "V8":
                     self.assertTrue(gate["missing"])
             self.assertIn("not_applicable", entry["gates"]["V17" if name == "launcher" else "V16"])
-        self.assertEqual(variants["launcher"]["config"]["build_target"], "cardputer_adv_launcher")
+        self.assertEqual(variants["launcher"]["config"]["build_target"], "cardputer_adv_launcher_integrated")
 
     def test_failures_and_gaps_survive_later_success(self):
         bad = self.complete()
@@ -1009,6 +1015,41 @@ class BenchRetestBatch(unittest.TestCase):
         short["resources"]["blocks"] = 224999
         return {name: self.write(folder, name, data)
                 for name, data in (("ok", good), ("fail", late), ("short", short))}
+
+    def test_self_test_cannot_certify_control_even_between_complete_records(self):
+        matrix = runpy.run_path(str(ROOT / ".github/build_matrix.py"))
+        for name, board, issue in (*self.variants, ("adv", bench.ADV, "#32"), ("atom", bench.ATOM, "#32")):
+            with self.subTest(variant=name, issue=issue), TemporaryDirectory() as tmp:
+                base = "cardputer_adv_launcher" if name == "launcher" else board
+                filename, _, prefix = matrix["BOARDS"][base]
+                args = ["bench", "--board", board, "--issue", issue, "--commit", self.commit]
+                good = self.records(tmp, board, issue)["ok"]
+                data = json.loads(good.read_text(encoding="utf-8"))
+                cfg = data["config"]
+                current = self.bench_report(name, [good])
+                self.assertEqual(current.returncode, 0, current.stderr)
+                entry = json.loads(current.stdout)["variants"][name]
+                self.assertEqual((entry["firmware"], entry["config"]), (data["firmware"], cfg))
+                self.assertEqual(entry["gates"]["V7"]["simulated"], "EVIDENCE_MISSING")
+                self.assertEqual(entry["real"], "EVIDENCE_MISSING")
+                self.assertIn("默认版", cli(*args).stdout)
+                for wrong in (dict(data, firmware=filename),
+                              dict(data, config=dict(cfg, build_target=base)),
+                              dict(data, config=dict(cfg, version_prefix=prefix + "-"))):
+                    with self.assertRaises(bench.Refused):
+                        bench.assess(wrong, self.commit)
+                # A complete old template explicitly selected the memory self-test.
+                legacy = dict(data, firmware=filename, config=dict(cfg, build_target=base,
+                              authorization="planning-only，实测须另行授权"))
+                legacy["config"].pop("version_prefix", None)
+                old = self.write(tmp, "PRIVATE_old", legacy)
+                files = [good, old, good]
+                for invalid in (self.retests(args, files), self.bench_report(name, files)):
+                    self.assertEqual(invalid.returncode, 1, invalid.stderr)
+                    self.assertEqual(invalid.stdout, "")
+                    self.assertNotIn("PRIVATE", invalid.stderr)
+                    self.assertIn("静音", invalid.stderr)
+                    self.assertIn("集成版", invalid.stderr)
 
     def test_two_retests_in_both_orders_match_report_bench(self):
         for name, board, issue in self.variants:

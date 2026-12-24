@@ -52,7 +52,29 @@
 
 预检的"实测"列恒为"待实测"，由台架流程另行填写，可用词汇只有 待实测/FAIL/UNVERIFIED，合成演练才允许 SIMULATED_PASS。`--retest 记录.json` 读取预检 JSON 给出重测判定，可一次复检同一目标的多份记录。缺少 SIMULATED 标识或实测列填写 PASS/通过 时拒绝（退出码 1），禁止生成实机通过记录。含设备标识、绝对时间、位置或音频字段的记录同样被拒绝。样例记录使用原表头，备注写明 SIMULATED，可直接送入 `recompute` 验证 +6.02 dB。
 
-#64 按[构建矩阵](build.md)限制生成和复检。#7 仅 Atom 独立版，#16 仅 ADV 独立版，#30 仅 ADV Launcher（构建目标 cardputer_adv_launcher），#32 两板分别使用独立版。复检接受完整生成结果或单独的 precheck 对象，完整结果中的 record 必须与该板该任务的原始合成样例一致。拒绝重复键、额外字段和配置错配。
+### 先核对构建用途
+
+**当前六份镜像均禁止上板。** [默认版](build.md)只执行静音内存自检。校准、等待和急停演练对应含调度入口的离线集成版。按同一提交的构建记录核对下表，前缀区分大小写。#32 按两板各存一份，Launcher 禁止自刷。
+
+| 任务与形态 | 构建目标 | 应用文件 | 版本前缀 |
+| --- | --- | --- | --- |
+| #16、#32 ADV 独立 | `cardputer_adv_integrated` | RoomToneANC-Cardputer-ADV-Integrated.bin | `ADV-` |
+| #7、#32 Atom 独立 | `atoms3r_v1b_a166_integrated` | RoomToneANC-AtomS3R-A166-Integrated.bin | `A16-` |
+| #30 ADV Launcher | `cardputer_adv_launcher_integrated` | RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin | `LNC-` |
+
+例如在干净检出的根目录生成 #30 的合成预检，再复检并放进分板报告。未补记录时应看到 EVIDENCE_MISSING。
+
+```sh
+rev=$(git rev-parse HEAD)
+work=$(mktemp -d)
+python3 -m host.evaluate bench --board cardputer_adv --issue "#30" --commit "$rev" --json --output "$work/launcher.json"
+python3 -m host.evaluate bench --board cardputer_adv --issue "#30" --commit "$rev" --retest "$work/launcher.json"
+python3 -m host.evaluate report --commit "$rev" --bench launcher "$work/launcher.json"
+```
+
+复检接受完整生成结果或单独的 `precheck` 对象。完整结果中的 `record` 必须与该板该任务的原始合成样例一致。重复键、额外字段和配置错配均拒绝。若把复检输入换成旧版同板自检模板，命令应退出 1，整批没有可用结论。**停测并保持静音**，保留原记录及其失败原因，核对目标、文件、版本和提交。重新生成模板，按正确配置重新演练，不能仅靠改名或抄入旧的通过标记迁移。
+
+模板给出预期配置，不能证明手中镜像内容、调度入口、可用内存或实机行为。V7 仍要另查同提交 required 的构建、入口和内存记录。获得单独台架授权后，先核实获准版本、断电恢复和独立停止路径，再按相应任务从隔离输出开始。
 
 在生成的 JSON 中修改以下合成读数即可演练复检。预检与时间线的 real 保持待实测，只有 simulated 列可填 SIMULATED_PASS。全项模拟通过仍不证明实机通过。输出 failures 与 missing 分别保留失败和缺项，失败优先。
 

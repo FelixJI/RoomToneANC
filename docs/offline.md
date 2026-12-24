@@ -58,7 +58,7 @@ python3 -m host.evaluate report --commit "$(git rev-parse HEAD)" --recovery buil
 
 ## 分板检查与停止条件
 
-用 [bench](evaluate.md) 为每板生成匿名记录模板，例如 `python3 -m host.evaluate bench --board cardputer_adv --issue "#30"`。分开保存板型、形态、提交、相对时钟及配置，不使用个人信息或原始录音。由 Actions 对应提交的构建记录读取 size、compiler、idf、defaults、layout、memory.margin。三形态默认版均仅做内存自检。集成版文件名追加 -Integrated，保留线为 128 KiB，负余量即拒绝。
+先按[构建用途](evaluate.md#先核对构建用途)逐板生成绑定完整提交的 bench 模板。分开保存板型、形态、提交、相对时钟及配置，不使用个人信息或原始录音。由 Actions 对应提交的构建记录读取 size、compiler、idf、defaults、layout、memory.margin。默认版仅做静音内存自检。控制演练核对 `_integrated` 目标、`-Integrated.bin` 文件和大写版本前缀。内存保留线为 128 KiB，负余量即拒绝。用错包或旧模板须停测、保留原失败记录并重新核对。当前所有镜像均禁止上板。
 
 | 形态与版本前缀 | 另获授权后先核对 | 停止与恢复 |
 | --- | --- | --- |
