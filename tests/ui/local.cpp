@@ -116,7 +116,9 @@ int main() {
     std::cout << "Esc bypasses 64 queued events: Locked@" << at << "\n";
     // Overflow latches; reset only after a new self-test and release phase.
     r.key(128 + 7);
+    assert(!r.guard.summary().faults);
     assert(r.x.keys.lost() && !r.tick().panel_ok && r.guard.reason() == std::string("panel"));
+    assert(r.guard.summary().faults == 1 && !r.guard.summary().drops);
     r.resync();
     r.trust();
     assert(r.press(21) == Mode::Locked);

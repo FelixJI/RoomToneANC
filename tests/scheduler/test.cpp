@@ -118,7 +118,7 @@ int main() {
                 const auto stats = p.guard.summary();
                 assert(std::string(p.guard.reason()) == causes[fault]);
                 assert(stats.faults == unsigned(fault != 10));
-                assert(stats.drops == unsigned(fault != 9 && fault != 10 && fault != 13));
+                assert(stats.drops == unsigned(fault != 9 && fault != 10));
                 assert(!p.guard.calibrated() && !out.ticket.enable && out.output == audio::Block{});
             };
             evidence();

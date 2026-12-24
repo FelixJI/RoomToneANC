@@ -287,12 +287,15 @@ void startup_failures() {
                 !s.guard.snapshot().grants,"failed open leaked");
     }
     require(s.opens==1 && s.resets && s.guard.mode()==Mode::Locked,"startup fault ignored");
+    require(s.guard.reason()==std::string("transport") && s.guard.summary().faults==1 &&
+            !s.guard.summary().drops,"failed open has no capture block");
     s.stop();
 }
 
 void stop_reports() {
     // Same active synthetic signal, different reasons to revoke the live permit.
-    for (std::string test : {"manual", "capture", "missed", "path", "permission"}) {
+    for (std::string test : {"manual", "web", "capture", "capture+path", "capture+permission",
+                             "missed", "path", "permission"}) {
         scenario=test;
         at=0;
         System s;
@@ -300,16 +303,20 @@ void stop_reports() {
         for (;at<event;++at) s.step();
         require(s.guard.mode()==Mode::Controlling && s.sink.applied!=audio::Block{},"no live block");
         const auto writes=s.sink.written;
-        const bool manual=test=="manual";
+        const bool manual=test=="manual" || test=="web";
         const bool missed=test=="missed";
-        const char* reason=manual?"stop":missed?"deadline":test=="capture"?"transport":"output";
-        const auto dropped=unsigned(missed || test=="capture");
+        const bool capture=test=="capture" || test=="capture+path" || test=="capture+permission";
+        const char* reason=manual?"stop":missed?"deadline":capture?"transport":"output";
+        const auto dropped=unsigned(missed || capture);
+        if (test=="web") web::port.revoke(true);
         s.path=test!="path";
         s.authorize_open=test!="permission";
         if (missed) s.dispatch(Fault::none,true,0,false);
-        else s.step(manual?Fault::stop:test=="capture"?Fault::gap:Fault::none);
+        else s.step(test=="manual"?Fault::stop:capture?Fault::gap:Fault::none);
         if (dropped) {
             ++at;
+            s.path=test!="capture+path";
+            s.authorize_open=test!="capture+permission";
             s.step();
         }
         require(s.guard.mode()==Mode::Locked && s.output_port.status().digital_clear &&
@@ -319,7 +326,9 @@ void stop_reports() {
         s.path=s.authorize_open=true;
         s.command=Command::Stop; // Repeat before the next display. Do not replace the first fault.
         for (++at;at<event+80;++at) {
-            s.step();
+            // Hold the physical Atom stop through the next draw. Waiting for
+            // release must block reset without inventing a panel failure.
+            s.step(Fault::none,true,0,System::atom && test=="manual");
             require(s.guard.mode()==Mode::Locked && !s.guard.calibrated() && !s.out.ticket.enable &&
                     s.sink.applied==audio::Block{} && s.sink.written==writes,"rearmed");
             if (s.out.draw) break;

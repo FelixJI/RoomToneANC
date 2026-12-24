@@ -113,8 +113,10 @@ public:
         else if (got && (reply.deadline != due || reply.finished >= due))
             signals.stop.trip(StopSignal::Deadline);
         else if (got && reply.result.first != expected.first) signals.stop.trip(StopSignal::Sequence);
-        else if (pending && !signals.ready) signals.stop.trip(StopSignal::Output);
         if (signals.stop.automatic()) got = false;
+        // A readiness loss forbids the next output. The previous, timely
+        // reply may still prove a failed block. Guard reads only its fault.
+        if (pending && !signals.ready) signals.stop.trip(StopSignal::Output);
         port.protect(sample, signals, got ? &reply.result : nullptr, out);
         due = (late ? now : due) + period;
         sample += block;

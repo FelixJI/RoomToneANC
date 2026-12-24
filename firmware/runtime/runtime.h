@@ -63,7 +63,9 @@ struct StopSignal {
         }
     }
     bool automatic() const { return cause != None && cause != Manual; }
-    bool lost_block() const { return automatic() && cause != Output; }
+    bool lost_block() const {
+        return cause == Deadline || cause == Stale || cause == Sequence || cause == Clock;
+    }
 };
 
 struct Signals {
@@ -80,6 +82,7 @@ struct Signals {
     std::atomic<unsigned>* offer{};
     unsigned offer_id{};
     bool require_display{}; // integrated local input needs a current, lit receipt
+    bool awaiting_release{}; // held button blocks recovery even on a healthy panel
 #if ROOMTONE_LAUNCHER
     bool keys_released{}; // full matrix idle and FIFO drained
     bool path_verified{};
@@ -249,7 +252,11 @@ class Guard {
     // a second loss and must not erase a failure before the next display frame.
     void lock(Sample now, const char* why, bool dropped = false) {
         if (mode_ == Mode::Locked) {
-            if (std::strcmp(reason_, "stop") != 0) why = reason_;
+            // A real panel or transport failure can still prevent recovery
+            // after a manual stop. An obsolete reply cannot.
+            if (std::strcmp(reason_, "stop") != 0 ||
+                (std::strcmp(why, "panel") != 0 && std::strcmp(why, "transport") != 0))
+                why = reason_;
         } else if (dropped) ++drops_;
         enter(Mode::Locked, now, why);
     }
@@ -364,13 +371,15 @@ public:
         const bool complete = pending_ && result && result->session == session_ && result->first == now - block;
         const char* rejected = complete ? result->fault : nullptr;
         if (complete && !rejected && result->output_denied) rejected = "output";
-        if (!s.panel_ok) lock(now, "panel");
-        else if (s.stop || request == ui::Request::Stop || s.command == Command::Stop) {
-            if (s.failure != audio::Reason::none) lock(now, "transport", true);
-            else if (rejected) lock(now, rejected, true);
-            else lock(now, s.stop.reason(), pending_ && s.stop.lost_block());
+        const bool failed = s.failure != audio::Reason::none;
+        const bool bad_block = rejected || (pending_ && s.stop.lost_block()) ||
+            (failed && s.failure != audio::Reason::initialization && s.failure != audio::Reason::cleanup);
+        if (!s.panel_ok || s.stop || request == ui::Request::Stop || s.command == Command::Stop) {
+            if (!s.panel_ok && !s.awaiting_release) lock(now, "panel", bad_block);
+            else if (failed) lock(now, "transport", bad_block);
+            else lock(now, rejected ? rejected : s.stop.reason(), bad_block);
         } else if (s.reboot) enter(Mode::Muted, now, "boot");
-        else if (s.failure != audio::Reason::none) lock(now, "transport", true);
+        else if (failed) lock(now, "transport", bad_block);
         else if (late) lock(now, "clock");
         else if (mode_ == Mode::Locked) {
 #if ROOMTONE_LAUNCHER

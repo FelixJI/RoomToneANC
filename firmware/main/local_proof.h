@@ -57,8 +57,9 @@ public:
         s.high = t.high;
         // A locked standalone panel may still remember a previous visible
         // selection. Never let a hold/Enter confirm it during recovery.
-        s.panel_ok = t.panel_ok && !display_failed && (!drawn_ || t.drawn) &&
-                     (s.high || drawn_ || mode_ != ui::Mode::Locked);
+        const bool healthy = t.panel_ok && !display_failed && (!drawn_ || t.drawn);
+        s.awaiting_release = healthy && !s.high && !drawn_ && mode_ == ui::Mode::Locked;
+        s.panel_ok = healthy && !s.awaiting_release;
         if (!s.panel_ok && released_) restart();
         const bool idle = s.panel_ok && !s.key && s.high && idle_ == round() &&
                           exchange.keys.empty() && !exchange.keys.lost();

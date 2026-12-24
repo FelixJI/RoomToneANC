@@ -46,8 +46,9 @@ public:
         if (!initialized_) clear(now, drops);
         if (seen_ && now - prev_ != 128) finish(prev_ + 128);
         prev_ = now;
-        if (locked && !locked_ && !manual) ++s_.faults;
-        locked_ = locked;
+        const bool fault = locked && !manual;
+        if (fault && !locked_) ++s_.faults;
+        locked_ = fault;
         s_.drops = drops - baseline_;
         valid = valid && !locked && std::isfinite(mic_db) && hz >= 95 && hz <= 105;
         if (valid) {
