@@ -11,6 +11,7 @@ A rejected --retest record is located by its input index only.
 """
 import argparse
 import csv
+from functools import partial
 import io
 import json
 from pathlib import Path
@@ -39,6 +40,14 @@ def refusal(error):
 
 
 class AnonymousParser(argparse.ArgumentParser):
+    def __init__(self, *args, formatter_class=argparse.HelpFormatter, **kwargs):
+        # From 3.14 both constructors can probe stdout before we even
+        # parse --output. Either probe can fail on a closed stream.
+        if sys.version_info >= (3, 14):
+            kwargs["color"] = False
+            formatter_class = partial(formatter_class, color=False)
+        super().__init__(*args, formatter_class=formatter_class, **kwargs)
+
     def error(self, message):
         # argparse embeds unknown arguments, paths and invalid values in message.
         write_line(sys.stderr, self.format_usage().rstrip("\n"))
@@ -234,7 +243,7 @@ def main(argv=None):
                              formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--output", help="仅在系统临时目录排他新建文件；默认只输出到 stdout")
-    common = argparse.ArgumentParser(add_help=False)
+    common = AnonymousParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--output", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
