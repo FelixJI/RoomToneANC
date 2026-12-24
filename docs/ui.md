@@ -39,6 +39,7 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | Checking lock、Candidate only | 仍在检查候选，须等主峰稳定和单峰复核完成。检查中也可以退出 |
 | Cal Hz mismatch | 已有校准，当前主频不匹配。若仍在等待，先取消，回到监听核对配置与声源 |
 | Prior Hz differ | 通过了校准频差条件，但与上次控制频率不符。单次按 Recur 剩余秒数继续等待，仍可取消 |
+| Recur 0s once | 截止点已到。Still checking、May auto-resume 表示截止前同频检查通过，仍须完成静音复核。Window ended、No auto-resume 表示本次不会恢复控制，仍可能看到主峰分析。两种情况都可以退出 |
 | Unclear peak | 可能有竞争峰或背景不稳。继续监听，不能凭这一帧断定有几个声源。若已锁止，先排查原因 |
 | Cal blocked、Wait for stable peak | 本次没开始校准。等主峰稳定后重新选择。确认校准可能产生探测输出，未获实测许可不要确认 |
 | Single blocked 或 Repeat blocked，随后 Calibrate first | 本次单次或持续请求未获授权。先核对声路与本轮校准。信号恢复不会自动重试 |

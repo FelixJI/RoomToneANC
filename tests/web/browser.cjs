@@ -681,7 +681,11 @@ async function delayedReplies(browser) {
                      {reason:'ambiguous'},{reason:'peak_check',valid:false,current:4},
                      {reason:'recheck',candidate:false},{reason:'wait'},{reason:'recur',single:false},
                      {reason:'recur',cal:false},{remaining:0},{reason:'cal_frequency',remaining:0},
-                     {reason:'frequency',remaining:0},{reason:'low_level',valid:false,current:0}]) {
+                     {reason:'frequency',remaining:0},{reason:'low_level',valid:false,current:0},
+                     {remaining:30,current:1},{remaining:23,current:8},{prefixMatch:true},
+                     {remaining:0,reason:'low_level',prefixMatch:true},
+                     {remaining:0,reason:'recheck',prefixMatch:false},
+                     {remaining:0,reason:'warmup',valid:false,current:0,prefixMatch:1}]) {
     Object.assign(s,bad,{hz:97});
     await page.waitForSelector('#stale');
     assert.equal(await page.textContent('#cal'),'未知');
@@ -689,6 +693,7 @@ async function delayedReplies(browser) {
     assert.match(await page.textContent('#source'),/上次读数.*已过期/);
     assert.doesNotMatch(await page.textContent('#reason'),/主频与/);
     await visibleStop();
+    delete s.prefixMatch;
     Object.assign(s,mismatch);
     await page.locator('#reason').filter({hasText:'与上次控制频率不符'}).waitFor();
   }
@@ -709,7 +714,19 @@ async function delayedReplies(browser) {
   await page.locator('#explain').filter({hasText:'截止前'}).waitFor();
   assert.match(await page.textContent('#explain'),/已到期/);
   assert.match(await page.textContent('#explain'),/截止前.*复核.*取消/);
+  assert.doesNotMatch(await page.textContent('#explain'),/自动渐入|本次不会恢复/); // old firmware
   assert.equal(await page.textContent('#hz'),'—');
+  Object.assign(s,{prefixMatch:false,reason:'peak_check'});
+  await page.locator('#explain').filter({hasText:'本次不会恢复'}).waitFor();
+  assert.match(await page.textContent('#explain'),/同频证据不足.*静音复核.*取消/);
+  assert.match(await page.textContent('#reason'),/双音/);
+  await visibleStop();
+  s.prefixMatch=true;
+  await page.locator('#explain').filter({hasText:'同频检查通过'}).waitFor();
+  assert.match(await page.textContent('#explain'),/复核通过后可能自动渐入.*取消/);
+  assert(await button('cancel').isEnabled());
+  await visibleStop();
+  delete s.prefixMatch;
   Object.assign(s,priorWait,{mode:'recur',single:true,remaining:7,valid:true});
   await page.waitForSelector('#stale');
   assert.doesNotMatch(await page.textContent('#exit'),/取消等待/);

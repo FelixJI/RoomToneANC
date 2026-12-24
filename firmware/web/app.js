@@ -112,11 +112,15 @@ function explain(s) {
   if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
   if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
   if (s.mode==='recur') {
-    if (!s.remaining && (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur')))
+    if (s.remaining>0)
+      return '单次复现窗口还剩 '+s.remaining+' 秒。同频复核通过后可能自动渐入，可随时取消。';
+    if (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur'))
       return '单次复现窗口已到期，不再接受新候选。可随时取消。';
-    const window=s.remaining>0?'单次复现窗口还剩 '+s.remaining+' 秒。':
-      '复现窗口已到期，仅截止前的候选可继续静音复核。';
-    return window+'同频复核通过后可能自动渐入，可随时取消。';
+    if (s.prefixMatch===false)
+      return '复现窗口已到期，截止前同频证据不足。仅继续静音复核，本次不会恢复控制，可随时取消。';
+    if (s.prefixMatch===true)
+      return '复现窗口已到期，截止前同频检查通过。静音复核通过后可能自动渐入，可随时取消。';
+    return '复现窗口已到期，仅截止前的候选可继续静音复核。能否恢复还要看截止前同频证据，可随时取消。';
   }
   if (s.mode==='wait') {
     const history=s.afterQuiet?'信号曾减弱，已撤出控制。':'';
@@ -228,6 +232,13 @@ function validWaiting(s) {
   if (s.afterQuiet!==undefined && typeof s.afterQuiet!=='boolean') return false;
   const recur=s.mode==='recur';
   if (s.afterQuiet && (s.mode!=='wait' || s.single)) return false;
+  // Withdrawal ended the previous lock. Remaining seconds round up.
+  if (recur && s.remaining>0 && s.current>=31-s.remaining) return false;
+  if (s.prefixMatch!==undefined) {
+    if (!recur || s.remaining!==0 || typeof s.prefixMatch!=='boolean') return false;
+    if (s.prefixMatch && (!s.candidate || belowTrigger.includes(s.reason) || s.reason==='recur')) return false;
+    if (!s.prefixMatch && s.valid && !belowTrigger.includes(s.reason)) return false;
+  }
   if (!recur && s.mode!=='wait')
     return !s.reason.startsWith('retry_') && !belowTrigger.includes(s.reason) &&
       !['event_frequency','cal_frequency'].includes(s.reason);

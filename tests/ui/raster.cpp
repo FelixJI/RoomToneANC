@@ -35,6 +35,19 @@ void guidance(Board& board, bool atom) {
                 assert(std::strstr(text.lines,single?"once":"repeat"));
             assert(ui::raster(text.lines,atom?128:240,atom?128:135,
                               [](unsigned,const auto*,unsigned){return true;}));
+            if (mode==ui::Mode::Recur && single) {
+                frame.status.remaining=0;
+                for (bool eligible : {false,true}) {
+                    frame.status.prefix_match=eligible;
+                    auto expired=ui::render(frame);
+                    web::show_pin(frame,expired,10000001);
+                    assert(std::strstr(expired.lines,eligible?"May auto-resume":"No auto-resume"));
+                    assert(std::strstr(expired.lines,"Recur 0s once") && std::strstr(expired.lines,cue));
+                    assert(std::strstr(expired.lines,"Pair 10000000"));
+                    assert(ui::raster(expired.lines,atom?128:240,atom?128:135,
+                                      [](unsigned,const auto*,unsigned){return true;}));
+                }
+            }
             if (mode==ui::Mode::Waiting && !single) {
                 state.remaining=0;
                 state.calibrated=state.valid=state.after_quiet=true;

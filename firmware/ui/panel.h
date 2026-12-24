@@ -23,7 +23,7 @@ struct Status {
     float relative_db = 0, output_fraction = 0;
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
-    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{}, after_quiet{};
+    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{}, after_quiet{}, prefix_match{};
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
@@ -206,8 +206,12 @@ inline Text render(const Frame& frame) {
     const bool shown = used > 0 && unsigned(used) < sizeof data;
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
-    const auto message = s.after_quiet && frame.choice == Choice::Status
-        ? "Control paused\nSignal was low\nMay auto-resume" : outcome(frame);
+    const char* message = outcome(frame);
+    if (frame.choice == Choice::Status) {
+        if (s.after_quiet) message = "Control paused\nSignal was low\nMay auto-resume";
+        else if (s.mode == Mode::Recur && !s.remaining)
+            message = s.prefix_match ? "Still checking\nMay auto-resume" : "Window ended\nNo auto-resume";
+    }
     const bool waiting = s.mode == Mode::Waiting || s.mode == Mode::Recur;
     const std::string_view why = reason;
     const bool below = waiting && (why == "low_level" || why == "low_cal" || why == "low_event" ||

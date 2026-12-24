@@ -641,6 +641,9 @@ public:
         status.external = previous == Mode::Controlling;
         if (mode_ == Mode::Recur && now - missing_ < recurrence)
             status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
+        // At zero, the tracker may finish a pending spectrum even when
+        // no permitted restart is left. Only report this run's prefix.
+        status.prefix_match = mode_ == Mode::Recur && !status.remaining && run_ && window_match_;
         if constexpr (collect) {
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
             if (clear) trends_.clear(now, drops_);
