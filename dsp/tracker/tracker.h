@@ -60,9 +60,14 @@ private:
         void finish();
     };
 
+    struct Roughness {
+        float last{}, slope{}, sum{}, first{}, peak{}, mean{};
+        void sample(float x, int index);
+    } roughness{};
+
     struct PeakCheck {
         Envelope span{};
-        double noise{}, relative_ceiling{}, residual{};
+        double noise{}, relative_ceiling{}, residual{}, rough_base{};
         unsigned reports{};
         bool resolved{};
         std::uint8_t refill{};  // 100 ms reports needed after a revoked peak
@@ -75,7 +80,7 @@ private:
         unsigned ticks{};
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
-        bool changed(double unmatched, double short_jitter);
+        bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
         bool competing(const Envelope& window, double newest, double jitter, double sustained,
                        bool short_trend);
     } peaks{};

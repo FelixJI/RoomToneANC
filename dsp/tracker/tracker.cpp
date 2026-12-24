@@ -91,19 +91,44 @@ void Tracker::PeakCheck::update(Phasor fit, int cycles, double offset, double co
     prediction = std::polar(amplitude, std::arg(fit) + tau * advance / center);
 }
 
+// Use both halves of a nominal cycle. A short, noisy tail can affect
+// only the two amplitude differences excluded by the spike guard below.
+// Absolute second differences keep a smooth, off-centre tone small.
+// Do not form differences across a half-window or report boundary.
+void Tracker::Roughness::sample(float x, int index) {
+    constexpr int half = cycle / 2;
+    if (!index) sum = peak = mean = 0;
+    const float dx = x - last;
+    if (index % half >= 2) sum += std::abs(dx - slope);
+    last = x;
+    slope = dx;
+    if ((index + 1) % half) return;
+    const float value = sum / (half - 2);
+    sum = 0;
+    constexpr int halves = rate / 10 / half;
+    mean += value / halves;
+    if ((index + 1) % cycle) first = value;
+    else peak = std::max(peak, std::min(first, value));
+}
+
 // Do not wait for a full five-second window to fill with new noise.
 // Learn the unmatched/tone power ratio over the same reports used to
 // qualify the peak. White noise of relative power R gives approximately
 // R/cycle relative envelope jitter power. Require at least 1/16 of that
-// and the clean-signal floor so a new off-band line alone is insufficient.
-bool Tracker::PeakCheck::changed(double unmatched, double short_jitter) {
+// and the clean-signal floor for the unmatched-power test.
+bool Tracker::PeakCheck::changed(double unmatched, double short_jitter,
+                                 const Roughness& recent, double level) {
     if (!resolved) {
         // The half-second decision clock pauses while rebuilding a
         // revoked peak. Every 100 ms still contributes to the baseline.
         ++residual_reports;
         residual += (unmatched - residual) / residual_reports;
+        rough_base += (recent.mean - rough_base) / residual_reports;
         return false;
     }
+    // Require both 5 ms halves to exceed the baseline and an
+    // amplitude floor. This test can veto, never grant clearance.
+    if (recent.peak > std::max(0.20 * level, 2 * rough_base)) return true;
     return unmatched > 2 * residual &&
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
@@ -178,6 +203,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
     // One complex baseband sample per nominal cycle. Raw power below
     // guards against energy outside the demodulator passband.
     for (float x : input) {
+        roughness.sample(x, samples);
         peaks.sample(x);
         sum += double(x) * std::polar(1.0, -tau * (samples % cycle) / cycle);
         energy += double(x) * x;
@@ -374,7 +400,7 @@ void Tracker::analyze(Estimate& out) {
             }
             persistent = trend.moving(noise / (50 * 451));
         }
-        beating = peaks.changed(unmatched, short_jitter) ||
+        beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   spread > differences / (8 * 499) + 1e-8 * mean * mean ||
                   persistent ||
                   peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
