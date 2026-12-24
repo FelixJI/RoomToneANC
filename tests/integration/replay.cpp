@@ -55,6 +55,87 @@ struct Pair {
     }
 };
 
+void confirm_while_verifying() {
+    scenario="verify_confirm";
+    for(bool repeat : {false,true}) {
+        Rig<ui::Adv,cardputer_adv::Board> b;
+        const auto select=calibration+probes+1, confirm=select+29;
+        unsigned frames=0;
+        for(at=0;at<verified+160;++at) {
+            const unsigned key=repeat?31:15;
+            const unsigned code=at==select?128+key:at==select+1?key:at==confirm?128+67:at==confirm+1?67:0;
+            if(code) require(b.panel.keys.push(code,ui::local::Stamp((at+68)*8000u)),"physical key");
+            b.clock(Fault::none,true);
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i)
+                x[i]=float(.12*std::cos(simulation::tau*tone*(at*block+i)/audio::rate+.7));
+            b.sample(x,Fault::none);
+            if(at<select) continue;
+            require(!b.guard.snapshot().grants && b.sink.applied==audio::Block{},"early confirmation granted");
+            if(at==confirm)
+                require(std::string(b.guard.reason())=="uncalibrated","expected denial during check");
+            if(!b.out.draw) continue;
+            const std::string text=ui::render(b.out.frame).lines;
+            require(text.find("Calibrate first")==std::string::npos,"requested another probe during verification");
+            if(at<confirm) require(text.find("Wait for cal")!=std::string::npos,"early calibration cue");
+            else {
+                ++frames;
+                require(b.guard.calibrated() && text.find(repeat?"Repeat blocked":"Single blocked")!=std::string::npos &&
+                        text.find("Cal ready, reselect")!=std::string::npos,"stale calibration cue");
+            }
+        }
+        require(frames>=3,"missing post-verification frames");
+    }
+}
+
+void action_feedback() {
+    confirm_while_verifying();
+    struct Case { const char* name; bool repeat; unsigned confirm; const char* action; const char* hint; };
+    for (auto c : {Case{"uncalibrated",false,enable,"Single blocked","Calibrate first"},
+                   Case{"uncalibrated",true,enable,"Repeat blocked","Calibrate first"},
+                   Case{"silent",false,calibration,"Cal blocked","Wait for stable peak"},
+                   Case{"offset",false,enable,"Single blocked","Hz changed"},
+                   Case{"no_lock",true,enable,"Wait repeat","cancel"},
+                   Case{"confirmed",false,enable,"Control once","stop"}}) {
+        scenario=c.name;
+        Pair p;
+        p.a.continuous=p.b.continuous=c.repeat;
+        if (scenario=="silent") p.noise=p.amplitude=0;
+        const bool denied=scenario!="no_lock" && scenario!="confirmed";
+        unsigned frames=0;
+        for (at=0;at<c.confirm+460;++at) {
+            if (scenario=="offset" && at==verified) p.frequency+=.06;
+            p.step();
+            if (at<c.confirm) continue;
+            if (at==c.confirm) require(!p.a.out.draw && !p.b.out.draw,"expected between draws");
+            if (denied)
+                require(p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().grants &&
+                        !p.b.guard.snapshot().grants && p.a.last<c.confirm*block &&
+                        p.b.last<c.confirm*block,"rejected action ran");
+            else require(p.a.guard.snapshot().grants==1 && p.b.guard.snapshot().grants==1,"missing grant");
+            require(p.a.out.draw==p.b.out.draw,"display cadence differs");
+            if (!p.a.out.draw) continue;
+            ++frames;
+            for (const auto* out : {&p.a.out,&p.b.out}) {
+                const std::string screen=ui::render(out->frame).lines;
+                const bool atom=out==&p.a.out;
+                if (frames<=3) {
+                    require(screen.find(c.action)!=std::string::npos,"missing action outcome");
+                    require(screen.find(c.hint)!=std::string::npos,"missing next step");
+                    if (!denied)
+                        require(screen.find(atom?"Screen key":"Esc")!=std::string::npos &&
+                                screen.find(atom?"Esc":"Screen key")==std::string::npos,"wrong exit");
+                    if (scenario=="uncalibrated")
+                        require(screen.find("100.00 Hz Mic")!=std::string::npos,"lost live lock");
+                }
+                if (!denied || at>=c.confirm+375)
+                    require(screen.find("blocked")==std::string::npos,"stale rejection");
+            }
+        }
+        require(frames>=7,"missing draws");
+    }
+}
+
 void contaminated_probes() {
     // Include quarter-cycle advances per segment.
     const double quarter = double(audio::rate) / (4 * phase_blocks * block);
@@ -324,6 +405,8 @@ void sessions() {
         p.flip = c.mismatch ? stop : 0;
         if (c.blip) p.blip = stop + 3749, p.blip_len = 3;
         const unsigned end = stop + c.gap + steady_blocks + 200;
+        const bool expires = c.arm && !c.continuous && !c.blip && c.gap>=3750;
+        unsigned end_frames = 0;
         Sample last_before = 0, first_after = 0;
         bool stopped = false;
         const char* reason = "none";
@@ -365,10 +448,18 @@ void sessions() {
             }
             if (stopped && at < stop + c.gap && p.a.last != last_before) require(false, "output during silence");
             if (at == cancel_at && c.cancel) require(std::strcmp(g.reason(), "cancel") == 0, "cancel lost");
+            if ((expires || c.cancel) && p.a.out.draw && at >= (c.cancel ? cancel_at : stop+3751) &&
+                end_frames<3) {
+                const char* message = c.cancel ? "Wait cancelled" : "Single expired";
+                require(p.b.out.draw && std::strstr(ui::render(p.a.out.frame).lines,message) &&
+                        std::strstr(ui::render(p.b.out.frame).lines,message),"missing session outcome");
+                ++end_frames;
+            }
             if (c.cancel && at > cancel_at && (p.a.last != last_before || g.mode() != Mode::Listening)) require(false, "cancel");
         }
         auto& g = p.a.guard;
         const auto s = g.snapshot();
+        if (expires || c.cancel) require(end_frames==3,"end frames");
         if (!c.arm) {
             const auto report = g.summary();
             require(report.events >= 2 && report.total > 0 && report.evicted && report.count == 16 &&
@@ -634,6 +725,7 @@ void stress() {
 
 int main() {
     try {
+        action_feedback();
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();

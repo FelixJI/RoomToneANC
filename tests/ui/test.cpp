@@ -238,6 +238,43 @@ void blocked(Mode mode) {
     serial.join();
 }
 
+void result_priority() {
+    // Confirm a visible local choice one tick AFTER the last draw. The
+    // detector then changes. Its live data and the prior decision must coexist.
+    for (const std::string next : {"live","lock","selection","dark","notice","unseen"}) {
+        Adv adv;
+        Frame f{};
+        assert(adv.key(0,listen,143).request==Request::None);
+        assert(adv.key(1,listen,15).request==Request::None);
+        Status s{listen};
+        assert(adv.frame(8000,s,f));
+        if (next!="unseen") adv.displayed(f.revision);
+        const auto action=adv.key(8128,listen,195);
+        assert(action.request==(next=="unseen"?Request::None:Request::Enable));
+        s.reason="uncalibrated";
+        assert(!adv.frame(8128,s,f));
+        assert(adv.key(8256,listen,67).request==Request::None);
+        s.reason="silence";
+        if (next=="lock") { s.mode=lockout; s.reason="transport"; }
+        if (next=="selection") assert(adv.key(8500,listen,139).request==Request::None);
+        if (next=="dark") assert(adv.key(8500,listen,153).request==Request::None);
+        if (next=="notice") s.notice="Maintenance";
+        assert(adv.frame(16000,s,f));
+        const std::string text=render(f).lines;
+        assert((text.find("Single blocked")!=std::string::npos)==(next=="live"));
+        if (next=="lock") assert(text.find("transport")!=std::string::npos && text.find("Check cause")!=std::string::npos);
+        if (next=="selection") assert(text.find("> Calibrate")!=std::string::npos && text.find("Probe may sound")!=std::string::npos);
+        if (next=="dark") assert(text.empty());
+        if (next=="notice") assert(text=="Maintenance");
+        if (next=="live") {
+            assert(text.find("silence")!=std::string::npos && text.find("-- Hz")!=std::string::npos);
+            assert(std::string(render(f,32000).lines)=="Stale");
+            assert(adv.frame(56128,s,f));
+            assert(std::string(render(f).lines).find("blocked")==std::string::npos);
+        }
+    }
+}
+
 void trends_ui() {
     Frame f{};
     Adv adv;
@@ -257,7 +294,13 @@ void trends_ui() {
     s.mode = Mode::Recur;
     s.remaining = 21;
     assert(adv.frame(12000, s, f));
-    assert(std::string(render(f).lines).find("Recur 21s") == 0);
+    const std::string recurring=render(f).lines;
+    assert(recurring.find("Recur 21s once") == 0);
+#if ROOMTONE_LAUNCHER
+    assert(recurring.find("Esc to stop and lock")!=std::string::npos);
+#else
+    assert(recurring.find("Esc to cancel")!=std::string::npos);
+#endif
     s.mode = Mode::Listening;
     s.past = {true, true, 99.5f, -18};
     s.summary.count = 2;
@@ -293,6 +336,7 @@ void trends_ui() {
 }
 
 int main() {
+    result_priority();
     trends_ui();
     adv();
     atom();

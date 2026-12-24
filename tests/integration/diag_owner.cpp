@@ -1,4 +1,5 @@
 #include "disk.h"
+#include "../../firmware/ui/font5x7.h"
 
 int main() {
     Owner owner;
@@ -16,11 +17,22 @@ int main() {
     p.mounted=true;
     p.mount=1;
     p.show=true;
+    snap.bands.fill(9);
     assert(!tick(Record::Start)); // still held
     HistoryDisplay screen;
     ui::Frame frame{};
     frame.lit=true;
     frame.choice=ui::Choice::History;
+    // Keep live controls and protection visible even with a full diagnostic
+    // footer, a valid historical sample and the longest summary counters.
+    auto& s=frame.status;
+    s.mode=ui::Mode::Controlling;
+    s.single=true;
+    s.past={true,true,105.0f,-200.0f};
+    s.summary.low=100; s.summary.high=105; s.summary.drift=-10;
+    s.summary.total=s.summary.current=s.summary.events=s.summary.faults=UINT64_MAX;
+    s.summary.drops=UINT32_MAX;
+    s.age=15; s.summary.count=16;
     frame.revision=7;
     frame.sampled=now;
     auto paint=[&](bool success,bool details) {
@@ -29,14 +41,25 @@ int main() {
         assert(screen.draw(io,frame,text,[&](const char* lines,bool lit) {
             ++calls;
             assert(lit && (std::strstr(lines,"Battery unknown")!=nullptr)==details);
+            if (details) assert(std::strstr(lines,"90-110 Hz\n99999999999\nBattery unknown"));
+            if (s.mode==ui::Mode::Locked)
+                assert(std::strstr(lines,"Lockout") && std::strstr(lines,"unstable_probe") &&
+                       std::strstr(lines,"4 selects reset"));
+            else
+                assert(std::strstr(lines,s.single?"Control once":"Control repeat") && std::strstr(lines,"Esc to stop"));
+            assert(std::strstr(lines,"History -15/16") && std::strstr(lines,"Ext 105.00 Hz"));
+            assert(ui::raster(lines,240,135,[](auto,auto,auto){return true;}));
             return success;
         })==success);
         assert(calls==1);
     };
     paint(true,true);
     frame.sampled=now+8000;
+    s.single=false;
     paint(true,true);
     ++frame.revision;
+    s.mode=ui::Mode::Locked;
+    s.reason="unstable_probe";
     paint(true,false);
     now+=audio::rate;
     assert(!tick());

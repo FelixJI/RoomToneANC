@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include "trends.h"
 
 namespace ui {
@@ -21,17 +22,22 @@ struct Status {
     float relative_db = 0, output_fraction = 0;
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
-    bool single{}, calibrated{}, candidate{}, valid{}, external{};
+    bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{};
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
     const char* notice{};
 };
 
+// The last action is a display hint, never a command or a live detector result.
+enum class Feedback : std::uint8_t { None, NoPeak, NoCal, Frequency, Cancelled, Expired };
+
 struct Frame {
     Status status;
     Choice choice;
     bool lit;
+    bool button{}, repeat{};
+    Feedback feedback{};
     Sample revision;
     Sample sampled{};
 };
@@ -41,6 +47,79 @@ struct Frame {
 struct Text {
     char lines[256]{};
 };
+
+// Keep room for the ADV diagnostic footer and the Atom pairing line.
+struct DisplayCount {
+    char text[9]{};
+    explicit DisplayCount(std::uint64_t value) {
+        if (value > 9999999) std::snprintf(text, sizeof text, "9999999+");
+        else std::snprintf(text, sizeof text, "%u", unsigned(value));
+    }
+};
+
+inline const char* outcome(const Frame& f) {
+    switch (f.feedback) {
+    case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak and retry"
+                                                : "Cal blocked\nWait for stable peak";
+    case Feedback::NoCal:
+        if (f.status.calibrated)
+            return f.repeat ? "Repeat blocked\nCal was pending\nCal ready, reselect"
+                            : "Single blocked\nCal was pending\nCal ready, reselect";
+        if (f.status.verifying)
+            return f.repeat ? "Repeat blocked\nWait for cal check" : "Single blocked\nWait for cal check";
+        return f.repeat ? "Repeat blocked\nCalibrate first" : "Single blocked\nCalibrate first";
+    case Feedback::Frequency: return f.repeat ? "Repeat blocked\nHz changed, check cal" : "Single blocked\nHz changed, check cal";
+    case Feedback::Cancelled: return "Wait cancelled";
+    case Feedback::Expired: return "Single expired";
+    default: return nullptr;
+    }
+}
+
+inline const char* next_step(const Frame& f) {
+    const auto& s = f.status;
+    switch (s.mode) {
+    case Mode::Controlling: case Mode::Calibrating: case Mode::Withdraw:
+        return f.button ? "\nScreen key to stop" : "\nEsc to stop";
+    case Mode::Waiting: case Mode::Recur:
+#if ROOMTONE_LAUNCHER
+        if (!f.button) return "\nEsc to stop and lock";
+#endif
+        return f.button ? "\nScreen key to cancel" : "\nEsc to cancel";
+    case Mode::Locked:
+        if (f.choice == Choice::History) return "\n4 selects reset";
+        if (f.choice == Choice::Status) {
+            if (f.button) return "\nCheck cause first\nTap for reset menu";
+#if ROOMTONE_LAUNCHER
+            return "\nCheck cause first\n4 selects reset\n9 selects exit";
+#else
+            return "\nCheck cause first\n4 selects reset";
+#endif
+        }
+        break;
+    case Mode::Listening:
+        if (f.choice == Choice::Status) {
+            if (f.button) return "\nTap screen key";
+#if ROOMTONE_LAUNCHER
+            return "\n2 Cal 3 Once 6 Repeat\nEsc to stop and lock";
+#else
+            return "\n2 Cal 3 Once 6 Repeat";
+#endif
+        }
+        if (s.verifying && (f.choice == Choice::Enable || f.choice == Choice::Continuous ||
+                            f.choice == Choice::Calibrate))
+            return "\nWait for cal check";
+        if (f.choice == Choice::Calibrate && !s.valid)
+            return "\nWait for stable peak\nProbe may sound";
+        if ((f.choice == Choice::Enable || f.choice == Choice::Continuous) && !s.calibrated)
+            return "\nCalibrate first";
+        break;
+    case Mode::Muted: break;
+    }
+    if (f.choice == Choice::Status || f.choice == Choice::History) return "";
+    if (f.choice == Choice::Calibrate)
+        return f.button ? "\nProbe may sound\nHold 0.8s to confirm" : "\nProbe may sound\nEnter to confirm";
+    return f.button ? "\nHold 0.8s to confirm" : "\nEnter to confirm";
+}
 
 inline Text render(const Frame& frame) {
     Text text;
@@ -54,10 +133,10 @@ inline Text render(const Frame& frame) {
     case Mode::Muted: mode = "Muted"; break;
     case Mode::Listening: mode = "Listening"; break;
     case Mode::Calibrating: mode = "Calibrating"; break;
-    case Mode::Controlling: mode = "Controlling"; break;
+    case Mode::Controlling: mode = frame.status.single ? "Control once" : "Control repeat"; break;
     case Mode::Locked: mode = "Lockout"; break;
     case Mode::Waiting: mode = frame.status.single ? "Wait once" : "Wait repeat"; break;
-    case Mode::Withdraw: mode = "Withdraw"; break;
+    case Mode::Withdraw: mode = frame.status.single ? "Withdraw once" : "Withdraw repeat"; break;
     case Mode::Recur: mode = "Recur"; break;
     }
     const char* action = "Status";
@@ -83,6 +162,8 @@ inline Text render(const Frame& frame) {
     }
     const auto& s = frame.status;
     const auto& a = s.summary;
+    const auto reason = s.reason ? s.reason : "";
+    const DisplayCount events(a.events), drops(a.drops), faults(a.faults);
     if (frame.choice == Choice::History) {
         char point[64] = "--";
         if (s.past.valid)
@@ -92,9 +173,10 @@ inline Text render(const Frame& frame) {
         if (a.total)
             std::snprintf(range, sizeof range, "%.2f..%.2f Hz\nDrift %+.3f Hz", a.low, a.high, a.drift);
         std::snprintf(text.lines, sizeof text.lines,
-                      "History -%u/%u\n%s\n%s\nEvents %llu\nNow %.2f s\nSum %.2f s\nDrop %u Fault %llu",
-                      s.age, unsigned(a.count), point, range, (unsigned long long)a.events,
-                      double(a.current)/16000, double(a.total)/16000, unsigned(a.drops), (unsigned long long)a.faults);
+                      "%s%s%.16s%s\nHistory -%u/%u\n%s\n%s\nEvents %s\nNow %.2f s\nSum %.2f s\nDrop %s Fault %s",
+                      mode, s.mode == Mode::Locked ? " " : "", s.mode == Mode::Locked ? reason : "", next_step(frame),
+                      s.age, unsigned(a.count), point, range, events.text,
+                      double(a.current)/16000, double(a.total)/16000, drops.text, faults.text);
         return text;
     }
     char data[112] = "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --";
@@ -102,12 +184,14 @@ inline Text render(const Frame& frame) {
         std::snprintf(data, sizeof data, "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
                       s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence);
     char window[24] = "";
-    if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us", s.remaining);
+    if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
+    const auto message = outcome(frame);
     std::snprintf(text.lines, sizeof text.lines,
-                  "%s%s\n> %s\n%.16s\n%s\nCal %s %s\nEvents %llu\nDrop %u Fault %llu", mode, window, action,
-                  s.reason ? s.reason : "", data, s.calibrated ? "Y" : "N",
-                  s.valid ? "Locked" : s.candidate ? "Candidate" : "--", (unsigned long long)a.events,
-                  unsigned(a.drops), (unsigned long long)a.faults);
+                  "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nEvents %s\nDrop %s Fault %s%s",
+                  mode, window, message ? "" : "> ", message ? message : action,
+                  std::strcmp(reason, "ok") == 0 ? "Tone detected" : reason, data, s.calibrated ? "Y" : "N",
+                  s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text,
+                  drops.text, faults.text, next_step(frame));
     return text;
 }
 
@@ -135,12 +219,33 @@ inline bool armed(Mode mode) {
 // A confirmation requires feedback from a completed draw of this selection.
 class Panel {
 public:
+    Panel() = default;
+    explicit Panel(bool button) : button_(button) {}
+
     bool frame(Sample now, Status status, Frame& out) {
+        const bool ended = armed(mode_) && status.mode == Mode::Listening;
         sync(status.mode);
+        // Observe the result on the confirmation tick, even if it is not a
+        // draw tick. A new mode or selection invalidates the old hint.
+        if (confirmed_ != Request::None || ended) {
+            const char* why = status.reason ? status.reason : "";
+            feedback_at_ = now;
+            repeat_ = confirmed_ == Request::Continuous;
+            if (ended && !std::strcmp(why, "expired")) feedback_ = Feedback::Expired;
+            else if (ended && !std::strcmp(why, "cancel")) feedback_ = Feedback::Cancelled;
+            else if (confirmed_ == Request::Calibrate) {
+                if (!status.valid && std::strcmp(why, "cancel")) feedback_ = Feedback::NoPeak;
+            } else if (confirmed_ != Request::None) {
+                if (!std::strcmp(why, "uncalibrated")) feedback_ = Feedback::NoCal;
+                if (!std::strcmp(why, "frequency")) feedback_ = Feedback::Frequency;
+            }
+            confirmed_ = Request::None;
+        }
         if (sent_ && now - last_frame_ < 8000) return false;
         sent_ = true;
         last_frame_ = now;
-        out = {status, choice_, lit_, revision_, now};
+        if (now - feedback_at_ >= 3 * 16000 || status.notice) feedback_ = Feedback::None;
+        out = {status, choice_, lit_, button_, repeat_, feedback_, revision_, now};
         return true;
     }
 
@@ -164,6 +269,8 @@ protected:
     Sample revision_ = 1;
 
     void select(Choice choice, bool lit = true) {
+        feedback_ = Feedback::None;
+        confirmed_ = Request::None;
         choice_ = choice;
         lit_ = lit;
         visible_ = false;
@@ -209,12 +316,16 @@ protected:
                 result = Request::Reset;
         }
         select(Choice::Status, !(visible_ && choice_ == Choice::Dark));
+        if (result == Request::Calibrate || result == Request::Enable || result == Request::Continuous)
+            confirmed_ = result;
         return {result, now};
     }
 
 private:
-    bool sent_{};
-    Sample last_frame_{};
+    bool sent_{}, button_{}, repeat_{};
+    Feedback feedback_{};
+    Request confirmed_{};
+    Sample last_frame_{}, feedback_at_{};
 };
 
 class Adv : public Panel {
@@ -285,6 +396,7 @@ private:
 
 class Atom : public Panel {
 public:
+    Atom() : Panel(true) {}
     static constexpr Capabilities capabilities{false, true, false, false};
     static constexpr int button_gpio = 41;
     static constexpr Sample debounce = 480, hold = 12800, max_gap = 640;

@@ -50,11 +50,12 @@ void exercise(bool launcher) {
     s.ready=true;
     Dispatch d{};
     Result r{};
-    auto tick = [&](bool down=false) {
+    auto tick = [&](bool down=false, bool lost=false) {
         s.high=!down;
         s.key = atom?0:down?195:s.key==195?67:0;
         s.command=Command::None;
         port.receive(now,s);
+        if (lost) port.lost(s.offer_id);
         guard.tick(now-60*second,s,&r,d);
         port.publish(now,guard,d);
         s.displayed=d.draw?d.frame.revision:0;
@@ -100,6 +101,24 @@ void exercise(bool launcher) {
     assert(hit("POST","/command","continuous","3")==204);
     for (unsigned i=0;i<16*second/block;++i) tick();
     assert(!port.pending() && !guard.snapshot().grants);
+    // The signal is incompatible on the confirmation tick, then falls silent.
+    // Removing the offer between receive() and the guard must win the race.
+    for (bool lost : {false,true}) for (bool single : {true,false}) {
+        assert(port.request(single,now+15*second));
+        do { tick(); } while (!d.draw);
+        assert(d.frame.choice==(single?ui::Choice::WebOnce:ui::Choice::WebRepeat));
+        tick();
+        for (int i=0;i<(atom?100:0);++i) tick(true);
+        r.estimate.valid=true;
+        r.estimate.hz=100;
+        tick(true,lost);
+        assert(!port.pending() && guard.mode()==Mode::Listening && !guard.snapshot().grants);
+        r.estimate={};
+        do { tick(); } while (!d.draw);
+        const std::string message=ui::render(d.frame).lines;
+        assert((message.find(single?"Single blocked":"Repeat blocked")!=std::string::npos)==!lost);
+        assert((message.find("Hz changed")!=std::string::npos)==!lost);
+    }
     assert(hit("POST","/command","continuous","4")==204);
     port.lost(expired_connection);
     assert(port.pending());
