@@ -71,10 +71,15 @@ def deadline_sample(case, n):
     return .12 * (level * math.cos(angle) + .01 * math.sin(2 * angle))
 
 
+def check_shape(name, case, data):
+    if (not isinstance(data, array) or len(data) != 16000 * case.get("seconds", 30)
+            or data.typecode != "f" or data.itemsize != 4):
+        raise ValueError(f"{name}: wrong sample count or format")
+
+
 def check_input(name, case, data):
     """Compare the input on disk with the fixed recipe, including the actual noise sequence."""
-    if len(data) != 16000 * case.get("seconds", 30) or data.typecode != "f" or data.itemsize != 4:
-        raise ValueError(f"{name}: wrong sample count or format")
+    check_shape(name, case, data)
     if "snr_db" in case:
         rng = Random(case["seed"])
         noise = array("f", (2 * rng.random() - 1 for _ in range(len(data))))

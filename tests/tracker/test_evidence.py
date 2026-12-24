@@ -3,6 +3,7 @@ import csv
 import io
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -65,10 +66,10 @@ class Evidence(unittest.TestCase):
         # Isolate one pair of driver calls. Keep actual recipe and window validation.
         variants = [(data, "", "clock"), (data, "\n".join(rows[:-1]), "clock"),
                     (data, bad, "invalid fields"), (data[:-1], good, "sample count"),
-                    (data, good.replace(",11,.9", ",12,.9", 1), None)]
+                    (data, "\n".join(f"{n * 1600},0,0,0,0,0,silence,0" for n in range(1, 301)), None)]
         for repeat, output, message in variants:
             with self.subTest(message=message), TemporaryDirectory() as tmp:
-                with (patch.object(run.sys, "stdout", io.StringIO()), patch.object(run, "BUILD", Path(tmp)),
+                with (patch.object(sys, "stdout", io.StringIO()), patch.object(run, "BUILD", Path(tmp)),
                       patch.object(run, "compile_driver"),
                       patch.object(run, "check_cases"), patch.object(run, "publish_status") as publish,
                       patch.object(run, "seeded_cases", return_value={name: case}),
@@ -79,6 +80,14 @@ class Evidence(unittest.TestCase):
                         result = publish.call_args.args[0][name]
                         self.assertEqual(result["failures"], ["non-repeatable input or output"])
                         self.assertTrue((Path(tmp) / "summary.json").exists())
+                        self.assertEqual(result["post_warmup_valid"], 251)
+                        self.assertEqual(result["repeat"]["post_warmup_valid"], 0)
+                        self.assertIn("accuracy or availability", result["repeat"]["failures"])
+                        with (Path(tmp) / "windows.csv").open(newline="") as f:
+                            windows = list(csv.DictReader(f))
+                        self.assertEqual(len(windows), 600)
+                        self.assertTrue(all(r["case"] == name + "#2" and r["reason"] == "silence"
+                                            for r in windows[300:]))
                     else:
                         with self.assertRaisesRegex(ValueError, message):
                             run.main()
@@ -120,12 +129,14 @@ class Evidence(unittest.TestCase):
     def test_estimate_cannot_replace_the_millihertz_report(self):
         rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
         rows += [f"{i * 1600},93,93.0002,12,1,1,ok,0" for i in range(50, 301)]
-        for report, raw in (("93", "93.0002"), ("93.0002", "93.0002"), ("1e308", "1e308")):
+        for report, raw, fail in (("93", "93.0002", False), ("93.0002", "93.0002", True),
+                                  ("93.05", "93.0505", False), ("93.05", "93.0505000001", True),
+                                  ("1e308", "1e308", True)):
             rows[-1] = f"480000,{report},{raw},12,1,1,ok,0"
             stream = io.StringIO()
             stats, failures = run.evaluate("single_93_10", {"hz": 93}, "\n".join(rows), csv.writer(stream))
             self.assertEqual(stats["post_warmup_valid"], 251)
-            self.assertEqual(bool(failures), report != "93")
+            self.assertEqual(bool(failures), fail)
             self.assertEqual(len(stream.getvalue().splitlines()), 300)
 
     def test_failure_keeps_rejected_windows(self):
@@ -138,6 +149,48 @@ class Evidence(unittest.TestCase):
         self.assertEqual(stats["post_warmup_windows"], 251)
         self.assertEqual(stats["valid"], 0)
         self.assertEqual(len(stream.getvalue().splitlines()), 300)
+
+    def test_short_input_before_invalid_sample_injection(self):
+        cases = run.seeded_cases()
+        bad = cases.pop("invalid")
+        ordered = {"invalid": bad, **cases}
+        good = run.samples(bad)
+        short = good[:bad["invalid"]]
+        for pair in ((short, good), (good, short)):
+            with (TemporaryDirectory() as tmp, patch.object(run, "BUILD", Path(tmp)),
+                  patch.object(run, "compile_driver"), patch.object(run, "seeded_cases", return_value=ordered),
+                  patch.object(run, "samples", side_effect=pair)):
+                with self.assertRaisesRegex(ValueError, "invalid: wrong sample count"):
+                    run.main()
+                self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_failed_import_invalidates_prior_cli_results(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "tests/tracker/run.py"
+            script.parent.mkdir(parents=True)
+            script.write_bytes(Path(run.__file__).read_bytes())
+            fixtures = root / "host/fixtures"
+            fixtures.mkdir(parents=True)
+            (fixtures / "tones.py").write_text("def generate(:", encoding="utf8")
+            build = root / "build/tracker"
+            build.mkdir(parents=True)
+            for name in ("windows.csv", "synthetic.bin", "summary.json"):
+                (build / name).write_bytes(b"old")
+            result = subprocess.run([sys.executable, "-I", "-B", script], cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"V1 EVIDENCE_MISSING", result.stderr)
+            self.assertFalse(list(build.iterdir()))
+
+    def test_no_estimate_must_have_zero_placeholders(self):
+        rows = [f"{i * 1600},0,0,0,0,0,silence,0" for i in range(1, 301)]
+        for reason in ("warmup", "silence", "weak_tone", "gap", "invalid_sample"):
+            for column in range(1, 5):
+                fields = ["1600", "0", "0", "0", "0", "0", reason, "0"]
+                fields[column] = "0.5"
+                rows[0] = ",".join(fields)
+                with self.subTest(reason=reason, column=column), self.assertRaises(ValueError):
+                    run.evaluate("silence", {"hz": 0}, "\n".join(rows), csv.writer(io.StringIO()))
 
     def test_invalidate_old_evidence_before_build(self):
         with TemporaryDirectory() as tmp, patch.object(run, "BUILD", Path(tmp)):

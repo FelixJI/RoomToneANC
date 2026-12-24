@@ -11,12 +11,33 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "host" / "fixtures"))
-from tones import BLOCK, RATE, SECONDS, generate
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from evidence import check_cases, check_input
-
 BUILD = ROOT / "build" / "tracker"
+ARTIFACTS = ("summary.json", "windows.csv", "synthetic.bin")
+
+
+def invalidate_previous():
+    BUILD.mkdir(parents=True, exist_ok=True)
+    for name in ARTIFACTS:
+        (BUILD / name).unlink(missing_ok=True)
+
+
+def missing(error):
+    sys.exit(f"V1 EVIDENCE_MISSING. Stop and check this run. {error}")
+
+
+sys.path.insert(0, str(ROOT / "host" / "fixtures"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from tones import BLOCK, RATE, SECONDS, generate
+    from evidence import check_cases, check_input, check_shape
+except Exception as error:
+    # A broken generator invalidates the CLI run too. Importing this module
+    # from a unit test must never clear results in the normal build directory.
+    if __name__ != "__main__":
+        raise
+    invalidate_previous()
+    missing(error)
+
 DRIVER = "driver.exe" if os.name == "nt" else "driver"
 FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason", "peak_pending"]
 REASONS = {"warmup", "gap", "invalid_sample", "silence", "weak_tone", "out_of_band",
@@ -128,7 +149,7 @@ def truth(name, params, t):
     return params["hz"] + params.get("slope", 0) * t
 
 
-def evaluate(name, params, lines, writer=None):
+def evaluate(name, params, lines, writer, *, repeat=False):
     rows = []
     for number, fields in enumerate(csv.reader(lines.splitlines(), strict=True), 1):
         if len(fields) != len(FIELDS):
@@ -163,9 +184,14 @@ def evaluate(name, params, lines, writer=None):
                 or (row["peak_pending"] == "1" and not valid)
                 or not 0 <= confidence <= 1 or not all(map(math.isfinite, (hz, raw, prominence)))):
             raise ValueError(f"{name}: invalid fields at {t}")
+        if row["reason"] in ("warmup", "silence", "weak_tone", "gap", "invalid_sample") and any(
+                (hz, raw, prominence, confidence)):
+            raise ValueError(f"{name}: measurement without an estimate at {t}")
         # A raw estimate copied into both columns always has zero difference.
         on_grid = round(hz, 3) == hz
-        if not on_grid or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
+        # The driver prints 15 significant digits. Near 100 Hz the last
+        # printed place can be 1e-12 Hz, so exact half steps are ambiguous.
+        if not on_grid or abs(hz - raw) > .0005 + 1e-12 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
         if valid and (confidence < .85 or prominence < 10):
             failures.append(f"lock below threshold at {t}")
@@ -192,8 +218,7 @@ def evaluate(name, params, lines, writer=None):
             unlocked.append(t)
         if row["reason"] in ("gap", "invalid_sample"):
             events[t] = row["reason"]
-        if writer is not None:
-            writer.writerow([name, *row.values(), target, error])
+        writer.writerow([name + "#2" if repeat else name, *row.values(), target, error])
 
     fraction = valid_after / evaluated if evaluated else 0
     p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
@@ -254,8 +279,10 @@ def replay_cases(folder):
             replay = repeats[name]
             data = samples(params)
             again = samples(replay)
-            if "invalid" in params:
-                data[params["invalid"]] = again[params["invalid"]] = float("nan")
+            for trial in (data, again):
+                check_shape(name, params, trial)
+                if "invalid" in params:
+                    trial[params["invalid"]] = float("nan")
             outputs = []
             inputs = (data.tobytes(), again.tobytes())
             same_input = inputs[0] == inputs[1]
@@ -271,7 +298,8 @@ def replay_cases(folder):
             same_results = outputs[0] == outputs[1]
             if not same_results:
                 # Distinguish a complete but different repeat from missing evidence.
-                evaluate(name, params, outputs[1])
+                second, issues = evaluate(name, params, outputs[1], writer, repeat=True)
+                stats["repeat"] = dict(second, failures=issues)
             stats.update(same_seed=params["seed"] == replay["seed"],
                          same_input=same_input, same_results=same_results)
             if not (stats["same_seed"] and stats["same_input"] and stats["same_results"]):
@@ -307,18 +335,14 @@ def publish_status(report):
 
 
 def main():
-    BUILD.mkdir(parents=True, exist_ok=True)
-    # A summary belongs to a complete run. Invalidate it even on a compiler failure.
-    artifacts = ("summary.json", "windows.csv", "synthetic.bin")
-    for name in artifacts:
-        (BUILD / name).unlink(missing_ok=True)
+    invalidate_previous()
     if (RATE, BLOCK, SECONDS) != (16000, 128, 30):
         raise ValueError("unexpected sampling configuration")
     with TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
         report = replay_cases(folder)
         (folder / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
-        for name in (*artifacts[1:], "summary.json"):
+        for name in (*ARTIFACTS[1:], "summary.json"):
             os.replace(folder / name, BUILD / name)
     publish_status(report)
 
@@ -327,4 +351,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, subprocess.CalledProcessError, ValueError, csv.Error) as error:
-        sys.exit(f"V1 EVIDENCE_MISSING. Stop and check this run. {error}")
+        missing(error)
