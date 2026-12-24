@@ -257,8 +257,9 @@ def main(argv=None):
     except REJECTED as error:
         message = refusal(error)
     print("拒绝: " + message, file=sys.stderr)
-    if args.command == "bench" and args.retest:
-        print("本批无法判定，请先停测并保持静音，核对全部记录后再复检。", file=sys.stderr)
+    if (args.command == "bench" and args.retest) or (args.command == "report" and args.bench):
+        print("本批无法判定，请先停测并保持静音。保留原记录和失败原因，"
+              "核对板型、形态与同提交集成版的目标、文件和配置后再复检。", file=sys.stderr)
     if args.command == "recompute":
         print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
     return 1
