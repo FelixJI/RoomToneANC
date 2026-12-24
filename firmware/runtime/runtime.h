@@ -356,20 +356,23 @@ class Guard {
     // frames. Remember why the current uninterrupted check is sampling
     // again, only until the next spectrum or the end of this run.
     const char* retry_{};
-    void explain_wait(ui::Status& status, bool present) {
+    void explain_wait(ui::Status& status, bool present, Mode previous) {
         const bool waiting = mode_ == Mode::Waiting || mode_ == Mode::Recur;
         if (!waiting || run_ <= 1 || status.valid || !status.candidate) retry_ = nullptr;
-        if (!waiting || !reason_) return;
-        // The trigger discards the previous spectrum on the NEXT block.
-        // Count its last observation in history, but never attribute it
-        // to a new check if this block coincides with a display refresh.
-        if (run_ == 1) {
+        // Both a trigger and revocation discard the spectrum on the
+        // NEXT block. Even when expiry or cancellation already cleared
+        // run_, the last observation belongs only in history.
+        const bool ended = mode_ == Mode::Listening &&
+                           (previous == Mode::Waiting || previous == Mode::Recur);
+        if (ended || (waiting && run_ == 1)) {
             status.valid = false;
+            status.candidate = !ended;
             status.summary.current = 0;
             status.hz = status.prominence_db = status.confidence = 0;
-            status.reason = "warmup";
+            if (!ended) status.reason = "warmup";
             return;
         }
+        if (!waiting || !reason_) return;
         // A long-window lock can outlive (or never pass) the current
         // 128-sample level screen. It is not a trigger for control.
         if (!present && status.candidate) {
@@ -666,7 +669,7 @@ public:
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);
         }
-        explain_wait(status, complete && result->present);
+        explain_wait(status, complete && result->present, previous);
         out.draw = panel_.frame(now, status, out.frame);
     }
 

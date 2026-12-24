@@ -426,6 +426,14 @@ async function delayedReplies(browser) {
   await page.locator('#reason').filter({hasText:'单次复现窗口已结束'}).waitFor();
   await recent(/单次已结束.*不会自动/);
   assert.equal(await page.textContent('#cal'),'已有，待核对');
+  assert.equal(await page.textContent('#hz'),'—');
+  assert.equal(await page.textContent('#current'),'—');
+  assert.equal(await page.textContent('#source'),'上段读数未沿用');
+  Object.assign(s,{outcome:'cancelled',reason:'cancel'});
+  await page.locator('#reason').filter({hasText:'已收到撤销请求'}).waitFor();
+  await recent(/已取消等待/);
+  assert.equal(await page.textContent('#hz'),'—');
+  assert.equal(await page.textContent('#current'),'—');
   Object.assign(s,{outcome:'expired',reason:'peak_check',valid:false});
   await page.locator('#reason').filter({hasText:'相近双音'}).waitFor();
   await recent(/单次已结束.*不会自动/);
@@ -488,6 +496,7 @@ async function delayedReplies(browser) {
   assert.equal(await outcome.textContent(),'');
   Object.assign(s,{outcomeMs:2300,reason:'ok'});
   await recent(/已取消等待/);
+  assert.equal(await page.textContent('#hz'),'100.00 Hz'); // later live lock
   assert.equal(commands.length,0);
   await page.locator('#export').scrollIntoViewIfNeeded();
   await visibleStop();

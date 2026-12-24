@@ -187,7 +187,12 @@ function showState(s) {
   // never attribute that old lock or mismatch to the new candidate.
   const oldLock=s.mode==='recur' && !s.remaining && s.deadlineCheck===undefined &&
     s.valid && ['frequency','recur'].includes(s.reason);
-  if (oldLock) s={...s,valid:false,current:null};
+  // On older builds expiry or cancellation can discard the run
+  // before clearing its last peak. A new session can also receive
+  // "listen" in place of that instantaneous exit reason.
+  const ended=s.mode==='listen' && ['expired','cancel','listen'].includes(s.reason) &&
+    (s.valid || s.candidate);
+  if (oldLock || ended) s={...s,valid:false,candidate:!ended,current:null};
   const atom=s.board==='AtomS3R V1B + A166';
   const launcher=s.variant==='Launcher';
   const waiting=['wait','recur'].includes(s.mode);
@@ -208,7 +213,7 @@ function showState(s) {
   show('output',s.output?'是':'否');
   show('cal',oldLock?'已有，待核对':calibrationText(s));
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
-  show('source',oldLock?'上段读数未沿用':sourceText(s,waiting));
+  show('source',oldLock || ended?'上段读数未沿用':sourceText(s,waiting));
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
   show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');

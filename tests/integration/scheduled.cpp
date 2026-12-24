@@ -507,6 +507,35 @@ void waiting_evidence() {
     // Even with a level trigger, a noisy prefix can only finish its
     // spectrum silently. A clean one can still pass the recheck.
     constexpr unsigned end=6741, start=end-recurrence/block;
+    // The first block after a gap can also be the LAST block of
+    // waiting. Revocation must not make the previous 100 Hz current.
+    for (bool cancel : {false,true}) {
+        scenario=cancel?"cancel on retrigger":"expire on retrigger"; at=0;
+        System s; s.frequency=93;
+        require(s.scheduler.start(),"boot");
+        for (;at<=end;++at) {
+            if (at==80) s.connect();
+            if (at==end-1288) s.frequency=100;
+            if (at==end-1) s.frequency=cancel?93:101;
+            if (cancel && at==end) web::port.revoke(false);
+            s.missing=(at>=start && at<end-1288) || at==end-2;
+            s.step();
+            if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
+            if (at>=start+250) require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"restarted");
+        }
+        const auto& frame=s.out.frame;
+        require(s.out.draw && s.guard.estimate().confirmed() && s.guard.estimate().hz==100 &&
+                s.guard.mode()==Mode::Listening && frame.feedback==(cancel?ui::Feedback::Cancelled:ui::Feedback::Expired),
+                "missed exit on old lock");
+        require(!frame.status.valid && !frame.status.candidate && !frame.status.summary.current &&
+                std::strstr(ui::render(frame).lines,"-- Hz"),"old lock on exit");
+        web::Report report{};
+        require(web::port.copy(end*block,report) && report.at==end*block && !report.state.valid &&
+                !report.state.hz && !report.state.candidate && !report.state.summary.current &&
+                report.state.summary.total==s.guard.summary().total &&
+                std::string_view(report.state.reason)==(cancel?"cancel":"expired"),"wrong published exit");
+        s.stop();
+    }
     // Mild alternating amplitude leaves the prefix intact but can
     // keep the peak unresolved through the last permitted block.
     struct Return { unsigned early; bool faint, noisy, modulated=false; };
