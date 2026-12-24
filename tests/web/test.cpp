@@ -28,15 +28,20 @@ void exercise(bool launcher) {
     assert(!web.online(origin,false,200000) && !web.online(origin,true,1000));
     assert(web.online(origin,true,200000) && web.address()==origin);
     std::string code = web.pair(now);
+    assert(port.inviting(now) && port.inviting(now+60*second-1));
     now += 60*second;
-    assert(hit("POST","/pair",code)==403);
+    assert(!port.inviting(now) && hit("POST","/pair",code)==403);
     code=web.pair(now);
-    for (int i=0;i<5;++i) assert(hit("POST","/pair","bad")==403);
+    for (int i=0;i<5;++i) {
+        assert(port.inviting(now) && hit("POST","/pair","bad")==403);
+    }
+    assert(!port.inviting(now));
     assert(hit("POST","/pair",code)==403);
     code=web.pair(now);
     assert(hit("POST","/pair",code,"","https://wrong")==403);
     assert(hit("POST","/pair",code,"",origin,false)==403);
-    assert(hit("POST","/pair",code)==200);
+    assert(port.inviting(now) && hit("POST","/pair",code)==200);
+    assert(!port.inviting(now));
     std::string secret(res.body);
     assert(secret.size()==48 && hit("POST","/pair",code)==403 && hit("POST","/command","stop","1")==403);
     auth=secret;

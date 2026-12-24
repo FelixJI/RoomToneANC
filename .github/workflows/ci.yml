@@ -26,7 +26,7 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/web/test.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-web && /tmp/test-web
           c++ -std=c++17 -Wall -Wextra -Werror tests/web/http.cpp firmware/web/https.cpp firmware/web/service.cpp -o /tmp/test-http && /tmp/test-http
           npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/web" playwright-core@1.51.1
-          c++ -std=c++17 -Wall -Wextra -Werror tests/web/owner.cpp -o /tmp/station-owner && /tmp/station-owner
+          c++ -std=c++17 -Wall -Wextra -Werror tests/web/owner.cpp firmware/web/service.cpp -o /tmp/station-owner && /tmp/station-owner
           export NODE_PATH="$RUNNER_TEMP/web/node_modules" CHROME_BIN="$(command -v google-chrome)"
           node tests/web/browser.cjs
           if ! command -v certutil >/dev/null; then

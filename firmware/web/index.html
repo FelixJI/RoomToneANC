@@ -25,15 +25,27 @@ header{padding-block:20px 10px}
 #quick{display:flex;align-items:center;gap:14px}
 #quick button{flex:none;min-width:112px;min-height:50px;font-size:1.05rem;color:#230908;background:var(--red);border:0}
 #quick button::before{content:"";width:12px;height:12px;display:inline-block;margin-right:9px;background:currentColor;border-radius:2px}
-#exit{font-size:.88rem;font-weight:600}
+#exit,#local-stop{font-size:.88rem;font-weight:600}
+#local-stop{margin-bottom:6px}
+#local-stop b{color:var(--red);margin-right:10px}
 #notice{margin:0;color:var(--muted);font-size:.88rem}
 #outcome{margin-top:8px;font-size:.91rem;border-left:3px solid var(--amber);padding-left:10px}
 #outcome:empty,#outcome:not(:empty)+#notice:not([data-warn]){display:none}
 #quick:not([hidden])~#notice{margin-top:8px}
-#notice[data-warn],#stale,#confirm{color:var(--amber)}
+#notice[data-warn],#stale,#confirm,#check-maintenance{color:var(--amber)}
+#check-maintenance{margin-top:6px;font-size:.88rem}
 section,form{min-width:0;padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
 #desk{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
-#pair{max-width:540px;margin:6vh auto 0}
+#pair,#recovery{max-width:540px;margin:12px auto}
+#pair-error{color:var(--amber);font-size:.9rem;margin-top:10px}
+#pair-error:empty{display:none}
+#recovery{font-size:.9rem}
+#recovery summary{cursor:pointer;padding:12px 2px;color:var(--mint);font-weight:600}
+#recovery ol{margin:0;padding-left:1.6em}
+#recovery li{margin-bottom:10px}
+#recovery li::marker{color:var(--mint);font-weight:700}
+#recovery .keys{border-top:1px solid var(--line);padding-top:10px}
+#recovery code{font-family:var(--mono);color:var(--mint);white-space:nowrap}
 h1,h2,p,dl,figure{margin:0}
 h1{font-size:1.25rem}
 h2{font-size:1rem;font-weight:600}
@@ -114,9 +126,11 @@ footer{padding-block:16px 32px;font-size:.8rem;text-align:center;color:var(--mut
       <button type="button" data-cmd="stop">停止</button>
       <p id="exit"></p>
     </div>
+    <p id="local-stop"><b>本机退出</b>ADV 按 Esc，Atom 按屏幕键</p>
     <p id="progress" role="status"></p>
     <p id="outcome" role="status"></p>
-    <p id="notice" role="status" aria-live="polite">请先确认浏览器信任设备证书，再在设备上开启限时配对。</p>
+    <p id="notice" role="status" aria-live="polite">先核对设备地址和证书。遇到信任警告，请停止配对。</p>
+    <p id="check-maintenance" role="alert" hidden>维护结果未知。先核对本机，请勿断电、重启、清网或重复上传。</p>
   </div>
   <form method="post" id="pair" autocomplete="off">
     <h1>连接本机</h1>
@@ -125,9 +139,20 @@ footer{padding-block:16px 32px;font-size:.8rem;text-align:center;color:var(--mut
       <input id="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" spellcheck="false" placeholder="8 位配对码">
       <button type="submit">配对</button>
     </div>
-    <p class="note">配对只在本页生效，可在设备上撤销。断网不会取消已在本机确认的控制。</p>
-    <p class="note">立即停止请用本机。ADV 按 Esc，Atom 按屏幕键。</p>
+    <p id="pair-error" role="alert"></p>
+    <p class="note">只用屏幕上本次的新码。60 秒内最多 5 次尝试，用过即失效。本页会话有效 5 分钟。</p>
+    <p class="note" id="pair-exit">手机还不能停止。断网不撤销已确认的控制，仍可能自动开始。维护时请勿断电或重启。</p>
   </form>
+  <details id="recovery">
+    <summary>没有新码？从本机恢复查看</summary>
+    <ol>
+      <li><strong>先看本机。</strong>仍在等待或运行时，按本机键退出。不要确认旧请求。等待时独立版会取消，Launcher 会锁止。锁止先排查、自检。维护或上传中请勿清网、断电或重启。</li>
+      <li><strong>回到 Listening 才能配置。</strong>看到 <code>Web: no code</code>，站点仍开着，重复配置不换码。需要新码时选 <code>Clear network</code>。若显示 <code>Web closing</code>，等到 <code>Web off</code>。</li>
+      <li><strong>已关站才选 <code>USB setup</code>。</strong>看到 <code>USB: 3 lines</code> 再由本机输入三行配置。等启动后核对地址和证书。显示 <code>Off:</code> 先查配置或断线。缺少平台信任支持时无法配对。</li>
+    </ol>
+    <p class="keys"><strong>ADV</strong> 退格键选清网，等号键选配置。松开，看清选项再按 Enter。</p>
+    <p class="note"><strong>Atom</strong> 从亮屏状态页短按 7 次选清网，6 次选配置。看清选项后另长按屏幕键 800 毫秒。</p>
+  </details>
   <div id="desk" hidden>
     <section aria-label="设备当前状态">
       <div class="headline">

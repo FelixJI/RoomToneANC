@@ -8,6 +8,8 @@ namespace web {
 using Clock = ui::Sample;
 using Str = std::string_view;
 constexpr unsigned second = audio::rate;
+constexpr Clock pair_window = 60*second;
+enum class StationView : unsigned char { Off, Reading, Starting, Online, Closing, Unavailable, Failed, Lost };
 struct Report {
     Clock at{};
     ui::Status state{};
@@ -32,6 +34,14 @@ class Port {
     Clock since_{}, hint_revision_{};
 public:
     std::atomic<bool> enabled{};
+    // Local display only. The service owns the invitation deadline, the
+    // station owner publishes lifecycle changes. Neither authorizes actions.
+    std::atomic<StationView> station{StationView::Off};
+    std::atomic<unsigned> invitation_end{}; // exclusive, in station clock blocks
+    bool inviting(Clock now) const {
+        const Clock end = Clock(invitation_end.load()) * runtime::block;
+        return now < end && end-now <= pair_window && enabled && !exclusive;
+    }
     std::atomic<unsigned> exclusive{}, users{};
     enum class Stage { Waiting, Uploading, Restart, Recovery };
     std::atomic<Stage> stage{Stage::Waiting};
