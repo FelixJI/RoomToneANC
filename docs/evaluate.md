@@ -141,7 +141,7 @@ python3 -m host.evaluate report --commit "$rev" --bench adv "$tmp/adv-1.json" --
 
 ## 4. 输出与退出码
 
-- 结果默认只写 stdout。`--output` 仅允许在系统临时目录排他新建文件，拒绝空路径、已有文件、docs/ 与任何 measurements.csv。原表保持只有表头。
+- 报告正文默认写到 stdout。分板报告遇到停测项或指定输出文件时，还会在 stderr 给出[行动提示](offline.md#生成分板报告)。请分开两个流，以免非 JSON 文本混入正文。`--output` 仅允许在系统临时目录排他新建文件，拒绝空路径、已有文件、docs/ 与任何 measurements.csv。原表保持只有表头。
 - `--json` 输出结构化结果。
 - 退出码 0 仅表示计算完成，须另看结论。1 表示输入被拒绝。2 表示用法错误或输出路径被拒绝。`bench` 的 `--board`、`--issue`、`--commit` 各只能指定一次。
 

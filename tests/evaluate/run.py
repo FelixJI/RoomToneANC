@@ -800,6 +800,8 @@ class OfflineReport(unittest.TestCase):
         result = report.generate(self.commit, self.recovery, inputs)
         self.assertEqual(result["verdict"], "EVIDENCE_MISSING")
         self.assertEqual(result["mode"], "SIMULATED")
+        self.assertEqual((result["action"], result["stop_sources"]), ("RECHECK", []))
+        self.assertIn("补证", result["next_step"])
         variants = result["variants"]
         self.assertEqual(set(variants), {"adv", "atom", "launcher"})
         for name, entry in variants.items():
@@ -950,6 +952,165 @@ class OfflineReport(unittest.TestCase):
                 self.assertIn("delay_samples", stop["fault"]["hidden_offsets"])
                 self.assertIsNone(stop["fault"]["delay_samples"])
 
+    def test_report_action_preserves_global_input_indices_and_prior_failures(self):
+        bad = self.complete(bench.ATOM, "#32")
+        bad["stops"]["emergency"]["zero"] += 1601
+        retained = dict(self.complete(issue="#32"), verdict="FAIL")
+        good = self.complete(bench.ATOM, "#7")
+        for first, last, index in ((good, bad, 3), (bad, good, 1)):
+            with self.subTest(index=index):
+                data = report.generate(self.commit, self.recovery,
+                                       [("atom", first), ("adv", retained), ("atom", last)])
+                self.assertEqual((data["action"], data["verdict"], data["real"]),
+                                 ("STOP", "FAIL", "EVIDENCE_MISSING"))
+                sources = {s["source"]: s["failures"] for s in data["stop_sources"]}
+                self.assertEqual(set(sources), {f"--bench {index} atom #32", "--bench 2 adv #32"})
+                self.assertIn("emergency", sources[f"--bench {index} atom #32"][0])
+                self.assertEqual(sources["--bench 2 adv #32"], ["原记录 FAIL"])
+                self.assertNotIn("FAIL", data["variants"]["adv"]["bench"][0]["gates"].values())
+
+    def test_report_cli_stop_survives_redirect_and_failed_write(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            bad = self.complete(bench.ATOM, "#7")
+            bad["stops"]["emergency"]["zero"] += 1601
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            recovery = Path(tmp) / "PRIVATE_recovery.json"
+            atom, launcher, adv = self.recovery["results"]
+            atom["active_slot"] = 1
+            launcher["muted"] = False
+            adv["old_token_rejected"] = "PRIVATE_VALUE"
+            del adv["active_slot"]
+            recovery.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ("report", "--commit", self.commit, "--bench", "atom", str(path), "--recovery", str(recovery))
+            new = Path(tmp) / "report.json"
+            for output, code in ((None, 0), (new, 0), (path, 2), (new / "absent", 2)):
+                with self.subTest(output=output):
+                    run = cli(*args, *(("--output", str(output)) if output else ()))
+                    self.assertEqual(run.returncode, code, run.stderr)
+                    if output:
+                        self.assertEqual(run.stdout, "")
+                    self.assertIn("停测", run.stderr)
+                    self.assertIn("静音", run.stderr)
+                    for source, reason in (("--bench 1 atom #7", "emergency"), ("--recovery adv", "old_token_rejected"),
+                                           ("--recovery atom", "active_slot"), ("--recovery launcher", "muted")):
+                        self.assertRegex(run.stderr, source + ".*" + reason)
+                    self.assertNotIn("无法判定", run.stderr)
+                    if code == 2:
+                        self.assertLess(run.stderr.index("停测"), run.stderr.index("拒绝写入"))
+                    else:
+                        text = new.read_text(encoding="utf-8") if output else run.stdout
+                        data = json.loads(text)
+                        self.assertEqual(data["action"], "STOP")
+                        self.assertLess(text.index('"stop_sources"'), text.index('"variants"'))
+                        self.assertEqual(len(data["stop_sources"]), 4)
+                        self.assertEqual(data["variants"]["adv"]["recovery"]["missing"], ["active_slot"])
+                        self.assertNotIn("PRIVATE", text)
+                    self.assertNotIn("PRIVATE", run.stderr)
+                    self.assertNotIn(tmp, run.stderr)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), bad)
+
+    def test_report_rejects_untrusted_recovery_without_partial_conclusions(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            args = ("report", "--commit", self.commit, "--templates", "--recovery", str(path))
+            self.recovery["results"][0]["muted"] = False
+            for value, extra in ((None, ()), ('{"PRIVATE":', ()), (json.dumps(dict(self.recovery, dirty=True)), ()),
+                                 (json.dumps(self.recovery), ("--recovery", str(path)))):
+                with self.subTest(value=value):
+                    if value is not None:
+                        path.write_text(value, encoding="utf-8")
+                    run = cli(*args, *extra)
+                    self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+                    for hint in ("无法判定", "停测", "静音", "核对"):
+                        self.assertIn(hint, run.stderr)
+                    for secret in ("PRIVATE", tmp, "muted", "--recovery atom"):
+                        self.assertNotIn(secret, run.stderr)
+
+    def test_broken_stdout_is_a_write_failure_even_for_buffered_text(self):
+        with TemporaryDirectory() as tmp:
+            recovery = Path(tmp) / "PRIVATE_replay.json"
+            self.recovery["results"][0]["muted"] = False
+            recovery.write_text(json.dumps(self.recovery), encoding="utf-8")
+            bad = Path(tmp) / "PRIVATE_record.json"
+            bad.write_text(json.dumps(dict(self.complete(), verdict="FAIL")), encoding="utf-8")
+            for args, hint in [(("report", "--commit", self.commit, "--templates", "--recovery", str(recovery)),
+                                "--recovery atom"),
+                               (("report", "--commit", self.commit), "补证"),
+                               (("bench", "--board", bench.ADV, "--issue", "#16", "--commit", self.commit,
+                                 "--retest", str(bad)), "--retest 1"),
+                               (("recompute", "-"), "保护记录")]:
+                # Close the consumer before starting the CLI, independent of pipe capacity.
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as output, self.subTest(command=args[0], hint=hint):
+                    run = subprocess.run([sys.executable, "-m", "host.evaluate", *args], stdout=output,
+                                         input=to_csv([make_row(保护原因="急停")]), stderr=subprocess.PIPE,
+                                         text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                    self.assertEqual(run.returncode, 2, run.stderr)
+                    self.assertIn("拒绝写入", run.stderr)
+                    self.assertIn(hint, run.stderr)
+                    self.assertEqual("停测" in run.stderr, hint != "补证")
+                    for forbidden in ("无法判定", "无法复算", "PRIVATE", "Traceback", "Exception ignored"):
+                        self.assertNotIn(forbidden, run.stderr)
+
+    def test_broken_stderr_cannot_change_success_or_usage_errors(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            self.recovery["results"][0]["muted"] = False
+            path.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ("report", "--commit", self.commit, "--recovery", str(path))
+            dest = Path(tmp) / "saved.json"
+            for parts, code in ((args, 0), ((*args, "--output", str(dest)), 0), (("report", "--PRIVATE"), 2),
+                                (("bench", "--board", bench.ADV, "--board", bench.ADV, "--issue", "#16"), 2)):
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as pipe, self.subTest(command=parts[0], code=code):
+                    run = subprocess.run([sys.executable, "-m", "host.evaluate", *parts], stderr=pipe,
+                                         stdout=subprocess.PIPE, text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                    self.assertEqual(run.returncode, code)
+                    if code or "--output" in parts:
+                        self.assertEqual(run.stdout, "")
+                    if not code:
+                        text = dest.read_text(encoding="utf-8") if "--output" in parts else run.stdout
+                        self.assertEqual(json.loads(text)["action"], "STOP")
+
+    def test_closed_standard_streams_preserve_the_available_report(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            self.recovery["results"][0]["muted"] = False
+            path.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ["report", "--commit", self.commit, "--templates", "--recovery", str(path)]
+            for stream in ("stderr=None", "stderr.close()", "stdout.close()", "stderr.detach()", "stdout.detach()"):
+                for save in (False, True):
+                    with self.subTest(stream=stream, save=save):
+                        dest = Path(tmp) / f"out-{stream}.json"
+                        entry = f"import sys; sys.{stream}; from host.evaluate.__main__ import main; sys.exit(main())"
+                        if stream.endswith("detach()"):
+                            # Leave the interpreter's shutdown streams intact.
+                            name = stream.split(".")[0]
+                            entry = ("import io, sys, contextlib\n"
+                                     "from host.evaluate.__main__ import main\n"
+                                     f"with contextlib.redirect_{name}(io.TextIOWrapper(io.BytesIO())):\n"
+                                     f"    raw = sys.{stream}\n"
+                                     "    sys.exit(main())")
+                        extra = ["--output", str(dest)] if save else []
+                        run = subprocess.run([sys.executable, "-c", entry, *args, *extra], capture_output=True,
+                                             text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                        if stream.startswith("stdout."):
+                            self.assertIn("--recovery atom", run.stderr)
+                            if not save:
+                                self.assertEqual(run.returncode, 2)
+                                self.assertIn("拒绝写入", run.stderr)
+                                self.assertNotIn("无法判定", run.stderr)
+                                continue
+                        self.assertEqual(run.returncode, 0)
+                        if save:
+                            self.assertEqual(run.stdout, "")
+                        data = json.loads(dest.read_text(encoding="utf-8") if save else run.stdout)
+                        self.assertEqual(data["action"], "STOP")
+                        self.assertEqual(data["stop_sources"][0]["source"], "--recovery atom")
+
     def test_report_cli(self):
         with TemporaryDirectory() as tmp:
             recovery = Path(tmp) / "recovery.json"
@@ -958,7 +1119,14 @@ class OfflineReport(unittest.TestCase):
             self.assertEqual(cli(*args, "--recovery", str(recovery)).returncode, 1)
             run = cli(*args, "--templates")
             self.assertEqual(run.returncode, 0, run.stderr)
-            variants = json.loads(run.stdout)["variants"]
+            self.assertEqual(run.stderr, "")
+            data = json.loads(run.stdout)
+            self.assertEqual((data["action"], data["stop_sources"]), ("RECHECK", []))
+            saved = cli(*args, "--templates", "--output", str(Path(tmp) / "report.json"))
+            self.assertEqual((saved.returncode, saved.stdout), (0, ""))
+            self.assertIn("补证", saved.stderr)
+            self.assertNotIn("停测", saved.stderr)
+            variants = data["variants"]
             self.assertEqual(variants["atom"]["bench"][0]["issue"], "#7")
             self.assertEqual(variants["adv"]["bench"][0]["issue"], "#16")
             self.assertEqual(variants["launcher"]["bench"][0]["issue"], "#30")

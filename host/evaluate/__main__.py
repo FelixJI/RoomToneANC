@@ -11,6 +11,7 @@ A rejected --retest record is located by its input index only.
 """
 import argparse
 import csv
+from functools import partial
 import io
 import json
 from pathlib import Path
@@ -39,9 +40,27 @@ def refusal(error):
 
 
 class AnonymousParser(argparse.ArgumentParser):
+    def __init__(self, *args, formatter_class=argparse.HelpFormatter, **kwargs):
+        # From 3.14 both constructors can probe stdout before we even
+        # parse --output. Either probe can fail on a closed stream.
+        if sys.version_info >= (3, 14):
+            kwargs["color"] = False
+            formatter_class = partial(formatter_class, color=False)
+        super().__init__(*args, formatter_class=formatter_class, **kwargs)
+
     def error(self, message):
         # argparse embeds unknown arguments, paths and invalid values in message.
-        super().error("参数有误，请用 --help 核对命令和选项。")
+        write_line(sys.stderr, self.format_usage().rstrip("\n"))
+        self.exit(2, "参数有误，请用 --help 核对命令和选项。")
+
+    def exit(self, status=0, message=None):
+        if message:
+            write_line(sys.stderr, message.rstrip("\n"))
+        raise SystemExit(status)
+
+    def print_help(self, file=None):
+        if not write_line(sys.stdout if file is None else file, self.format_help().rstrip("\n")):
+            self.exit(2, "拒绝写入: 标准输出不可用")
 
 
 class Once(argparse.Action):
@@ -120,10 +139,34 @@ def render(report):
     return "\n".join(lines)
 
 
-def emit(args, text):
-    if args.output is None:
-        print(text)
+def write_line(stream, text):
+    # A missing stderr must never fall back to stdout and corrupt JSON.
+    try:
+        if stream is None or getattr(stream, "closed", False):
+            return False
+        if (stream is sys.__stdout__ or stream is sys.__stderr__) and not stream.isatty():
+            # Own the buffer, not the redirected descriptor. A failed flush
+            # must not be retried by Python at shutdown (exit code 120).
+            stream.flush()
+            with open(stream.fileno(), "w", encoding="utf-8", closefd=False) as output:
+                print(text, file=output)
+        else:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
+            print(text, file=stream, flush=True)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def emit(args, text, notice=None):
+    if args.output is None and write_line(sys.stdout, text):
         return 0
+    if notice:
+        write_line(sys.stderr, notice)
+    if args.output is None:
+        write_line(sys.stderr, "拒绝写入: 标准输出不可用")
+        return 2
     try:
         reason = refuse_output(args.output)
         if not reason:
@@ -135,7 +178,7 @@ def emit(args, text):
     except (OSError, RuntimeError, ValueError):
         # Path resolution (including symlink loops) is an output error too.
         reason = "无法新建文件"
-    print("拒绝写入: " + reason, file=sys.stderr)
+    write_line(sys.stderr, "拒绝写入: " + reason)
     return 2
 
 
@@ -196,14 +239,11 @@ def review_retests(paths, board, issue, commit):
 
 
 def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     parser = AnonymousParser(prog="host.evaluate", description=__doc__,
                              formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--output", help="仅在系统临时目录排他新建文件；默认只输出到 stdout")
-    common = argparse.ArgumentParser(add_help=False)
+    common = AnonymousParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--output", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -227,26 +267,31 @@ def main(argv=None):
     try:
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
-            # The operator must see a stop even if the destination refuses the report.
-            if args.output is not None and report["action"] == "STOP":
-                print(report["next_step"], file=sys.stderr)
+            notice = report["next_step"] if report["action"] == "STOP" else None
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
-            return emit(args, text)
+            return emit(args, text, notice)
         if args.command == "report":
             if len(args.commit) != 1 or len(args.recovery or []) > 1:
                 raise Refused("提交号与联合故障报告各只能指定一次")
             recovery = read_object(args.recovery[0]) if args.recovery else None
             inputs = [(name, read_object(path)) for name, path in args.bench or ()]
             report = generate(args.commit[0], recovery, inputs, args.templates)
-            return emit(args, json.dumps(report, ensure_ascii=False, indent=2))
+            # Preserve the decision even when the JSON is redirected or refused.
+            notice = report["next_step"]
+            if report["action"] == "STOP":
+                write_line(sys.stderr, notice)
+                notice = None
+                for stop in report["stop_sources"]:
+                    write_line(sys.stderr, "  " + stop["source"] + "　" + "，".join(stop["failures"]))
+            return emit(args, json.dumps(report, ensure_ascii=False, indent=2), notice)
         if args.retest:
             results = review_retests(args.retest, args.board, args.issue, args.commit)
             result = review_batch(results) if len(results) > 1 else results[0]
-            # The operator must see a stop even if the destination refuses the report.
-            if args.output is not None and result["verdict"] == "FAIL":
+            notice = None
+            if result["verdict"] == "FAIL":
                 failed = "、".join(f"--retest {i}" for i, r in enumerate(results, 1) if r["verdict"] == "FAIL")
-                print(f"请停测。{failed} 判 FAIL。{result['retest_rule']}", file=sys.stderr)
-            return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
+                notice = f"请停测。{failed} 判 FAIL。{result['retest_rule']}"
+            return emit(args, json.dumps(result, ensure_ascii=False, indent=2), notice)
         data = dict(precheck=precheck(args.board, args.issue, args.commit),
                     record=record(args.board, args.issue, commit=args.commit))
         assert_anonymous(data)
@@ -256,12 +301,14 @@ def main(argv=None):
         return emit(args, render_bench(data, args.issue, args.board))
     except REJECTED as error:
         message = refusal(error)
-    print("拒绝: " + message, file=sys.stderr)
-    if (args.command == "bench" and args.retest) or (args.command == "report" and args.bench):
-        print("本批无法判定，请先停测并保持静音。保留原记录和失败原因，"
-              "核对板型、形态与同提交集成版的目标、文件和配置后再复检。", file=sys.stderr)
-    if args.command == "recompute":
-        print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
+    write_line(sys.stderr, "拒绝: " + message)
+    if args.command == "report" or (args.command == "bench" and args.retest):
+        check = "板型、形态与同提交集成版的目标、文件和配置"
+        if args.command == "report" and args.recovery:
+            check = check + "，并复核联合回放" if args.bench else "联合回放的提交、工作区及各形态记录"
+        write_line(sys.stderr, f"本批无法判定，请先停测并保持静音。保留原记录和失败原因，核对{check}后再复检。")
+    elif args.command == "recompute":
+        write_line(sys.stderr, "无法复算，请先停测并保持静音，核对保护记录、配置和表格。")
     return 1
 
 
