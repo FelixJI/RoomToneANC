@@ -238,6 +238,11 @@ def main(argv=None):
             recovery = read_object(args.recovery[0]) if args.recovery else None
             inputs = [(name, read_object(path)) for name, path in args.bench or ()]
             report = generate(args.commit[0], recovery, inputs, args.templates)
+            # Preserve the decision even when the JSON is redirected or refused.
+            if args.output is not None or report["action"] == "STOP":
+                print(report["next_step"], file=sys.stderr)
+                for stop in report["stop_sources"]:
+                    print("  " + stop["source"] + "　" + "，".join(stop["failures"]), file=sys.stderr)
             return emit(args, json.dumps(report, ensure_ascii=False, indent=2))
         if args.retest:
             results = review_retests(args.retest, args.board, args.issue, args.commit)
@@ -257,10 +262,12 @@ def main(argv=None):
     except REJECTED as error:
         message = refusal(error)
     print("拒绝: " + message, file=sys.stderr)
-    if (args.command == "bench" and args.retest) or (args.command == "report" and args.bench):
-        print("本批无法判定，请先停测并保持静音。保留原记录和失败原因，"
-              "核对板型、形态与同提交集成版的目标、文件和配置后再复检。", file=sys.stderr)
-    if args.command == "recompute":
+    if args.command == "report" or (args.command == "bench" and args.retest):
+        check = "板型、形态与同提交集成版的目标、文件和配置"
+        if args.command == "report" and args.recovery:
+            check = check + "，并复核联合回放" if args.bench else "联合回放的提交、工作区及各形态记录"
+        print(f"本批无法判定，请先停测并保持静音。保留原记录和失败原因，核对{check}后再复检。", file=sys.stderr)
+    elif args.command == "recompute":
         print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
     return 1
 

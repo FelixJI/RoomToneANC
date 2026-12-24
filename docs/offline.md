@@ -38,6 +38,16 @@ python3 tests/integration/run.py --evidence build/integration/recovery.json
 python3 -m host.evaluate report --commit "$(git rev-parse HEAD)" --recovery build/integration/recovery.json --templates
 ```
 
+先读报告开头的 `action`、`next_step` 和 `stop_sources`。不要按返回 0 或搜索文本里的 FAIL 判定。复检规则里也会出现 FAIL。
+
+- **STOP** 表示至少一份离线证据已判失败。停测并保持静音，保留失败记录。按 `source` 核对 `failures`，排查后另存复检结果。其余形态即使没有失败，也没有取得准入。
+- **RECHECK** 表示证据不足。上面的模板示例即使联合回放全部符合预期也只会要求补证。按各形态的 `missing` 查缺项。离线报告不能批准上板，台架和现场实测均须另行授权。
+- **无法判定** 表示输入不可信。整批拒绝，先停测并保持静音，核对原件、提交、形态与联合回放。没有部分报告，也不能沿用上次的结论。
+
+用[两次预检的命令示例](evaluate.md#复检同一目标的多份记录)复走失败路径。第一个 ADV 急停超限，第二个达到边界，报告仍为 STOP，定位到 `--bench 1 adv #16` 的 `emergency`。序号从 1 开始，按命令行全部 `--bench` 的顺序计数，不在板内重排。`--recovery launcher` 等标签指联合回放里的形态。核对 `muted` 是否静音、`old_token_rejected` 是否拒绝旧令牌、`active_slot` 是否为预期槽位。Launcher 应为 null，不能自刷。
+
+标准输出仅含 JSON。指定 `--output` 时在系统临时目录排他新建文件，行动提示写到标准错误。STOP 及失败位置总会在写出前提示，包括重定向、拒绝覆盖和新建失败。输入拒绝返回 1，参数错误或拒写返回 2。
+
 输出为匿名 JSON。variants 下的 adv、atom、launcher 分别记录板型、固件、配置和 V1–V17。每项 simulated 只评价 sources 指向的合成片段，missing 列出仍需补齐的证据。not_applicable 只排除明确列出的子项，例如 Launcher 无独立版写槽步骤，仍须验证禁止自刷。real 恒为 EVIDENCE_MISSING。形态内及整份报告按 FAIL、EVIDENCE_MISSING、SIMULATED_PASS 从差到好取最差，保留各条失败和缺项。退出码 0 仅表示计算完成。
 
 - `--templates` 为三形态分别生成绑定同一提交的 #16、#7、#30 合成预检。V5、V6、V9、V10 复用[台架复检](evaluate.md)，保留原有待测项。可改用多份 `--bench` 记录。

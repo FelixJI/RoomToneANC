@@ -152,5 +152,21 @@ def generate(commit, recovery=None, inputs=(), templates=False):
         result = review_bench(data, board, issue, commit)
         records[name].append(dict(result, source=f"--bench {index} {name} {issue}"))
     variants = {name: matrix(name, commit, records[name], results[name], consistent) for name in VARIANTS}
-    return dict(mode=SIMULATED, commit=commit, variants=variants,
-                verdict=worst(v["verdict"] for v in variants.values()), real=MISSING)
+    verdict = worst(v["verdict"] for v in variants.values())
+    # Use the assessed sources, not gate counts. An original FAIL can stand
+    # alone even when every individual gate now passes.
+    stops = []
+    for name, variant in variants.items():
+        for record in variant["bench"]:
+            if record["verdict"] == FAIL:
+                stops.append(dict(source=record["source"], failures=record["failures"]))
+        if variant["recovery"]["verdict"] == FAIL:
+            stops.append(dict(source=f"--recovery {name}", failures=variant["recovery"]["failures"]))
+    if verdict == FAIL:
+        action = "STOP"
+        next_step = "请停测并保持静音。离线检查失败，保留原记录，排查原因后另存复检结果。禁止上板或进入现场。"
+    else:
+        action = "RECHECK"
+        next_step = "证据不足。按各形态的 missing 列表补证，实测须另获授权。离线报告不代表准入。"
+    return dict(mode=SIMULATED, verdict=verdict, action=action, next_step=next_step, stop_sources=stops,
+                real=MISSING, commit=commit, variants=variants)
