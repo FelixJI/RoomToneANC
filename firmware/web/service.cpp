@@ -68,11 +68,13 @@ bool Service::encode(Response& out, Clock now) {
     int used = std::snprintf(out.body, sizeof out.body,
         R"({"board":"%s","variant":"%s","version":"%s","mode":"%s","single":%s,"output":%s,)"
         R"("cal":%s,"valid":%s,"hz":%.3f,"db":%.1f,"confidence":%.3f,"events":%llu,"duration":%.3f,)"
+        R"("external":%s,"candidate":%s,"prominence":%.1f,"remaining":%u,)"
         R"("current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"target":"%s","history":[)",
         model_.board, model_.launcher ? "Launcher" : "Standalone", model_.version, modes[unsigned(s.mode)],
         s.single?"true":"false", s.output_fraction>0?"true":"false", s.calibrated?"true":"false",
         s.valid?"true":"false", s.hz, s.relative_db, s.confidence, (unsigned long long)a.events,
-        double(a.total)/second, double(a.current)/second, unsigned(a.drops), (unsigned long long)a.faults,
+        double(a.total)/second, s.external?"true":"false", s.candidate?"true":"false",
+        s.prominence_db, s.remaining, double(a.current)/second, unsigned(a.drops), (unsigned long long)a.faults,
         s.output_fraction, s.reason, port_.pending()?"true":"false",seq_+1,model_.allowed && !model_.launcher ? model_.allowed : "");
     if (used < 0 || unsigned(used) >= sizeof out.body) return false;
     for (unsigned i = a.count; i > 0; --i) {
