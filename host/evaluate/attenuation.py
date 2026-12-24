@@ -7,6 +7,7 @@ Rejections name header positions or canonical field names only; cell values and
 configuration values are never echoed.
 """
 from math import isfinite, log10
+from sys import float_info
 import statistics
 
 FIELDS = ["事件代号", "组号", "测点", "相对横移_cm", "板型", "固件提交", "校准代号", "音量档", "增益固定",
@@ -183,6 +184,17 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         reasons.append("有效性记录不符")
     out["valid"] = not reasons
     out["off_peaks_hz"] = (pre_hz, post_hz) if out["valid"] else None
+    # The target ±1 Hz lies within 80–200 Hz. These are integrals on the
+    # same scale. Keep the ratios for V3/V4, including any adverse evidence.
+    issues = out["power_issues"] = {}
+    if out["valid"]:
+        for window, lower, upper in zip(("关前", "开启", "关后"), BANDS["narrow"], BANDS["wide"]):
+            narrow, wide = powers[lower], powers[upper]
+            # Subnormal conversion can collapse even a 1 dB gap to equality.
+            if min(narrow, wide) < float_info.min:
+                issues.setdefault("线性功率精度不足", []).append(window)
+            elif db(narrow, wide) > EPS:
+                issues.setdefault("窄带功率大于宽带功率", []).append(window)
     return out
 
 

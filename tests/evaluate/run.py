@@ -259,6 +259,68 @@ class Groups(unittest.TestCase):
             self.assertIn("频率", result["next_step"])
             self.assertNotIn("PRIVATE_STOP", str(result))
 
+    def test_power_conflicts_are_local_and_keep_ratios(self):
+        for key, window in zip(("关前宽带功率", "开启宽带功率", "关后宽带功率"), ("关前", "开启", "关后")):
+            rows = [peaks(r, 93) for r in qualified_set()]
+            rows[-1][key] = "0.125"
+            report = summarize(reversed(rows))
+            self.assertEqual((report["verdict"], report["action"]), ("EVIDENCE_MISSING", "RECHECK"))
+            point = report["positions"]["P1"]
+            self.assertEqual(point["verdict"], "EVIDENCE_MISSING")
+            self.assertIn("窄带", " ".join(point["missing_evidence"]))
+            self.assertEqual(report["positions"]["P0"]["verdict"], "SIMULATED_PASS")
+            self.assertEqual(point["groups"][0]["power_issues"], {"窄带功率大于宽带功率": [window]})
+            self.assertEqual(report["groups"][0]["power_issues"], {"窄带功率大于宽带功率": [window]})
+            self.assertAlmostEqual(point["median_narrow_db"], EXPECTED_NARROW)
+        rows = qualified_set()
+        for level, action in (("0.1", "POSSIBLE"), ("-10.0000000001dB", "POSSIBLE"),
+                              ("-10.000001dB", "RECHECK"), ("1e-290", "RECHECK")):
+            rows[-1].update(开启窄带功率="-10dB", 开启宽带功率=level)
+            self.assertEqual(summarize(rows)["action"], action, level)
+
+    def test_subnormal_power_cannot_certify_agreement(self):
+        rows = qualified_set()
+        for off, narrow, wide, action in (("-3224dB", "-3230dB", "-3231dB", "RECHECK"),
+                                          ("4e-323", "1e-323", "8e-324", "RECHECK"),
+                                          ("1e-320", "3e-320", "4e-320", "STOP"),
+                                          ("-3024dB", "-3030dB", "-3030dB", "POSSIBLE")):
+            rows[-1].update(关前窄带功率=off, 开启窄带功率=narrow, 关后窄带功率=off,
+                            关前宽带功率=off, 开启宽带功率=wide, 关后宽带功率=off)
+            report = summarize(rows)
+            self.assertEqual(report["action"], action)
+            if action != "POSSIBLE":
+                self.assertEqual(report["groups"][-1]["power_issues"], {"线性功率精度不足": ["关前", "开启", "关后"]})
+                self.assertIn("线性功率精度不足", report["positions"]["P1"]["missing_evidence"])
+
+    def test_power_conflict_never_displaces_stop_or_frequency_evidence(self):
+        rows = [peaks(r, 93) for r in qualified_set()]
+        extra = peaks(qualified("E3", 1, "PL", 0.75), 100)
+        for invalid in ([dict(extra, 掉块数="1")], [extra, extra]):
+            report = summarize(rows + invalid)
+            self.assertEqual(report["action"], "POSSIBLE")
+            self.assertFalse(any(g["power_issues"] for g in report["groups"]))
+        for change, verdict in ((dict(开启窄带功率="3"), "FAIL"),
+                                (dict(掉块数="1", 开启窄带功率="3"), "EVIDENCE_MISSING"),
+                                (dict(保护原因="PRIVATE_STOP"), "FAIL"),
+                                (dict(测点="P0", 相对横移_cm="0"), "FAIL"),
+                                (dict(测点="P0", 相对横移_cm="0", 开启窄带功率="0.25", 开启宽带功率="4"),
+                                 "EVIDENCE_MISSING")):
+            fault = dict(qualified("E4", 1, "PL", 0.75), **change)
+            report = summarize([*rows, extra, fault])
+            self.assertEqual((report["action"], report["verdict"]), ("STOP", verdict), change)
+            self.assertTrue(report["next_step"].startswith("停测"))
+            self.assertIn("共同参考", report["next_step"])
+            self.assertIn("频率", report["next_step"])
+            self.assertNotIn("PRIVATE_STOP", str(report))
+            self.assertEqual(len(report["groups"]), 14)
+        report = summarize([*rows, dict(extra, 开启窄带功率="3")])
+        self.assertIn("V4增噪>3dB", report["positions"]["PL"]["failures"])
+        rows[0].update(开启窄带功率="-2.999dB")  # rounds to 3.00, also greater than wide 0.5
+        report = summarize(rows)
+        self.assertEqual(report["action"], "STOP")
+        self.assertEqual(report["groups"][0]["power_issues"], {"窄带功率大于宽带功率": ["开启"]})
+        self.assertTrue(report["groups"][0]["v3_group_failure"])
+
     def test_neighbor_increase_fails_v4(self):
         rows = qualified_set()
         rows[3] = qualified("E1", 1, "PL", narrow_on=10 ** 0.31)   # +3.1 dB increase
@@ -268,6 +330,9 @@ class Groups(unittest.TestCase):
         self.assertEqual(report["verdict"], "FAIL")
         self.assertEqual(report["positions"]["PL"]["worst_group"][4], "PL")
         rows[3] = qualified("E1", 1, "PL", narrow_on=10 ** 0.3)   # exactly +3 dB, still allowed
+        entry = summarize(rows)["positions"]["PL"]
+        self.assertEqual((entry["failures"], entry["verdict"]), ([], "EVIDENCE_MISSING"))
+        rows[3]["开启宽带功率"] = str(10 ** 0.3)   # Both increases exactly +3 dB
         self.assertEqual(summarize(rows)["positions"]["PL"]["verdict"], "SIMULATED_PASS")
         rows[6] = qualified("E1", 1, "PR", wide_on=10 ** 0.31)
         self.assertIn("V4增噪>3dB", summarize(rows)["positions"]["PR"]["failures"], "宽带增噪同样拒绝")
@@ -283,6 +348,9 @@ class Groups(unittest.TestCase):
         self.assertEqual(sorted(entry["failures"]), ["V3中位数<6dB", "V3单组<3dB"])
         rows = qualified_set()
         rows[1] = qualified("E1", 2, "P0", narrow_on=10 ** -0.3)
+        entry = summarize(rows)["positions"]["P0"]
+        self.assertEqual((entry["failures"], entry["verdict"]), ([], "EVIDENCE_MISSING"))
+        rows[1]["开启宽带功率"] = str(10 ** -0.3)
         self.assertEqual(summarize(rows)["positions"]["P0"]["verdict"], "SIMULATED_PASS", "单组恰 3 dB")
 
     def test_insufficient_evidence(self):
@@ -703,6 +771,31 @@ class CommandLine(unittest.TestCase):
             witnesses.append(pair)
         self.assertEqual(*witnesses)
 
+    def test_power_conflict_labels_all_windows_in_both_formats(self):
+        rows = [peaks(r, 93) for r in qualified_set()]
+        rows[-1].update(关前窄带功率="8", 开启窄带功率="2", 关后窄带功率="8", 备注="PRIVATE_NOTE")
+        plain = cli("recompute", "-", stdin=to_csv(rows))
+        machine = cli("recompute", "-", "--json", stdin=to_csv(rows))
+        self.assertEqual((plain.returncode, machine.returncode), (0, 0))
+        report = json.loads(machine.stdout)
+        self.assertEqual((report["action"], report["verdict"]), ("RECHECK", "EVIDENCE_MISSING"))
+        self.assertEqual(report["groups"][-1]["power_issues"], {"窄带功率大于宽带功率": ["关前", "开启", "关后"]})
+        self.assertIn(report["next_step"], plain.stdout)
+        self.assertIn("单位", report["next_step"])
+        self.assertIn("参考", report["next_step"])
+        line, = [s for s in plain.stdout.splitlines() if "P1/E2/1" in s]
+        self.assertIn("关前、开启、关后", line)
+        self.assertIn("计入衰减 3 组，其中 1 组功率待核", plain.stdout)
+        self.assertIn("narrow=+6.02, wide=+3.01", line)
+        self.assertNotIn("PRIVATE_NOTE", plain.stdout + machine.stdout)
+        for row in rows:
+            row.update(关前窄带功率="0", 开启窄带功率="-6", 关后窄带功率="0",
+                       关前宽带功率="0", 开启宽带功率="-3", 关后宽带功率="0")
+        for value, action in (("0", "POSSIBLE"), ("-10", "RECHECK")):
+            rows[2]["关后宽带功率"] = value
+            result = cli("recompute", "-", "--json", "--unit", "db", stdin=to_csv(rows))
+            self.assertEqual(json.loads(result.stdout)["action"], action)
+
     def test_recompute_exit_codes_and_output(self):
         result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set()))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -818,7 +911,7 @@ class CommandLine(unittest.TestCase):
 
     def test_locate_target_failure_even_when_another_group_is_worst(self):
         for affected in (1, 2):
-            rows = qualified_set() + [qualified("E3", i, "P0", "-2.999dB" if i == affected else "-3.000dB")
+            rows = qualified_set() + [qualified("E3", i, "P0", "-2.999dB" if i == affected else "-3.000dB", 1)
                                       for i in (1, 2)]
             rows[0]["开启宽带功率"] = "1"
             rows += [qualified("E3", 3, "PL", 1), dict(qualified("E3", 4, "P0", 1), 掉块数="1")]
