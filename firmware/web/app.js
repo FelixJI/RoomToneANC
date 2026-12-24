@@ -3,14 +3,13 @@ const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
-let token = '', seq = 0, report, busy = false, timer, epoch = 0, writing = 0, stopping = false;
-
 function graph(id, history, axis, low, high) {
   const svg = el(id);
   svg.replaceChildren();
   let prev;
   history.forEach((point,i) => {
     if (!point) { prev = null; return; }
+    if (prev && !axis && history[i-1][2]!==point[2]) prev=null;
     const x = 5 + 310*(16-history.length+i)/15;
     const y = Math.max(4, Math.min(76, 76 - 72*(point[axis]-low)/(high-low)));
     const line = document.createElementNS(svg.namespaceURI, 'path');
@@ -22,143 +21,386 @@ function graph(id, history, axis, low, high) {
     prev = [x,y];
   });
 }
-function paint(s, sync) {
-  if (s.maintenance || s.expired) {
-    el('upload').disabled = !s.maintenance;
-    el('prepare').disabled = true;
-    for (const button of document.querySelectorAll('.cmds button')) button.disabled = true;
-    el('stale').hidden = true;
-    show('mode','维护静音');
-    show('output','否');
-    show('cal','无效');
-    show('notice',s.expired?'上传已过期，请重启':'本机已确认，请上传选定的应用镜像');
-    return;
-  }
-  for (const button of document.querySelectorAll('.cmds button')) button.disabled=false;
-  el('maintenance').hidden = !s.target || s.variant==='Launcher';
-  el('upload').disabled = true;
-  el('prepare').disabled = s.mode!=='listen' || s.pending;
-  show('target',s.board+' · 目标 '+(s.target || '不可用'));
-  report = s;
-  if (sync && Number.isInteger(s.next)) seq = s.next - 1;
-  for (const key of ['board','variant','version','events','drops','reason']) show(key, s[key]);
-  show('mode', (['control','wait','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'') + modes[s.mode]);
+
+const reasons = {
+  warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'目标信号太弱',
+  low_prominence:'主峰与背景不够分明', ambiguous:'存在竞争峰，暂不能确认主频',
+  unstable:'主频还不稳定', out_of_band:'主峰超出 95–105 Hz', stabilizing:'正在确认稳定性',
+  ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
+  probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
+  wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
+  source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
+  expired:'单次复现窗口已结束', cancel:'已取消等待', stop:'收到停止信号',
+  panel:'本机按键或显示未就绪', transport:'采放通道异常', sequence:'音频块序号中断',
+  deadline:'音频块未按时完成', clock:'时钟异常', changed:'配置已变化', config:'配置无效',
+  lost_lock:'主频失锁', clipping:'输入出现削波', amplification:'检测到异常放大',
+  weak_path:'校准响应太弱', unstable_probe:'校准响应不稳定', background:'校准时背景发生变化',
+  mismatch:'声路或外源不再匹配', output:'输出许可失效', nonfinite:'采样值异常',
+  gap:'数据流中断', invalid_sample:'无效采样', probe_index:'校准探测顺序异常', invalid:'输出值异常',
+  stale_model:'校准模型已失效', invalid_path:'声路模型无效', enable:'控制启动失败', mode:'控制状态不一致',
+  history:'输出历史不一致', stale:'读数已失效', boot:'正在自检', reset:'正在重新自检', listen:'等待主峰'
+};
+const localKeys = '本机急停：ADV 按 Esc，Atom 按屏幕键';
+let session, pairing;
+
+function notice(text, warn=false) {
+  show('notice',text);
+  el('notice').toggleAttribute('data-warn',warn);
+}
+
+function explain(s) {
+  if (s.mode==='locked') return '保护已锁止。先核对本机原因并排除异常，再手动复位、自检和重新校准。';
+  if (s.mode==='muted') return '静音自检中。等待本机完成检查，不能据此判断环境是否安静。';
+  if (s.mode==='calibrate') return '校准可能有短暂探测输出。异常时立即按本机键停止。';
+  if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
+  if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
+  if (['recur','wait'].includes(s.mode) && s.reason==='frequency')
+    return '主频与校准不匹配，保持等待。可随时取消，回到监听核对配置与频率。';
+  if (s.mode==='recur') return s.remaining>0
+    ? '单次已停声，复现窗口还剩 '+s.remaining+' 秒。复现后须重新锁定，可随时取消。'
+    : '复现窗口已到期，仅允许已开始的候选完成复核。可随时取消。';
+  if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
+  if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
+  if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
+  if (s.reason==='verify') return '校准探测结束，等待静音复核。确认结果前不能启动控制。';
+  if (s.reason==='ambiguous') return '多个峰值相互干扰，继续监听。等主峰稳定后再核对校准。';
+  if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
+  if (!s.cal) return '保持仅监听。需稳定锁定并在本机单独确认校准，才可申请控制。';
+  if (s.valid) return '保持仅监听。锁频只表示识别到主峰。';
+  return '继续静默监听。没有稳定锁定的读数时，无法判断降噪效果。';
+}
+
+function clearReadings() {
+  for (const id of ['hz','db','output','cal','confidence','peak','events','current','duration','faults','drops','limit','raw'])
+    show(id,'—');
+  show('source','主频');
+  for (const id of ['freq','level']) el(id).replaceChildren();
+}
+
+function showState(s) {
+  const atom=s.board==='AtomS3R V1B + A166';
+  const launcher=s.variant==='Launcher';
+  show('exit',atom?'本机急停请按屏幕键':s.board==='Cardputer ADV'?'本机急停请按 Esc':localKeys);
+  for (const key of ['board','variant','version','events','drops','faults']) show(key,s[key]);
+  const kind=['control','wait','withdraw','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'';
+  show('mode',kind+modes[s.mode]);
+  show('raw',s.reason || '—');
+  show('reason',s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
+  show('explain',explain(s));
+  el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
   show('cal',s.cal?'有效':'无效');
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
+  show('source',s.valid?(s.external?'推定外源主频':'麦克风主频'):s.candidate?'候选主峰 · 复核中':'尚无锁定读数');
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
+  show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');
   show('duration',s.duration.toFixed(1)+' 秒');
+  show('current',Number.isFinite(s.current)?s.current.toFixed(1)+' 秒':'—');
   show('limit',(s.limit*100).toFixed(1)+'%');
-  show('update',s.variant==='Launcher'?'返回 Launcher 的 SD 或 WebUI 换版':s.target?'本机确认后更新':'未启用，请核对签名与 USB 布局');
+  show('update',launcher?'返回 Launcher 的 SD 或 WebUI 换版':s.target?'需在本机确认':'未启用，请核对签名与 USB 布局');
   graph('freq',s.history,0,95,105);
   graph('level',s.history,1,-96,0);
-  el('stale').hidden = true;
-  show('notice',s.pending?'请在设备上核对动作并确认':'已连接 · 每秒更新');
+  el('maintenance').hidden = !s.target || launcher;
+  show('target',s.target && !launcher ? s.board+' · 目标 '+s.target:'');
+  show('confirm',s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
+    s.mode==='locked'?'仅监听和取消都不能解除锁止，请在本机排查。':
+    s.mode!=='listen'?'停止可撤销控制，进入监听后才可申请新模式。':
+    !s.cal?'未校准，单次与持续不可用。':
+    '单次和持续须在本机限时确认。'+(atom?'看清选项后另长按屏幕键 800 毫秒。':'看清选项后另按 Enter。'));
 }
+
+function validState(s) {
+  return s && typeof s.mode==='string' && Object.hasOwn(modes,s.mode) &&
+    (s.board==='Cardputer ADV' || (s.board==='AtomS3R V1B + A166' && s.variant==='Standalone')) &&
+    ['Standalone','Launcher'].includes(s.variant) &&
+    [s.version,s.reason,s.target].every(v=>typeof v==='string') &&
+    [s.valid,s.output,s.cal,s.pending,s.single,s.external,s.candidate].every(v=>typeof v==='boolean') &&
+    [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
+    [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
+    (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
+    (s.reason!=='ok' || s.valid) &&
+    (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
+    Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
+    (!s.valid || ([s.hz,s.db,s.confidence,s.prominence].every(Number.isFinite) && s.hz>=95 && s.hz<=105 && s.confidence>=0 && s.confidence<=1)) &&
+    Number.isInteger(s.next) && s.next>0 && s.next<=10001 && Array.isArray(s.history) && s.history.length<=16 &&
+    s.history.every(point=>point===null || (Array.isArray(point) && point.length===3 &&
+      Number.isFinite(point[0]) && Number.isFinite(point[1]) && [0,1].includes(point[2])));
+}
+
+function controls() {
+  const c=session;
+  const s=c?.report;
+  const ready=c?.fresh && s && !c.command && !c.exclusive && !c.stopUncertain && !c.superseded;
+  const listening=ready && s.mode==='listen' && !s.pending && Object.hasOwn(reasons,s.reason);
+  for (const b of document.querySelectorAll('.choices button'))
+    b.disabled=['single','continuous'].includes(b.dataset.cmd) ? !(listening && s.cal) : !ready;
+  document.querySelector('[data-cmd=stop]').disabled=!c || c.command==='stop' || !!c.exclusive;
+  el('export').disabled=!ready;
+  el('prepare').disabled=!(listening && s.target && s.variant==='Standalone');
+  el('image').disabled=!ready || s.pending;
+  el('upload').disabled=!(c?.fresh && c.exclusive==='maintenance' && !c.uploading && el('image').files.length);
+}
+
 function reset() {
-  ++epoch;
-  uploading=false;
-  for (const button of document.querySelectorAll('.cmds button')) button.disabled=false;
-  el('upload').disabled=true;
-  el('maintenance').hidden=true;
-  el('image').value='';
-  token = '';
-  clearTimeout(timer);
-  el('desk').hidden = true;
-  el('pair').hidden = false;
-  report = undefined;
-  show('notice','会话已失效，请在设备上重新配对');
+  clearTimeout(session?.timer);
+  clearTimeout(session?.expiry);
+  session=pairing=undefined;
+  el('code').value=el('image').value='';
+  el('pair').querySelector('button').disabled=false;
+  el('desk').hidden=el('quick').hidden=el('maintenance').hidden=el('stale').hidden=true;
+  el('pair').hidden=false;
+  el('desk').removeAttribute('data-alert');
+  el('desk').removeAttribute('data-stale');
+  el('link').removeAttribute('data-live');
+  clearReadings();
+  for (const id of ['board','variant','version','update','target','reason','explain','confirm']) show(id,'');
+  show('progress','');
+  show('link','局域网 · 未配对');
+  show('mode','等待读数');
+  show('exit',localKeys);
+  notice('会话已失效，输出未知。请查看本机并重新配对。',true);
+  controls();
 }
+
+function stale(c) {
+  c.fresh=false;
+  el('stale').hidden=false;
+  el('desk').setAttribute('data-stale','');
+  el('link').removeAttribute('data-live');
+  show('link','读数已过期');
+  show('mode','状态未知');
+  show('output','未知');
+  show('cal','未知');
+  show('reason','无法确认当前状态');
+  const stopping=c.command==='stop';
+  show('explain',stopping || c.stopNotice?'输出状态待核对，请勿确认此前的操作。':'请查看本机。断网不会自动停止已确认的控制。');
+  show('confirm','连接恢复后只同步状态，不会重发操作。');
+  if (!stopping) notice(c.stopNotice || '读数失效，输出未知。需要停机请按本机键。',true);
+  controls();
+}
+
+function receive(c,s) {
+  if (s?.maintenance===true || s?.expired===true) {
+    if (Object.keys(s).length!==1 || !c.maintenanceRequested ||
+        !c.report?.target || c.report.variant!=='Standalone' ||
+        (c.exclusive==='expired' && s.maintenance)) throw Error();
+    c.exclusive=s.expired?'expired':'maintenance';
+    clearReadings();
+    show('mode','维护静音');
+    show('output','否');
+    show('cal','无效');
+    show('reason','已退出监听');
+    show('explain','维护期间控制不可用，请核对本机和下方上传状态。');
+    show('confirm','请查看下方维护区。');
+    notice(s.expired?'上传已过期，请核对本机恢复指引':'本机已确认，请核对选定的应用镜像');
+  } else {
+    if (c.exclusive || !validState(s) || s.next<=c.consumed) throw Error();
+    // A pending action after a stop is unsafe to confirm. Its sequence still lets
+    // the user retry a lost stop explicitly, without replaying any command.
+    // A superseded command may still be on its way to the device. A stop
+    // may skip that one sequence, but an ordinary command must never reuse it.
+    c.consumed=s.next-1;
+    if (s.next>c.superseded) c.superseded=0;
+    c.seq=Math.max(c.consumed,c.superseded);
+    c.retryStop=0;
+    if (c.stopNotice && s.pending) throw Error();
+    c.report=s;
+    showState(s);
+    if (s.mode==='locked' && !c.superseded) {
+      c.stopNotice='';
+      c.stopUncertain=false;
+    }
+    if (c.stopUncertain) show('confirm','停止未确认，请勿确认此前的操作。请在本机停止，或再次点击停止。');
+    if (c.stopNotice) notice(c.stopNotice,true);
+    else if (c.superseded) {
+      show('confirm','先核对本机。旧请求仍可能到达，请勿确认此前的操作。');
+      notice('请求结果未知，可点击停止撤销旧请求。',true);
+    } else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
+      s.mode==='locked'?'已报告锁止，请在本机核对。':'已连接 · 约每秒更新一次');
+  }
+  el('stale').hidden=true;
+  el('desk').removeAttribute('data-stale');
+  el('link').setAttribute('data-live','');
+  show('link','已连接');
+  c.fresh=true;
+  clearTimeout(c.expiry);
+  c.expiry=setTimeout(()=>{if (session===c) stale(c);},2500);
+  controls();
+}
+
 async function request(path, body, headers={}) {
-  if (token) headers['X-Session'] = token;
+  if (session) headers['X-Session']=session.token;
   return fetch(path,{method:body===undefined?'GET':'POST',body,headers,cache:'no-store',
     credentials:'omit',redirect:'error',mode:'same-origin',signal:AbortSignal.timeout(2500)});
 }
-async function poll() {
-  const session = token, revision = epoch, idle = !writing;
+
+async function poll(c) {
+  // Commands invalidate reads begun before or during the write. Keep checking for revocation.
+  const revision=c.revision;
+  const current=()=>c===session && !c.uploading && c.revision===revision && !c.command;
   try {
-    const response = await request('/state');
-    if (session !== token || uploading) return;
+    const response=await request('/state');
+    if (c!==session || c.uploading) return;
     if (response.status===403) return reset();
     if (!response.ok) throw Error();
-    const data = await response.json();
-    if (session === token && revision === epoch) paint(data,idle && !writing);
+    const state=await response.json();
+    if (current()) receive(c,state);
   } catch {
-    el('stale').hidden = false;
-    show('notice','状态已过期，请查看本机');
+    if (current()) stale(c);
+  } finally {
+    if (c===session && !c.uploading) c.timer=setTimeout(()=>poll(c),1000);
   }
-  if (!uploading && token && session === token) timer=setTimeout(poll,1000);
 }
-el('pair').onsubmit = async event => {
+
+el('pair').onsubmit=async event=>{
   event.preventDefault();
-  if (busy || token) return;
-  busy = true;
-  const code = el('code').value;
-  el('code').value = '';
+  if (pairing || session) return;
+  const attempt=pairing={};
+  const code=el('code').value;
+  el('code').value='';
+  el('pair').querySelector('button').disabled=true;
   try {
-    const res = await request('/pair',code);
+    const res=await request('/pair',code);
     if (!res.ok) throw Error();
-    const value = await res.text();
-    if (!/^[a-f0-9]{48}$/.test(value)) throw Error();
-    token = value;
-    seq = 0;
-    el('pair').hidden = true;
-    el('desk').hidden = false;
-    poll();
-  } catch { show('notice','配对失败，请核对设备地址与限时配对码'); }
-  finally { busy=false; }
+    const token=await res.text();
+    if (pairing!==attempt) return;
+    if (!/^[a-f0-9]{48}$/.test(token)) throw Error();
+    session={token,seq:0,consumed:0,superseded:0,revision:0};
+    el('pair').hidden=true;
+    el('desk').hidden=el('quick').hidden=false;
+    show('exit',localKeys);
+    show('progress','');
+    show('link','等待读数');
+    notice('已配对，等待首份状态。当前输出未知。');
+    controls();
+    poll(session);
+  } catch {
+    if (pairing===attempt) notice('配对失败，请核对设备地址与限时配对码。',true);
+  } finally {
+    if (pairing===attempt) {
+      pairing=undefined;
+      el('pair').querySelector('button').disabled=false;
+    }
+  }
 };
+
 for (const button of document.querySelectorAll('[data-cmd]')) {
-  button.onclick = async () => {
-    const cmd = button.dataset.cmd;
-    if (!token || stopping || (writing && cmd !== 'stop') || (!el('stale').hidden && cmd !== 'stop')) return;
+  button.onclick=async()=>{
+    const c=session, cmd=button.dataset.cmd;
+    if (!c || button.disabled) return;
     if (cmd==='maintain' && !el('image').files.length) {
       show('progress','请先选择签名应用镜像');
       return;
     }
-    ++epoch;
-    ++writing;
-    if (cmd === 'stop') stopping=true;
+    const revision=++c.revision;
+    const current=()=>c===session && revision===c.revision;
+    c.command=cmd;
+    c.maintenanceRequested=false;
+    show('progress','');
+    c.stopNotice='';
+    c.fresh=false;
+    controls();
+    show('confirm','等待更新，请核对本机。');
+    show('link','等待更新');
+    el('link').removeAttribute('data-live');
+    const stop=cmd==='stop';
+    if (stop) {
+      show('mode','停止请求中');
+      show('output','未知');
+      show('explain','输出状态待核对，请勿确认此前的操作。');
+    }
+    notice(stop?'正在请求停止，紧急时请按本机键。':'请求已发出，等待设备响应。',stop);
     try {
-      const res = await request('/command',cmd,{'X-Sequence':String(++seq)});
-      if (!res.ok) throw Error();
-      show('notice',button.classList.contains('needs')?'请在 15 秒内在本机确认':'请求已送达，请查看本机状态');
+      // A lost stop may not have consumed a sequence. Until a valid state
+      // or an acknowledgement arrives, repeat its number only on another click.
+      const seq=stop && c.retryStop ? c.retryStop : ++c.seq;
+      if (stop) c.retryStop=seq;
+      // A browser timeout does not cancel a packet already in transit.
+      else c.superseded=seq;
+      const res=await request('/command',cmd,{'X-Sequence':String(seq)});
+      if (!current()) return;
+      // A denied maintenance request can return 403 on a live session.
+      // Only the state endpoint can invalidate the session here.
+      if (res.status!==204) throw Error();
+      c.consumed=seq;
+      c.superseded=0;
+      c.maintenanceRequested=cmd==='maintain';
+      if (stop) {
+        c.retryStop=0;
+        c.stopUncertain=false;
+        c.stopNotice='停止请求已送达，尚未确认静音。请查看本机。';
+        notice(c.stopNotice,true);
+      } else if (['single','continuous','maintain'].includes(cmd)) {
+        if (!el('stale').hidden) notice('读数已过期，请勿确认此前的操作。等待新状态并查看本机。',true);
+        else notice('已送达，尚未确认操作。请核对本机，15 秒内有效。');
+      } else notice('请求已送达，请查看本机状态。');
     } catch {
-      show('notice','执行结果未知，请在设备上核对。需要停机时请用实体按键');
-    } finally { --writing; ++epoch; if (cmd==='stop') stopping=false; }
+      if (!current()) return;
+      if (stop) {
+        c.stopUncertain=true;
+        c.stopNotice='停止结果未知，请立即用本机键停止并核对。';
+      }
+      stale(c);
+      notice(c.stopNotice || '执行结果未知，请在设备上核对。需要停机请用实体按键。',true);
+    } finally {
+      if (current()) {
+        c.command='';
+        ++c.revision;
+        controls();
+      }
+    }
   };
 }
+
 el('export').onclick=()=>{
-  if (!report || !el('stale').hidden) return;
-  const {events,duration,drops,faults,history}=report;
-  const blob = new Blob([JSON.stringify({events,duration:Math.round(duration),drops,faults,history})],
-                        {type:'application/json'});
+  if (!session || el('export').disabled) return;
+  const {events,duration,drops,faults,history}=session.report;
+  const blob=new Blob([JSON.stringify({events,duration:Math.round(duration),drops,faults,history})],
+                      {type:'application/json'});
   const link=document.createElement('a');
   link.href=URL.createObjectURL(blob);
   link.download='roomtone.json';
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
-let uploading=false;
-el('upload').onclick=async()=>{
-  const file=el('image').files[0];
-  if (!file || !token || !report?.target || uploading || !el('stale').hidden) return;
-  uploading=true;
-  ++epoch;
-  clearTimeout(timer);
-  el('upload').disabled=true;
+
+el('upload').onclick=()=>{
+  const c=session, file=el('image').files[0];
+  if (!c || !file || el('upload').disabled) return;
+  c.uploading=true;
+  el('link').removeAttribute('data-live');
+  show('link','等待更新结果');
+  show('mode','正在上传校验');
+  show('output','未知');
+  show('reason','已暂停读取状态');
+  show('explain','正在等待设备返回校验结果。请勿断电或重启。');
+  show('progress','上传中，请勿断电或重启。');
+  notice('正在上传校验，请勿断电或重启。',true);
+  clearTimeout(c.timer);
+  clearTimeout(c.expiry);
+  controls();
   const xhr=new XMLHttpRequest();
   xhr.open('POST','/firmware');
   xhr.timeout=120000;
-  xhr.setRequestHeader('X-Session', token);
-  xhr.upload.onprogress=e=>show('progress','上传 '+Math.round(100*e.loaded/file.size)+'% · 等待签名校验');
+  xhr.setRequestHeader('X-Session',c.token);
+  xhr.upload.onprogress=e=>{
+    if (session===c) show('progress','上传 '+Math.round(100*e.loaded/file.size)+'% · 等待签名校验');
+  };
   xhr.onloadend=()=>{
-    token='';
+    if (session!==c) return;
     const ok=xhr.status===200 && xhr.responseText==='restart';
-    show('notice',ok?'签名已通过，请手动重启并核对首启自检':'更新未确认，请在本机核对，不要重复提交');
-    show('progress',ok?'启动槽已提交，首启失败时回滚':'保留静音。核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
+    reset();
+    notice(ok?'签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。':
+      '更新未确认，请勿断电或重复提交。先在本机核对更新状态和引导结果。',!ok);
+    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
   };
   xhr.send(file);
 };
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && session && !session.uploading) {
+    if (!session.command) ++session.revision;
+    stale(session);
+  }
+});
 window.addEventListener('pagehide',reset);
