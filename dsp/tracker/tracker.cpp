@@ -88,11 +88,15 @@ void Tracker::PeakCheck::update(Phasor fit, int cycles, double offset, double co
     prediction = std::polar(amplitude, std::arg(fit) + tau * advance / center);
 }
 
-bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter) {
+bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained) {
     if (window.moving(jitter)) return true;
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
-    if (resolved) return jitter > relative_ceiling * window.mean() * window.mean();
+    // A single off-band cycle may jump out and straight back. Only the
+    // sustained noise check can discount this one reversal. The spectrum,
+    // trend, raw spread, power protection and initial checks keep all data.
+    if (resolved)
+        return sustained > relative_ceiling * window.mean() * window.mean();
     if (reports++ % 5) return false;
     // Start with all five seconds. Append only disjoint half-seconds.
     if (!span.bins) {
@@ -249,7 +253,7 @@ void Tracker::analyze(Estimate& out) {
     if (count >= 500) {
         const auto ratio = image_ratio(out.raw_hz - center);
         std::array<double, 10> envelope{};
-        double preceding = 0;
+        double preceding = 0, prior_delta = 0, reversal = 0;
         double last = 0, differences = 0, mean = 0;
         for (int i = 0; i < 500; ++i) {
             const auto z = at(count - 500 + i);
@@ -259,7 +263,13 @@ void Tracker::analyze(Estimate& out) {
             if (i >= 490 && i < 497) preceding += amplitude / 7;
             envelope[i / 50] += amplitude / 50;
             mean += amplitude / 500;
-            if (i) differences += (amplitude - last) * (amplitude - last);
+            if (i) {
+                const double delta = amplitude - last;
+                differences += delta * delta;
+                // Replacing a,b by their sum removes -2ab of energy.
+                reversal = std::max(reversal, -2 * prior_delta * delta);
+                prior_delta = delta;
+            }
             last = amplitude;
         }
         double spread = 0;
@@ -273,7 +283,7 @@ void Tracker::analyze(Estimate& out) {
         falling = peaks.resolved && preceding > 0.9 * mean && preceding < 1.1 * mean &&
                   last * last < 0.5 * mean * mean;
         beating = spread > differences / (8 * 499) + 1e-8 * mean * mean ||
-                  peaks.competing(trend, envelope.back(), jitter);
+                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499));
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.

@@ -72,7 +72,7 @@ private:
         unsigned ticks{};
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
-        bool competing(const Envelope& window, double newest, double jitter);
+        bool competing(const Envelope& window, double newest, double jitter, double sustained);
     } peaks{};
 
     void clear();
