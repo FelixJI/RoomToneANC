@@ -9,41 +9,78 @@ IQ carrier(double hz, Sample n) {
 }
 
 void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, double fitted, Result& out) {
-    // The first block after expiry can veto a discontinuity. It can
-    // never supply frequency evidence for the pre-deadline interval.
+    if (crossed) return;
+    const bool jump = blocks && std::norm(z - previous) > 0.01 * std::norm(previous);
+    if (t.closing || closed) {
+        // A gap can hide near a zero crossing, even with an unchanged
+        // projection. Two adjacent samples of a clean 95-105 Hz sine
+        // have at least (1-cos(2*pi*95/rate)) times its squared amplitude.
+        out.continues = !jump;
+        const double floor = 0.00005 * std::norm(z);
+        for (float v : x) {
+            const bool low = double(v) * v < floor;
+            if (low && last_low) out.continues = false;
+            last_low = low;
+        }
+        if (closed) {
+            crossed = true;
+            return;  // The first later block can only veto.
+        }
+    }
+    // Normalized phase increments give a second frequency check.
+    // The mean can cancel across a reversal. The mean square cannot.
     if (blocks) {
-        out.continues = std::norm(z - previous) <= 0.01 * std::norm(previous);
-        turn += z * std::conj(previous);
+        const double turn = 2 * std::imag(z * std::conj(previous)) / (std::norm(z) + std::norm(previous));
+        turns += turn;
+        turn_squares += turn * turn;
+        if (jump) invalid = true;
     }
     previous = z;
     ++blocks;
     power += out.power;
     residual += std::max(0.0, out.power - fitted);
-    if (!t.closing || blocks > warmup_blocks) return;
 
-    constexpr double tau = 6.283185307179586;
-    // Empirical margin. Allow four times the RMS phase error
-    // proxy at each end, divided by the observed
-    // time span. A short or noisy estimate cannot spend the whole
-    // frequency tolerance just on its center value.
-    const double span = std::max(1u, blocks - 1) * block / double(audio::rate);
-    const double margin = 8 * std::sqrt(residual / (power * block)) / (tau * span);
-    if (residual > power * 0.1 || margin >= roomtone::Control::tolerance_hz) return;
-    out.margin_hz = margin;
-    if (blocks > 1) {
-        if (turn != IQ{}) out.prefix_hz = t.hz + std::arg(turn) * audio::rate / (tau * block);
-        return;
-    }
-    // One complete block spans less than a period. Fit the
-    // identity x[i-d]+x[i+d] = 2 cos(w*d) x[i] near a quarter period.
+    // Each block independently fits x[i-d]+x[i+d] = 2 cos(w*d) x[i].
+    // Keep both moments: opposite detunings can have zero mean error.
     constexpr unsigned d = audio::rate / (4 * 100);
-    double cross = 0, energy = 0;
+    double cross = 0, energy = 0, side_power = 0;
     for (unsigned i = d; i < block - d; ++i) {
-        cross += double(x[i]) * (double(x[i-d]) + x[i+d]);
+        const double sides = double(x[i-d]) + x[i+d];
+        cross += double(x[i]) * sides;
+        side_power += sides * sides;
         energy += 2 * double(x[i]) * x[i];
     }
-    if (energy > 0 && std::abs(cross) <= energy)
-        out.prefix_hz = std::acos(cross / energy) * audio::rate / (tau * d);
+    if (energy > 0 && std::abs(cross) <= energy) {
+        const double cosine = cross / energy;
+        sum += cosine;
+        squares += cosine * cosine;
+        // Regression residual estimates how much of the variation
+        // between blocks can be explained by within-block noise.
+        constexpr unsigned freedom = block - 2 * d - 1;
+        noise += std::max(0.0, side_power - 2 * cosine * cross) / (2 * energy * freedom);
+    } else invalid = true;
+
+    if (!t.closing) return;
+    closed = true;
+    if (invalid || residual > power * 0.1) return;
+    constexpr double tau = 6.283185307179586;
+    constexpr double phase_scale = audio::rate / (tau * block);
+    constexpr double cosine_scale = audio::rate / (tau * d);
+    const unsigned steps = std::max(1u, blocks - 1);
+    const double error = 8 * std::sqrt(residual / (power * block)) * phase_scale / steps;
+    const double mean = sum / blocks;
+    if (std::abs(mean) >= 1 || error >= roomtone::Control::tolerance_hz) return;
+    if (std::sqrt(turn_squares / steps) * phase_scale > roomtone::Control::tolerance_hz) {
+        out.continues = false;
+        return;
+    }
+
+    // Independent noise contributes variance, not a signed offset.
+    // Keep the remaining scatter in both frequency comparisons.
+    const double variance = std::max(0.0, (squares - sum * mean) / steps - noise / blocks);
+    out.margin_hz = std::sqrt(error * error + variance * cosine_scale * cosine_scale / (1 - mean * mean));
+    out.prefix_hz = blocks == 1 ? std::acos(mean) * cosine_scale
+                                : t.hz + std::asin(turns / steps) * phase_scale;
 }
 
 Result Worker::process(const Ticket& t, const Input& in) {

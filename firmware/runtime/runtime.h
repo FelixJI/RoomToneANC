@@ -169,7 +169,7 @@ struct Result {
     bool absent{};        // reconstructed external fell silent
     bool present{};       // 128-point pre-screen passed at the ticket frequency
     bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
-    bool continues{};     // phase and level agree with the previous candidate block
+    bool continues{};     // no detected gap, phase step or inconsistent rotation at expiry
     double prefix_hz{};   // pre-deadline estimate only, zero when unresolved
     double margin_hz{};   // conservative allowance for short-window error
     Sample missing{};     // first sample of the first consecutive low reconstruction block
@@ -195,8 +195,9 @@ private:
     // block, even when rebuilding the long tracker on the following tick.
     struct Prefix {
         unsigned blocks{};
-        IQ previous{}, turn{};
-        double power{}, residual{};
+        bool last_low{}, invalid{}, closed{}, crossed{};
+        IQ previous{};
+        double power{}, residual{}, sum{}, squares{}, noise{}, turns{}, turn_squares{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
     } prefix_;
 };
@@ -311,14 +312,14 @@ class Guard {
         if (now < deadline) return true;
         if (candidate_ >= deadline) return false;
         if (now == deadline) {
+            if (!result.continues) return false;
+            if (run_ > warmup_blocks && (!roomtone::qualified(estimate_) || !compatible())) return false;
             // Entire prefix, including the trigger discarded by release.
-            window_match_ = run_ > warmup_blocks
-                ? roomtone::qualified(estimate_) && compatible()
-                : compatible(result.prefix_hz - result.margin_hz) &&
-                  compatible(result.prefix_hz + result.margin_hz);
+            window_match_ = compatible(result.prefix_hz - result.margin_hz) &&
+                            compatible(result.prefix_hz + result.margin_hz);
             // A single unresolved block is an isolated peak. A longer
             // noisy run may finish its pending spectrum, never enable.
-            return window_match_ || (run_ > 1 && run_ <= warmup_blocks && !result.prefix_hz);
+            return window_match_ || (run_ > 1 && !result.prefix_hz && !estimate_.confirmed());
         }
         if (now == deadline + block && !result.continues) return false;
         if (run_ <= warmup_blocks) return true;

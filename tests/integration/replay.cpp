@@ -309,6 +309,9 @@ void boundary_evidence() {
     for(auto c : {Case{12,100.1,0,0,false},Case{2,103,0,0,false},
                   Case{2,100.051,0,0,false},Case{12,100.04,0,0,true},
                   Case{1,100,.25,0,false},Case{1,100,0,48,false},
+                  // The final confirmation and expiry can share a tick.
+                  Case{warmup_blocks+steady_blocks,100,0,48,false},
+                  Case{warmup_blocks+steady_blocks,100,0,0,true},
                   Case{1,100,0,0,true},Case{12,100.03,0,0,true}}) {
         scenario="boundary "+std::to_string(c.hz)+" "+std::to_string(c.jump)+" "+std::to_string(c.skip);
         Pair p;
@@ -339,6 +342,50 @@ void boundary_evidence() {
         else
             require(expired && expired<=end-c.early+warmup_blocks+steady_blocks+1 &&
                     p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().single,"no expiry");
+    }
+}
+
+// Opposite frequency errors cancel in the average. A short gap can
+// also be hidden by a louder remainder of the same 160-point period.
+void interrupted_return() {
+    constexpr unsigned end=event+recurrence/block;
+    for(unsigned early : {1u,12u,126u}) for(bool gap : {false,true}) {
+        if(!gap && early==1) continue;
+        scenario=gap?"gap across deadline":"opposite detuning";
+        Pair p;
+        p.withdraw=event;
+        p.silence_blocks=end-early-event;
+        p.noise=0;
+        if(gap) p.phase=simulation::tau*(.25-23.5/160);
+        bool expired=false;
+        for(at=0;at<end+800;++at) {
+            if(!gap && at>=end-early && at<end) {
+                const bool high=at<end-early/2;
+                const double delta=high?.1:-.1;
+                p.frequency=tone+delta;
+                p.phase=.7-simulation::tau*delta*(end-early/2)*block/audio::rate;
+                // Keep phase continuous through both changes.
+                p.phase+=simulation::tau*.1*(early/2)*block/audio::rate;
+            }
+            if(gap && (at==end || at==end+1)) {
+                audio::Block x{};
+                for(unsigned i=0;i<block;++i) {
+                    const unsigned n=(at-end)*block+i;
+                    if(n>=48) x[i]=float(.12*(n<160?1.174:1)*std::cos(simulation::tau*n/160+p.phase));
+                }
+                p.step(Fault::none,true,&x);
+            } else {
+                if(!gap && at==end) { p.frequency=tone; p.phase=.7; }
+                p.step();
+            }
+            if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
+            if(at==end-early) require(p.a.guard.mode()==Mode::Recur,"missing window");
+            if(at<end-early) continue;
+            require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                    p.b.sink.applied==audio::Block{},"interrupted candidate resumed");
+            if(std::string_view(p.a.guard.reason())=="expired") expired=true;
+        }
+        require(expired && p.a.guard.mode()==Mode::Listening,"not expired");
     }
 }
 
@@ -1069,6 +1116,7 @@ int main() {
         changing_conditions();
         noisy_return();
         boundary_evidence();
+        interrupted_return();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();
