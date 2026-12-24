@@ -72,7 +72,7 @@ public:
         s.ready = path_ok_ && s.ready && s.panel_ok && released_ && drawn_ && t.drawn &&
                   (active || (idle && s.displayed)) && !s.reboot;
         path_ok_ = false;  // consume once, even if the caller reuses Signals
-        if (active && !s.ready) s.stop = true;
+        if (active && !s.ready) s.stop.trip(runtime::StopSignal::Output);
 #if ROOMTONE_LAUNCHER
         s.keys_released = idle;
         s.path_verified = s.ready;

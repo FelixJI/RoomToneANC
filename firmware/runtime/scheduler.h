@@ -105,15 +105,16 @@ public:
         Reply reply{};
         bool got = replies->receive(reply);
         const bool late = now - due >= period;
-        const bool invalid = got != pending || (got &&
-            (reply.deadline != due || reply.finished >= due ||
-             reply.result.session != expected.session || reply.result.first != expected.first));
         const bool lost = overflow.exchange(false);
-        if (late || invalid || lost || requests->full() ||
-            (pending && !signals.ready)) {
-            signals.stop = true;
-            got = false;
-        }
+        if (late) signals.stop.trip(StopSignal::Clock);
+        else if (lost || requests->full() || (pending && !got)) signals.stop.trip(StopSignal::Deadline);
+        else if (got && (!pending || reply.result.session != expected.session))
+            signals.stop.trip(StopSignal::Stale);
+        else if (got && (reply.deadline != due || reply.finished >= due))
+            signals.stop.trip(StopSignal::Deadline);
+        else if (got && reply.result.first != expected.first) signals.stop.trip(StopSignal::Sequence);
+        else if (pending && !signals.ready) signals.stop.trip(StopSignal::Output);
+        if (signals.stop.automatic()) got = false;
         port.protect(sample, signals, got ? &reply.result : nullptr, out);
         due = (late ? now : due) + period;
         sample += block;

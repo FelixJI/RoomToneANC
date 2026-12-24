@@ -65,7 +65,7 @@ public:
         if ((!eligible && phase_ == Phase::Pending) ||
             (!signals.ready && (phase_ == Phase::Running ||
              (guard.mode != Mode::Muted && guard.mode != Mode::Locked))))
-            signals.stop = true;
+            signals.stop.trip(eligible ? StopSignal::Transport : StopSignal::Output);
         if (failed()) signals.failure = audio::Reason::initialization;
     }
 
