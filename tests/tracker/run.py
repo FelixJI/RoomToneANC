@@ -14,7 +14,7 @@ from tones import BLOCK, RATE, SECONDS, generate
 
 BUILD = ROOT / "build" / "tracker"
 EXE = BUILD / ("driver.exe" if os.name == "nt" else "driver")
-FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason"]
+FIELDS = ["end_sample", "hz", "raw_hz", "prominence_db", "confidence", "valid", "reason", "peak_pending"]
 
 
 def compile_driver():
@@ -56,6 +56,8 @@ def seeded_cases():
     for hz in [99.9, 99.95, 99.99, 99.995]:
         result[f"pair_{hz}_100"] = dict(hz=hz, second=100, ratio=1, seed=1)
     result["single_close"] = dict(hz=99.95, seed=1)
+    for snr in (10, 20):
+        result[f"single_midpoint_{snr}"] = dict(hz=99.995, snr_db=snr, seed=8609)
     return result
 
 
@@ -86,6 +88,7 @@ def evaluate(name, params, lines, writer):
     valid_after = 0
     unlocked = []
     locks = []
+    checked = []
     false_locks = 0
     evaluated = 0
     events = {}
@@ -103,6 +106,10 @@ def evaluate(name, params, lines, writer):
         valid = row["valid"] == "1"
         if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 95 <= hz <= 105):
             failures.append(f"frequency reporting or band at {t}")
+        if row["peak_pending"] not in ("0", "1") or (row["peak_pending"] == "1" and not valid):
+            failures.append(f"inconsistent peak check at {t}")
+        if valid and row["peak_pending"] == "0":
+            checked.append(t)
         target = truth(name, params, t)
         error = abs(hz - target) if target is not None and valid else None
         if (valid != (row["reason"] == "ok") or not 0 <= float(row["confidence"]) <= 1
@@ -128,6 +135,7 @@ def evaluate(name, params, lines, writer):
     p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
     raw_p95 = sorted(raw_errors)[math.ceil(0.95 * len(raw_errors))-1] if raw_errors else None
     stats = dict(windows=len(rows), raw_p95_hz=raw_p95, reasons=dict(Counter(r["reason"] for r in rows)),
+                 peak_checked=len(checked), first_peak_checked_s=next(iter(checked), None),
                  valid=len(locks), false_locks=false_locks, post_warmup_windows=evaluated,
                  post_warmup_valid=valid_after, valid_fraction=fraction, p95_hz=p95)
     if any(t < 5 for t in locks):
@@ -135,6 +143,8 @@ def evaluate(name, params, lines, writer):
     if name.startswith("single") or name == "drift":
         if fraction < 0.95 or p95 is None or p95 > 0.05:
             failures.append("accuracy or availability")
+        if not checked or checked[0] > 25:
+            failures.append("single tone never cleared peak check in 25 s")
     elif name in ("stop", "jump", "gap", "invalid"):
         restart = {"stop": 16, "jump": 10, "gap": 10.008, "invalid": 10.008}[name]
         lost = next((t for t in unlocked if t > 10), None)

@@ -295,7 +295,13 @@ class Guard {
             if (steady_ < steady_blocks) ++steady_;
         }
         else steady_ = 0;
-        reason_ = calibrated_ && estimate_.valid && !compatible() ? "frequency"
+        if (!run_) {
+            reason_ = mode_ == Mode::Recur ? "recur" : "wait";
+            return;
+        }
+        reason_ = estimate_.peak_pending ? "peak_check"
+                : estimate_.reason && !std::strcmp(estimate_.reason, "ambiguous") ? "ambiguous"
+                : calibrated_ && estimate_.valid && !compatible() ? "frequency"
                 : steady_ ? "recheck" : mode_ == Mode::Recur ? "recur" : "wait";
     }
 
@@ -426,7 +432,7 @@ public:
                     enter(Mode::Withdraw, now, result->halt);
                 } else {
                     u = result->proposal;
-                    if (!calibrated_ || !estimate_.valid || !(std::abs(u) <= roomtone::Control::limit + 1e-12))
+                    if (!calibrated_ || !estimate_.confirmed() || !(std::abs(u) <= roomtone::Control::limit + 1e-12))
                         enter(Mode::Locked, now, "invalid");
                 }
             } else if (ui::armed(mode_) && cancel) {
@@ -467,14 +473,13 @@ public:
                     run_ = 0; candidate_ = 0;
                 }
                 if (mode_ != Mode::Listening) {
-                    if (!run_) steady_ = 0;
-                    else recheck();
-                    if (steady_ >= steady_blocks && estimate_.valid && calibrated_ && compatible()) {
+                    recheck();
+                    if (steady_ >= steady_blocks && estimate_.confirmed() && calibrated_ && compatible()) {
                         start_control = true;
                         capture(now, mode_ != Mode::Recur);
                     }
                 }
-            } else if (request == ui::Request::Calibrate && estimate_.valid) {
+            } else if (request == ui::Request::Calibrate && estimate_.confirmed()) {
                 probe_ = 0;
                 calibrated_ = false;
                 hz_ = estimate_.hz;
@@ -491,11 +496,11 @@ public:
                 candidate_ = missing_ = pursuit_ = 0;
                 ++grants_;
                 enter(Mode::Waiting, now, "wait");
-                if (calibrated_ && estimate_.valid && compatible() && result->present && listen_steady_ >= steady_blocks) {
+                if (calibrated_ && estimate_.confirmed() && compatible() && result->present && listen_steady_ >= steady_blocks) {
                     start_control = true;
                     capture(now, true);
                 }
-            } else reason_ = estimate_.reason;
+            } else reason_ = estimate_.peak_pending ? "peak_check" : estimate_.reason;
             if (mode_ == Mode::Listening) {
                 // Continuous qualification count allows an immediate, still confirmed arming.
                 if (calibrated_ && result->present && roomtone::qualified(estimate_) && compatible()) {
@@ -529,7 +534,7 @@ public:
         status.calibrated = calibrated_;
         status.verifying = mode_ == Mode::Listening && !calibrated_ &&
             (previous == Mode::Calibrating || (estimate_.reason && !std::strcmp(estimate_.reason, "verify")));
-        status.valid = estimate_.valid && mode_ != Mode::Calibrating && mode_ != Mode::Withdraw;
+        status.valid = estimate_.confirmed() && mode_ != Mode::Calibrating && mode_ != Mode::Withdraw;
         status.candidate = mode_ != Mode::Calibrating && (candidate_ || roomtone::qualified(estimate_));
         status.external = previous == Mode::Controlling;
         if (mode_ == Mode::Recur && now - missing_ < recurrence)

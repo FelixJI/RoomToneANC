@@ -50,7 +50,7 @@ bool Control::matches(double calibrated_hz, double tracked_hz) {
 }
 
 void Control::enable(Calibration model, bool timed_ramp) {
-    if (active || reason || !lock.valid) return;
+    if (active || reason || !lock.confirmed()) return;
     if (!selected.path_id || !selected.calibration_id ||
         selected.path_id != model.context.path_id ||
         selected.calibration_id != model.context.calibration_id) {
@@ -112,7 +112,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     e = error_window.value();
     d = source_window.value();
     error_window = source_window = {};
-    if (!lock.valid) {
+    if (!lock.confirmed()) {
         stop("lost_lock");
         return true;
     }

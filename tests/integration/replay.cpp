@@ -13,7 +13,7 @@ struct Pair {
     unsigned withdraw2{}, silence2{}, flip{};
     unsigned blip{}, blip_len{};
 
-    void step(Fault f = Fault::none, bool authorize = true) {
+    void step(Fault f = Fault::none, bool authorize = true, const audio::Block* source = nullptr) {
         a.clock(f, authorize);
         b.clock(f, authorize);
         if (flip && at == flip) {
@@ -48,7 +48,7 @@ struct Pair {
                     (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "no_lock" && at >= verified) x = 0;
             if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
-            external[i] = static_cast<float>(x);
+            external[i] = source ? (*source)[i] : static_cast<float>(x);
         }
         a.sample(external, f);
         b.sample(external, f);
@@ -133,6 +133,171 @@ void action_feedback() {
             }
         }
         require(frames>=7,"missing draws");
+    }
+}
+
+void cold_competition() {
+    // Two beat maxima that fooled a single residual envelope, even after
+    // the conventional five-second check. No prior model is available.
+    scenario="ambiguous_at_calibration";
+    for(int i : {19,27}) {
+        Pair p;
+        at=0;
+        p.step();
+        std::mt19937 noise(43570+i);
+        const double phase=simulation::tau*(i+.7)/32;
+        const double offset=simulation::tau*.005*(4+.07*(i%7-3));
+        for(at=1;at<enable+250;++at) {
+            audio::Block x{};
+            for(unsigned j=0;j<block;++j) {
+                const double t=simulation::tau*((at-1)*block+j)/audio::rate;
+                x[j]=float(.12*(std::cos(103.625*t+phase)+.85*std::cos(103.62*t+phase+offset)+
+                                 std::sqrt(.15)*(2.*noise()/4294967296.-1)));
+            }
+            p.step(Fault::none,true,&x);
+            if(at==calibration)
+                require(p.a.guard.estimate().peak_pending,"missing challenge at confirmation");
+            require(p.a.guard.mode()==Mode::Listening && !p.a.guard.calibrated() &&
+                    !p.a.guard.snapshot().grants && !p.a.probe_blocks && !p.b.probe_blocks &&
+                    p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"unverified probe");
+        }
+    }
+}
+
+void withdrawal_phases() {
+    // Two 100 ms reports cover 25 blocks. A terminal amplitude step can
+    // straddle either report, before or on the third low reconstruction.
+    scenario="withdrawal_phase";
+    for(unsigned phase=0;phase<25;++phase) {
+        Pair p;
+        p.a.continuous=p.b.continuous=true;
+        p.withdraw=event+phase;
+        bool withdrew=false,waiting=false;
+        for(at=0;at<p.withdraw+1300;++at) {
+            p.step();
+            const auto& g=p.a.guard;
+            if(at+1==p.withdraw) require(g.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{} &&
+                                        p.b.sink.applied!=audio::Block{},"silent before withdrawal");
+            if(at<p.withdraw) continue;
+            if(g.mode()==Mode::Withdraw) {
+                withdrew=true;
+                require(g.snapshot().missing==p.withdraw*block && p.b.guard.snapshot().missing==p.withdraw*block,
+                        "moved stop origin");
+            }
+            if(g.mode()==Mode::Waiting) waiting=true;
+            if(at>=p.withdraw+3 && at<p.withdraw+p.silence_blocks+steady_blocks)
+                require(p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"unsafe recurrence");
+        }
+        require(withdrew && waiting && p.a.guard.mode()==Mode::Controlling &&
+                p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"missing normal recovery");
+    }
+    // A drop on a report boundary is not proof of silence. Returning
+    // during withdrawal, a concurrent stop or a lost block all veto re-entry.
+    for(Fault f : {Fault::none,Fault::stop,Fault::gap}) {
+        Pair p;
+        p.a.continuous=p.b.continuous=true;
+        p.withdraw=event+11;
+        p.silence_blocks=3;
+        for(at=0;at<p.withdraw+1300;++at) {
+            p.step(at==p.withdraw+2?f:Fault::none);
+            if(at>=p.withdraw+3)
+                require(p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"replayed after fault");
+        }
+        require(p.a.guard.mode()==Mode::Locked && !p.a.guard.calibrated(),"unsafe release");
+        if(f==Fault::none) require(std::string(p.a.guard.reason())=="mismatch","unverified disappearance");
+    }
+}
+
+void changing_conditions() {
+    // Two equal tones 5 mHz apart start at a beat maximum. At first even
+    // the phase and level match the previously confirmed 100 Hz carrier.
+    scenario="new_noise";
+    for(unsigned start : {enable-250,event}) for(bool split : {true,false}) {
+        if(start==event && !split) continue;
+        Pair p;
+        p.a.continuous=p.b.continuous=true;
+        for(at=0;at<start+30*audio::rate/block;++at) {
+            if(at<start) { p.step(); continue; }
+            if(start==event && at==start)
+                require(p.a.guard.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{},"no prior output");
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const double t=simulation::tau*(at*block+i)/audio::rate;
+                const double dt=simulation::tau*((at-start)*block+i)/audio::rate;
+                const double gain=split?std::cos(.0025*dt):1.;
+                x[i]=float(.12*(gain*std::cos(100*t+.7)+std::sqrt(.15)*(2.*p.random()/4294967296.-1)));
+            }
+            p.step(Fault::none,true,&x);
+            if(start<enable && at>=enable && (split || at<enable+steady_blocks))
+                require(p.a.guard.mode()==Mode::Waiting && !p.a.out.ticket.enable &&
+                        p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale peak evidence");
+            if(start==event && at>=start+15)
+                require(p.a.guard.mode()==Mode::Locked && std::string(p.a.guard.reason())=="lost_lock" &&
+                        p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale control");
+        }
+        if(!split) require(p.a.guard.mode()==Mode::Controlling && p.a.active_blocks,"missed new single peak");
+    }
+}
+
+void competing_tones() {
+    // The previous calibration is genuine. Only change the external input.
+    struct Trial { double spacing; unsigned phase; double ratio; bool cancel = false; };
+    for (auto trial : {Trial{.01,1,.85}, Trial{.01,1,1}, Trial{.015,2,.85}, Trial{.015,2,1},
+                       Trial{.005,0,.85}, Trial{.005,1,1}, Trial{0,1,0}, Trial{0,1,0,true}}) {
+        scenario="competing_"+std::to_string(trial.spacing)+"_"+std::to_string(trial.ratio);
+        Pair p;
+        p.a.continuous=p.b.continuous=true;
+        std::mt19937 noise(510+trial.phase);
+        roomtone::Tracker observer;
+        roomtone::Estimate estimate{};
+        unsigned raw=0, checked=0, first=0;
+        bool saw_check=false, cancelled=false;
+        for(at=0;at<enable+26*audio::rate/block;++at) {
+            if(at<verified) { p.step(); continue; }
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const double t=simulation::tau*((at-verified)*block+i)/audio::rate;
+                const double other=std::sin((tone-trial.spacing)*t+trial.phase*simulation::tau/8);
+                x[i]=float(.12*(std::sin(tone*t)+trial.ratio*other+
+                                 std::sqrt(.15)*(2.*noise()/4294967296.-1)));
+            }
+            if(observer.push((at-verified)*block,x,estimate) && estimate.valid) {
+                ++raw;
+                if(estimate.confirmed()) ++checked;
+            }
+            if(trial.cancel && saw_check && !cancelled) {
+                p.a.command=p.b.command=Command::Cancel;
+                cancelled=true;
+            }
+            p.step(Fault::none,true,&x);
+            if(at==enable) require(p.a.guard.calibrated() && p.a.guard.snapshot().grants==1 &&
+                                   p.b.guard.snapshot().grants==1,"not armed");
+            if(at>=enable && p.a.out.draw && std::string(p.a.guard.reason())=="peak_check" && !cancelled) {
+                for(const auto* out : {&p.a.out,&p.b.out}) {
+                    const auto& s=out->frame.status;
+                    const std::string screen=ui::render(out->frame).lines;
+                    require(diagnostics::snapshot(s.mode,p.a.guard.estimate()).locked_hz==0 &&
+                            s.mode==Mode::Waiting && !s.valid && s.candidate &&
+                            screen.find("Checking peaks")!=std::string::npos &&
+                            screen.find("-- Hz")!=std::string::npos &&
+                            screen.find(out==&p.a.out?"Screen key to cancel":"Esc to cancel")!=std::string::npos,
+                            "peak check display");
+                }
+                saw_check=true;
+            }
+            const bool active=p.a.guard.mode()==Mode::Controlling || p.a.out.ticket.enable ||
+                              p.a.sink.applied!=audio::Block{} || p.b.sink.applied!=audio::Block{};
+            if(trial.ratio || trial.cancel) require(!active,"unsafe control");
+            if(cancelled) require(p.a.guard.mode()==Mode::Listening,"cancel ignored");
+            if(!first && p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{}) first=at;
+        }
+        // Report even the raw V1 false locks withheld from Control.
+        std::cout<<scenario<<" raw="<<raw<<" checked="<<checked<<" first_tx="<<first
+                 <<" cancelled="<<cancelled<<'\n';
+        if(trial.ratio) require(!checked && p.a.guard.mode()==Mode::Waiting,"competing peaks not rejected");
+        else if(trial.cancel) require(cancelled && checked,"cancel must survive later resolution");
+        else require(saw_check && checked && first && p.a.guard.mode()==Mode::Controlling,
+                     "single tone did not recover");
     }
 }
 
@@ -726,6 +891,10 @@ void stress() {
 int main() {
     try {
         action_feedback();
+        cold_competition();
+        changing_conditions();
+        withdrawal_phases();
+        competing_tones();
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();

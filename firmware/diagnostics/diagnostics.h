@@ -25,7 +25,7 @@ struct Snapshot {
 };
 
 inline Snapshot snapshot(ui::Mode mode, const roomtone::Estimate& estimate) {
-    return {mode, estimate.bands, estimate.valid ? estimate.hz : 0};
+    return {mode, estimate.bands, estimate.confirmed() ? estimate.hz : 0};
 }
 
 struct Screen {

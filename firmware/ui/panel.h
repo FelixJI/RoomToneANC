@@ -189,7 +189,10 @@ inline Text render(const Frame& frame) {
     std::snprintf(text.lines, sizeof text.lines,
                   "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nEvents %s\nDrop %s Fault %s%s",
                   mode, window, message ? "" : "> ", message ? message : action,
-                  std::strcmp(reason, "ok") == 0 ? "Tone detected" : reason, data, s.calibrated ? "Y" : "N",
+                  std::strcmp(reason, "ok") == 0 ? "Tone detected" :
+                  std::strcmp(reason, "peak_check") == 0 ? "Checking peaks" :
+                  std::strcmp(reason, "ambiguous") == 0 ? "Unclear peak" : reason,
+                  data, s.calibrated ? "Y" : "N",
                   s.valid ? "Peak locked" : s.candidate ? "Candidate" : "--", events.text,
                   drops.text, faults.text, next_step(frame));
     return text;

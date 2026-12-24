@@ -14,6 +14,9 @@ struct Estimate {
     bool valid = false;
     const char* reason = "warmup";
     Spectrum bands{};
+    bool peak_pending{};  // Frequency observed, single-tone evidence still incomplete.
+
+    bool confirmed() const { return valid && !peak_pending; }
 };
 
 class Tracker {
@@ -37,6 +40,40 @@ private:
     int count = 0;
     int stable = 0;
     double previous = 0;
+
+    struct Envelope {
+        double total{}, first{}, second{}, energy{};
+        int bins{};
+        void add(double value);
+        double mean() const { return total / bins; }
+        double trend_power() const;
+        bool moving(double jitter) const;
+        bool flat() const;
+    };
+
+    struct Crest {
+        Envelope levels{};
+        double low{}, high{};
+        unsigned points{};
+        void sample(double residual);
+        void finish();
+    };
+
+    struct PeakCheck {
+        Envelope span{};
+        double noise{}, relative_ceiling{};
+        unsigned reports{};
+        bool resolved{};
+
+        // Check the crest and its tip separately. Both see the same input.
+        Crest broad{}, narrow{};
+        Phasor prediction{}, rotation{};
+        double amplitude{};
+        unsigned ticks{};
+        void sample(double x);
+        void update(Phasor fit, int cycles, double offset, double correction);
+        bool competing(const Envelope& window, double newest, double jitter);
+    } peaks{};
 
     void clear();
     void analyze(Estimate& out);
