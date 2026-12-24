@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <new>
 
@@ -13,46 +14,44 @@ constexpr double tau = 6.283185307179586;
 constexpr unsigned lag = audio::rate / (4 * 100);
 constexpr double cosine_scale = audio::rate / (tau * lag);
 
-double lag_bound(double expected) {
-    constexpr double limit = roomtone::Control::tolerance_hz / cosine_scale;
-    return limit * limit * (1 - expected * expected);
-}
+constexpr unsigned group = audio::rate / 2000;
+constexpr unsigned longer = lag + group;
 
 struct LagFit {
     double cosine{};
     bool measured{}, mismatch{};
+    double residual{};
 };
 
+using Sums = std::array<double, block / group>;
+static_assert(block % group == 0 && lag % group == 0);
+
 // x[i-d]+x[i+d] = 2 cos(w*d) x[i] holds on equal-size sums too.
-// Fit the frequency on 1 ms sums. Check the residual on shorter
-// pairs, which also reject alternating interference.
-LagFit measure_lag(const audio::Block& x, double expected) {
-    constexpr unsigned width = audio::rate / 1000;
-    static_assert(width % 2 == 0 && (block - 2 * lag) % width == 0);
-    double cross = 0, energy = 0;
-    double pair_cross = 0, pair_power = 0, side_power = 0;
-    for (unsigned i = lag; i < block - lag; i += width) {
-        double center = 0, sides = 0;
-        for (unsigned j = i; j < i + width; j += 2) {
-            const double middle = double(x[j]) + x[j+1];
-            const double side = double(x[j-lag]) + x[j-lag+1] + x[j+lag] + x[j+lag+1];
-            center += middle;
-            sides += side;
-            pair_cross += middle * side;
-            pair_power += middle * middle;
-            side_power += side * side;
-        }
+// Use 1 ms sums on the first lag, 0.5 ms sums on the longer
+// lag to keep at least four observations. At each spacing evaluate
+// the residual on exactly the same sums that provided the estimate.
+template<unsigned distance>
+LagFit measure_lag(const Sums& x, double expected, double limit) {
+    constexpr unsigned d = distance / group;
+    constexpr unsigned width = distance == lag ? 2 : 1;
+    static_assert(Sums{}.size() >= 2 * d + width + 3);
+    auto value = [&](unsigned i) { return width == 1 ? x[i] : x[i] + x[i+1]; };
+    double cross = 0, energy = 0, side_power = 0;
+    for (unsigned i = d; i + d + width <= x.size(); ++i) {
+        const double center = value(i);
+        const double sides = value(i-d) + value(i+d);
         cross += center * sides;
         energy += 2 * center * center;
+        side_power += sides * sides;
     }
     if (energy <= 0 || std::abs(cross) > energy) return {};
     const double cosine = cross / energy;
-    const double shift = cosine - expected;
-    // Veto a clear isolated detuning even if a long mean hides it.
-    const double residual = side_power - 4 * cosine * (pair_cross - cosine * pair_power);
-    // Require the shift energy to exceed twice the pair residual.
-    const bool distinct = 4 * shift * shift * pair_power > 2 * residual;
-    return {cosine, true, distinct && shift * shift > lag_bound(expected)};
+    const double excess = std::abs(cosine - expected) - limit;
+    const double residual = side_power - 2 * cosine * cross;
+    // A single block is independently conclusive only when the
+    // excess has more than three times the RMS fit error.
+    const bool mismatch = excess > 0 && 2 * excess * excess * energy > 9 * residual;
+    return {cosine, true, mismatch, residual};
 }
 }  // namespace
 
@@ -73,22 +72,44 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     out.continues = !jump && !gap;
     const bool poor_fit = fitted < 0.99 * out.power;
 
-    if (!blocks) expected = std::cos(t.hz / cosine_scale);
-    const auto fit = measure_lag(x, expected);
-    const double cosine = fit.cosine;
-    out.continues = out.continues && !fit.mismatch;
+    if (!blocks) {
+        constexpr double step = roomtone::Control::tolerance_hz * tau / audio::rate;
+        expected = std::cos(t.hz / cosine_scale);
+        other = std::cos(t.hz * (tau * longer / audio::rate));
+        limit = step * lag * std::sqrt(1 - expected * expected);
+        other_limit = step * longer * std::sqrt(1 - other * other);
+    }
+    // A periodic background may bias one spacing towards the target.
+    Sums sums{};
+    for (unsigned i = 0; i < block; ++i) sums[i / group] += x[i];
+    const auto fit = measure_lag<lag>(sums, expected, limit);
+    const auto extra = measure_lag<longer>(sums, other, other_limit);
+    // With a coherent background, both short fits can be biased and
+    // their residuals need not be noise. Compare the 1 ms fit residual
+    // with the energy of the third differences (fine-scale changes).
+    // On independent noise the latter has 20 units per sample, versus
+    // about 32 per 16-point equation. This is a conservative veto,
+    // never a correction to a measured frequency.
+    double fine_power = 0;
+    for (unsigned i = 3; i < block; ++i) {
+        const double diff = double(x[i]) - x[i-3] - 3 * (double(x[i-1]) - x[i-2]);
+        fine_power += diff * diff;
+    }
+    const bool consistent = fit.measured && extra.measured && !fit.mismatch && !extra.mismatch &&
+                            fit.residual <= fine_power;
     if (closed) {
-        // Later blocks can only veto. No noise is subtracted from the
-        // cumulative mean-square error, even before the first spectrum.
+        // Later blocks can only veto. Include all frequency errors
+        // in the running mean square, with no allowance for noise.
         previous = z;
-        const double delta = cosine - expected;
+        const double delta = fit.cosine - expected;
         later_squares += delta * delta;
         ++later_blocks;
-        out.continues = out.continues && !poor_fit && fit.measured &&
-                        later_squares <= later_blocks * lag_bound(expected);
+        out.continues = out.continues && !poor_fit && consistent &&
+                        later_squares <= later_blocks * limit * limit;
         return;
     }
-    if (poor_fit || !out.continues || !fit.measured) invalid = true;
+    if (poor_fit || !out.continues || !consistent) invalid = true;
+    const double cosine = fit.cosine;
     sum += cosine;
     squares += cosine * cosine;
 
@@ -153,7 +174,7 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     // A repeated phase reset can hide behind a correlated background.
     // With enough slope to measure it, remove the inferred step from
     // the observed rotation and check this estimate independently.
-    if (edge_power > 0.003 * power) {
+    if (blocks > 2 && edge_power > 0.003 * power) {
         const double angle = tau * t.hz * edge / audio::rate;
         const double slip = (std::cos(angle) * edge_cross / edge_power - 1) * angle;
         const double smooth = rotation - slip * phase_scale;

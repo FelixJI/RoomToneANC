@@ -439,22 +439,53 @@ void interrupted_return() {
 
     // Change frequency with center phase unchanged. Test a single
     // interruption and repeated resets masked by a coherent background.
-    struct Detune { unsigned early, start, count; double hz, alternating; };
+    struct Detune {
+        unsigned early, start, count;
+        double offset, alternating=0, beat=0, overtone=0;
+    };
     for(auto c : {Detune{125,end-1,1,.5,0},Detune{1,end+625,1,.5,.0033},
-                  Detune{30,end-30,30,.1,0}}) {
-        scenario="local detuning "+std::to_string(c.hz)+" at "+std::to_string(c.start);
+                  Detune{30,end-30,30,.1,0,.00022},Detune{1,end+718,30,.1,0,.00022},
+                  // A weak coherent tone can bias both short fits.
+                  Detune{1,end+748,1,.06,0,.00012},Detune{1,end+748,1,-.06,0,.00022},
+                  Detune{1,end+718,30,.06,0,.00036},
+                  // The last block before enable, with a background
+                  // that cancels in 1 ms averages but not in raw pairs.
+                  Detune{1,end+748,1,.5,0,0,.0014}}) {
+        scenario="local detuning "+std::to_string(c.offset)+" at "+std::to_string(c.start);
         reject_return(c.early,[&](Pair& p) {
             if(at<c.start || at>=c.start+c.count) return p.step();
             audio::Block x{};
             for(unsigned i=0;i<block;++i) {
                 const double t=(double(at)*block+i-end*block)/audio::rate;
-                const double noise=c.count>1 ? .00022*std::cos(.7+simulation::tau*(225*t+1./256))
-                                             : (i%2?-c.alternating:c.alternating);
-                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+c.hz*(i-63.5)/audio::rate))+noise);
+                const double noise=c.beat*std::cos(.7+simulation::tau*(225*t+1./256))+
+                                   c.overtone*std::cos(simulation::tau*i/16)+
+                                   (i%2?-c.alternating:c.alternating);
+                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+c.offset*(i-63.5)/audio::rate))+noise);
             }
             p.step(Fault::none,true,&x);
         });
     }
+}
+
+// One noisy edge close to a turning point is insufficient to infer
+// a phase reset. Keep the two good blocks and their original start.
+void shifted_return() {
+    constexpr unsigned end=event+recurrence/block;
+    scenario="two blocks near a turning point";
+    Pair p;
+    p.withdraw=event;
+    p.silence_blocks=recurrence/block-2;
+    for(at=0;at<end+810;++at) {
+        if(at==end-2) p.phase+=simulation::tau/4;
+        p.step();
+        if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
+        if(at==end) require(p.a.guard.snapshot().candidate==(end-2)*block,"lost start");
+        if(at>=end-2 && at<end-2+warmup_blocks+steady_blocks)
+            require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                    p.b.sink.applied==audio::Block{},"early return");
+    }
+    require(p.a.guard.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{} &&
+            p.b.sink.applied!=audio::Block{},"lost shifted return");
 }
 
 void noisy_return() {
@@ -1185,6 +1216,7 @@ int main() {
         noisy_return();
         boundary_evidence();
         interrupted_return();
+        shifted_return();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();

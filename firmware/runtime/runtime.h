@@ -199,7 +199,7 @@ private:
         IQ previous{};
         double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{}, expected{};
         double tail_value{}, tail_slope{}, edge_cross{}, edge_power{};
-        double later_squares{};
+        double other{}, limit{}, other_limit{}, later_squares{};
         unsigned later_blocks{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
     } prefix_;
