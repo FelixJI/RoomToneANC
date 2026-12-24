@@ -1,6 +1,106 @@
 #include "disk.h"
 #include "../../firmware/ui/font5x7.h"
 
+// Exercise the actual panel formatter and owner across asynchronous
+// delivery. A request, an issued ticket and a completed write differ.
+static void log_feedback() {
+    Owner owner;
+    Disk disk;
+    Consumers<Disk> io(owner,disk);
+    HistoryDisplay screen;
+    Peripherals p{};
+    Snapshot snap{ui::Mode::Controlling,{},100};
+    ui::Frame f{};
+    f.lit=true;
+    f.choice=ui::Choice::History;
+    f.status.mode=snap.mode;
+    f.revision=3;
+    auto step=[&](Record action=Record::None) {
+        f.sampled+=128;
+        p.show=f.lit && f.choice==ui::Choice::History;
+        p.record=action;
+        return owner.tick(f.sampled,snap,p).recording;
+    };
+    auto expect=[&](const char* label) {
+        auto text=ui::render(f);
+        unsigned painted=0;
+        assert(screen.draw(io,f,text,[&](const char* lines,bool lit){
+            ++painted;
+            if (lit) assert(std::strstr(lines,"Esc to stop"));
+            if (label) assert(std::strstr(lines,label));
+            else assert(!std::strstr(lines,"SD "));
+            assert(ui::raster(lines,240,135,[](auto,auto,auto){return true;}));
+            return true;
+        }));
+        assert(painted==1);
+    };
+    assert(!step()); expect("SD unavailable");
+    assert(!step(Record::Start)); expect("SD start denied");
+    p.mounted=true;
+    p.mount=disk.mounted;
+    assert(!step(Record::Start) && !io.sd()); // still held
+    assert(!step());
+    assert(step(Record::Start)); expect("SD pending");
+    assert(io.sd() && disk.writes==1); expect("SD pending");
+    assert(step()); expect("SD on, row written");
+    f.lit=false;
+    assert(step()); expect(nullptr);
+    f.lit=true;
+    f.choice=ui::Choice::Status;
+    assert(step()); expect(nullptr);
+    f.choice=ui::Choice::History;
+    ++f.revision;
+    assert(step()); expect("SD on, row written");
+
+    // A write failed after the first good one. Old cached details
+    // must not advertise the last good result.
+    f.sampled+=audio::rate;
+    disk.full=true;
+    assert(step() && io.sd() && !step()); expect("SD interrupted");
+    disk.full=false;
+    assert(step(Record::Start)); expect("SD pending");
+    p.mount=disk.mounted=2;
+    assert(!step() && io.sd() && disk.writes==1); expect("SD interrupted");
+    assert(!step() && step(Record::Start)); expect("SD pending");
+    f.sampled+=audio::rate;
+    assert(!step()); expect("SD interrupted");
+
+    // The old timeout still revokes the first retry until its consumer
+    // releases the slot. It may acknowledge cancellation as successful.
+    assert(step(Record::Start)); expect("SD pending");
+    assert(io.sd() && disk.writes==1 && !step()); expect("SD interrupted");
+    // Stop a fresh request before timeout and re-enable while the old
+    // ticket still occupies the slot. Its success cannot confirm a row.
+    assert(step(Record::Start) && !step(Record::Stop));
+    assert(step(Record::Start)); expect("SD pending");
+    assert(io.sd() && disk.writes==1 && step()); expect("SD pending");
+    f.sampled+=audio::rate;
+    assert(step() && io.sd() && step()); expect("SD on, row written");
+    assert(disk.writes==2 && disk.files.at(1)=="sentinel");
+    assert(!step(Record::Stop)); expect("SD stopped");
+    assert(step(Record::Start) && io.sd());
+    assert(!step(Record::Stop)); expect("SD stopped"); // same tick as success
+    // An explicit stop must not hide a simultaneous storage failure.
+    disk.full=true;
+    assert(step(Record::Start) && io.sd() && !step(Record::Stop)); expect("SD interrupted");
+    disk.full=false;
+    assert(step(Record::Start));
+    f.sampled+=audio::rate;
+    assert(!step(Record::Stop)); expect("SD interrupted");
+    assert(io.sd() && !step());
+    assert(step(Record::Start)); expect("SD pending");
+    p.reboot=true;
+    assert(!step() && io.sd()); expect("SD off");
+    p.reboot=false;
+    assert(!step() && step(Record::Start) && io.sd() && step());
+    owner.revoke();
+    expect("SD off");
+    assert(!step());
+    // A later owner cannot inherit any display or write ticket.
+    io.display(f.sampled,false,[](auto&){return false;});
+    assert(!step());
+}
+
 int main() {
     Owner owner;
     Disk disk;
@@ -102,5 +202,6 @@ int main() {
     assert(tick(Record::Start));
     owner.revoke();
     assert(io.sd() && !tick() && disk.writes==1 && disk.files.at(1)=="sentinel");
+    log_feedback();
     std::puts("SD exclusive create, removal, full, stalled, cancellation, reboot, exit OK");
 }

@@ -84,6 +84,9 @@ private:
 };
 } // namespace detail
 
+enum class LogState : unsigned { Off, Unavailable, Denied, Pending, Writing, Stopped, Interrupted };
+static_assert(std::atomic<LogState>::is_always_lock_free);
+
 class Owner {
 public:
     // Protection task, once per block, after the protection decision. Never
@@ -104,8 +107,9 @@ public:
         else { e.display = undelivered_.display; undelivered_.display = {}; }
         if (Completion c = sd_done_.take(); c.id) e.sd = c;
         else { e.sd = undelivered_.sd; undelivered_.sd = {}; }
-        if (was_recording_ && (p.mount != mount_ ||
-                (pending_ && now - sent_ >= audio::rate))) e.record = Record::Stop;
+        const bool interrupted = was_recording_ && (p.mount != mount_ ||
+                (pending_ && now - sent_ >= audio::rate));
+        if (interrupted) e.record = Record::Stop;
         mount_ = p.mount;
         if (e.sd.id) pending_ = false;
         Offers jobs;
@@ -114,6 +118,7 @@ public:
             undelivered_.display = {jobs.display.id, false};
             ++undelivered_count_;
         }
+        update_log(e, jobs, interrupted);
         if (jobs.recording && !was_recording_) fresh_ = true;
         was_recording_ = jobs.recording;
         if (jobs.sd.id) {
@@ -134,11 +139,40 @@ public:
     void revoke() { revoked_.store(true, std::memory_order_release); }
     bool revoked() const { return revoked_.load(std::memory_order_acquire); }
 
+    LogState log_state() const {
+        const auto state = log_.load();
+        return revoked() ? LogState::Off : state;
+    }
+
     detail::Mailbox<Screen> display_;
     detail::Mailbox<Summary> sd_;
     detail::CompletionSlot display_done_, sd_done_;
 
 private:
+    // A cancelled ticket can occupy the slot after a fresh Start.
+    // Only a matching receipt from this grant can confirm a row.
+    void update_log(const Events& e, const Offers& jobs, bool interrupted) {
+        const auto previous = log_.load();
+        auto state = previous;
+        const bool receipt = log_ticket_ && e.sd.id == log_ticket_;
+        if (receipt || !jobs.recording) log_ticket_ = 0;
+        if (e.reboot) state = LogState::Off;
+        else if (jobs.recording) {
+            if (!was_recording_) state = LogState::Pending;
+            else if (receipt && e.sd.ok) state = LogState::Writing;
+            if (jobs.sd.id) log_ticket_ = jobs.sd.id;
+        } else if (was_recording_) {
+            // A simultaneous Stop must not hide a lost or failed write.
+            const bool failed = interrupted || !e.mounted || e.removed || (receipt && !e.sd.ok);
+            state = e.record == Record::Stop && !failed ? LogState::Stopped : LogState::Interrupted;
+        } else if (e.record == Record::Start) state = LogState::Denied;
+        else if (state == LogState::Off || state == LogState::Unavailable)
+            state = e.mounted ? LogState::Off : LogState::Unavailable;
+        if (state != previous) log_.store(state);
+    }
+
+    std::atomic<LogState> log_{LogState::Off};
+    Id log_ticket_{};
     struct { Completion display{}, sd{}; } undelivered_;
     std::atomic<bool> revoked_{false};
     bool start_held_{}, was_recording_{}, fresh_{};
@@ -164,6 +198,18 @@ class Consumers {
 public:
     using Handle = std::decay_t<decltype(std::declval<FileSystem&>().create(Mount{}, 0u))>;
     explicit Consumers(Owner& owner, FileSystem& fs) : owner_(owner), fs_(fs) {}
+
+    const char* log_status() const {
+        switch (owner_.log_state()) {
+        case LogState::Unavailable: return "SD unavailable";
+        case LogState::Denied: return "SD start denied";
+        case LogState::Pending: return "SD pending";
+        case LogState::Writing: return "SD on, row written";
+        case LogState::Stopped: return "SD stopped";
+        case LogState::Interrupted: return "SD interrupted";
+        default: return "SD off";
+        }
+    }
 
     // Display task. Handles at most one job; `draw` performs the physical draw
     // of the formatted text and returns false on failure. `lit` is the task's
@@ -250,29 +296,32 @@ private:
 };
 // Display-task state. A cached line belongs only to this revision.
 struct HistoryDisplay {
-    ui::Text last{};
+    char last[40]{};  // frequency bins and battery only, never the write receipt
     ui::Sample revision{}, sampled{};
     template<class IO,class Paint>
     bool draw(IO& io,const ui::Frame& frame,ui::Text& text,Paint paint) {
         const bool show=frame.lit && frame.choice==ui::Choice::History;
         if(!show || frame.revision!=revision || frame.sampled-sampled>=audio::rate)
-            last={};
+            last[0]=0;
         bool painted=false, success=false;
         auto render=[&] {
-            const auto used=std::strlen(text.lines), n=std::strlen(last.lines);
-            if(n && used+n+2<=sizeof text.lines) {
-                text.lines[used]='\n';
-                std::memcpy(text.lines+used+1,last.lines,n+1);
-            } else if(n) return false;
-            return paint(text.lines,frame.lit);
+            if (!show) return paint(text.lines,frame.lit);
+            // The diagnostic preview is cached for one second. Read the
+            // current SD result on every normal frame, even with no preview.
+            char combined[sizeof text.lines + sizeof last + 32];
+            const int n=std::snprintf(combined,sizeof combined,"%s\n%s%s%s",
+                                      text.lines,io.log_status(),last[0] ? "\n" : "",last);
+            return n>=0 && unsigned(n)<sizeof combined && paint(combined,true);
         };
         io.display(frame.sampled,show,[&](const ui::Text& detail) {
-            last=detail;
+            const auto size=std::strlen(detail.lines);
+            if (size>=sizeof last) return false;
+            std::memcpy(last,detail.lines,size+1);
             sampled=frame.sampled;
             revision=frame.revision;
             painted=true;
             success=render();
-            if(!success) last={};
+            if(!success) last[0]=0;
             return success;
         });
         return painted ? success : render();
