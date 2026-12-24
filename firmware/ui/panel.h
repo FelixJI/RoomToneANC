@@ -76,14 +76,25 @@ struct DisplaySeconds {
     }
 };
 
+// Match the station's three-decimal report before omitting a trailing
+// zero. Rounding the same float to two places can disagree with the phone.
+struct DisplayReading {
+    char text[8]{};  // longest report is 110.000
+    explicit DisplayReading(float value) {
+        const int n = std::snprintf(text, sizeof text, "%.3f", value);
+        if (n <= 0 || unsigned(n) >= sizeof text || !std::isfinite(value)) text[0] = 0;
+        else if (text[n-1] == '0') text[n-1] = 0;
+    }
+};
+
 inline const char* outcome(const Frame& f) {
     switch (f.feedback) {
-    case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak and retry"
+    case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak, retry"
                                                 : "Cal blocked\nWait for stable peak";
     case Feedback::NoCal:
         if (f.status.calibrated)
-            return f.repeat ? "Repeat blocked\nCal was pending\nCal ready, reselect"
-                            : "Single blocked\nCal was pending\nCal ready, reselect";
+            return f.repeat ? "Repeat blocked\nWas verifying\nCal ready, reselect"
+                            : "Single blocked\nWas verifying\nCal ready, reselect";
         if (f.status.verifying)
             return f.repeat ? "Repeat blocked\nWait for cal check" : "Single blocked\nWait for cal check";
         return f.repeat ? "Repeat blocked\nCalibrate first" : "Single blocked\nCalibrate first";
@@ -188,11 +199,12 @@ inline Text render(const Frame& frame) {
         // and mic level (-200 dBFS floor) each fit on two short lines.
         char point[40] = "--";
         if (s.past.valid)
-            std::snprintf(point, sizeof point, "%s %.2f Hz\nMic %.1f dBFS",
-                          s.past.external ? "Ext" : "Mic", s.past.hz, s.past.mic_db);
+            std::snprintf(point, sizeof point, "%s %s Hz\nMic %.1f dBFS",
+                          s.past.external ? "Ext" : "Mic", DisplayReading(s.past.hz).text, s.past.mic_db);
         char range[40] = "--";
         if (a.total)
-            std::snprintf(range, sizeof range, "%.2f..%.2f Hz\nDrift %+.3f Hz", a.low, a.high, a.drift);
+            std::snprintf(range, sizeof range, "%s..%s Hz\nDrift %+.3f Hz",
+                          DisplayReading(a.low).text, DisplayReading(a.high).text, a.drift);
         std::snprintf(text.lines, sizeof text.lines,
                       "%s%s%.16s%s\nHistory -%u/%u\n%s\n%s\nLock runs %s\nNow %ss\nSum %ss\nCand only %ss\nDrop %s Fault %s",
                       mode, s.mode == Mode::Locked ? " " : "", s.mode == Mode::Locked ? reason : "", next_step(frame),
@@ -204,9 +216,13 @@ inline Text render(const Frame& frame) {
     // Reserve space for the exit key and pairing line. The four readings
     // fit within 20 bytes each, including the line break or terminator.
     char data[80];
-    const int used = s.valid ? std::snprintf(data, sizeof data,
-        "%.2f Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %.2f",
-        s.hz, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, s.confidence) : 0;
+    int used = 0;
+    if (s.valid) {
+        const DisplayReading hz(s.hz), confidence(s.confidence);
+        if (hz.text[0] && confidence.text[0])
+            used = std::snprintf(data, sizeof data, "%s Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %s",
+                                 hz.text, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, confidence.text);
+    }
     const bool shown = used > 0 && unsigned(used) < sizeof data;
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);

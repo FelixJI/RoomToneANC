@@ -378,6 +378,16 @@ async function delayedReplies(browser) {
   assert.match(await points.nth(0).getAttribute('d'),/,76$/);
   assert.match(await points.nth(1).getAttribute('d'),/,65\.2/);
   assert.match(await points.nth(2).getAttribute('d'),/,4$/);
+  // Same station readings on opposite sides of the 50 mHz calibration boundary.
+  for (const [hz,shown] of [[93.045,'93.045'],[93.049,'93.049'],[93.050,'93.05'],
+                            [93.051,'93.051'],[109.999,'109.999']]) {
+    Object.assign(s,{hz,confidence:.995,history:[[hz,-19,0]]});
+    await page.locator('#hz').filter({hasText:shown+' Hz'}).waitFor();
+    assert.equal(await page.textContent('#confidence'),'99.5%');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await visibleStop();
+  }
+  s.confidence=prior.confidence;
   for (const [bad,edge] of [[89.999,90],[110.001,110]]) {
     for (const history of [false,true]) {
       s.hz=history?93:bad;

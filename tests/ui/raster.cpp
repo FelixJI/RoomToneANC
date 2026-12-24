@@ -130,6 +130,56 @@ void listen(bool atom) {
     }
 }
 
+void precise_readings(bool atom) {
+    ui::Frame f{};
+    f.lit=true;
+    f.button=atom;
+    auto& s=f.status;
+    s.mode=ui::Mode::Listening;
+    s.calibrated=s.valid=s.candidate=true;
+    s.reason="frequency";
+    s.relative_db=-200;
+    s.prominence_db=180;
+    s.confidence=.994834f;
+    s.summary.faults=s.summary.events=s.summary.total=s.summary.current=s.summary.candidate_only=UINT64_MAX;
+    s.summary.drops=UINT32_MAX;
+    struct Peak { float hz; const char* text; };
+    for (auto peak : {Peak{93.045f,"93.045 Hz"}, Peak{93.049f,"93.049 Hz"},
+                      Peak{93.050f,"93.05 Hz"}, Peak{93.051f,"93.051 Hz"},
+                      Peak{109.999f,"109.999 Hz"}}) {
+        s.hz=peak.hz;
+        for (auto feedback : {ui::Feedback::None,ui::Feedback::NoPeak,ui::Feedback::NoCal}) {
+            f.feedback=feedback;
+            auto text=ui::render(f);
+            assert(std::strstr(text.lines,peak.text) && std::strstr(text.lines,"Conf 0.995"));
+            assert(std::strstr(text.lines,"Cal Hz mismatch") && std::strstr(text.lines,"Fault 9999999+"));
+            auto hint=text;
+            web::Port port;
+            port.enabled=true;
+            port.station=web::StationView::Online;
+            web::decorate(f,hint,port,0,0);
+            assert(std::strstr(hint.lines,"Web: no code"));
+            web::show_pin(f,text,10000001);
+            assert(std::strstr(text.lines,"Pair 10000000") || std::strstr(text.lines,"PIN 10000000"));
+#if ROOMTONE_LAUNCHER
+            if (!atom) assert(std::strstr(text.lines,"Esc to stop and lock"));
+#endif
+            assert(ui::raster(text.lines,atom?128:240,atom?128:135,[](auto,auto,auto){return true;}));
+        }
+    }
+    f.feedback=ui::Feedback::None;
+    f.choice=ui::Choice::History;
+    s.past={true,true,109.999f,-200};
+    s.summary.count=16;
+    s.summary.low=100.001f;
+    s.summary.high=109.999f;
+    s.summary.drift=9.998f;
+    auto history=ui::render(f);
+    assert(std::strstr(history.lines,"Ext 109.999 Hz") && std::strstr(history.lines,"100.001..109.999 Hz"));
+    assert(std::strstr(history.lines,"Drift +9.998 Hz") && std::strstr(history.lines,"Fault 9999999+"));
+    assert(ui::raster(history.lines,atom?128:240,atom?128:135,[](auto,auto,auto){return true;}));
+}
+
 void station(bool atom) {
     ui::Frame frame{};
     frame.button=atom;
@@ -183,6 +233,8 @@ void station(bool atom) {
 }
 
 int main() {
+    precise_readings(true);
+    precise_readings(false);
     station(true);
     station(false);
     listen(true);
