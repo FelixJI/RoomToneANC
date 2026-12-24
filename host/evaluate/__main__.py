@@ -5,7 +5,8 @@ system temporary directory. Existing files, docs/ and measurements.csv are never
 Exit 0 means the calculation finished. Check the simulated verdict separately.
 Exit 1 means rejected input, including duplicate --commit or --recovery in report.
 Exit 2 means a usage error or a refused output path. In bench, specifying --board,
---issue, --peak-hz or --commit more than once is a usage error.
+--issue or --commit more than once is a usage error. Both bench and recompute accept
+--peak-hz only once.
 Rejections never echo cell values, configuration values or file system paths.
 A rejected --retest record is located by its input index only.
 """
@@ -115,6 +116,22 @@ def render(report):
     for name, entry in report["positions"].items():
         for cause in entry["failures"] + entry["warnings"]:
             lines.append(f"  {name} · {cause}")
+    peak = report["peak_check"]
+    labels = []
+    if peak["requested_hz"]:
+        labels.append(f"指定主频 {peak['requested_hz']} Hz")
+    if peak["plan_hz"]:
+        labels.append(f"计划主频 {peak['plan_hz']} Hz")
+    if not labels:
+        labels.append("未指定主频，可加 --peak-hz 核对目标")
+    if peak["off_range_hz"]:
+        low, high = peak["off_range_hz"]
+        labels.append(f"有效组关窗主峰 {low} Hz" if low == high else f"有效组关窗主峰 {low}–{high} Hz")
+    else:
+        labels.append("无有效组可核对")
+    if peak["mismatched"]:
+        labels.append(f"{peak['mismatched']} 组主频待核")
+    lines.append(" · ".join(labels))
     for group in report["frequency_conflict"]:
         before, after = group["off_peaks_hz"]
         lines.append(f"  核对 {group['point']}/{group['event']}/{group['group']} 关前 {before} Hz，关后 {after} Hz")
@@ -133,6 +150,9 @@ def render(report):
         if result["power_issues"]:
             details = (f"{'、'.join(windows)}{issue}" for issue, windows in result["power_issues"].items())
             state = "功率待核（" + "，".join(details) + "）"
+        if result["peak_mismatch"]:
+            before, after = result["off_peaks_hz"]
+            state = (state + "，" if result["power_issues"] else "") + f"主频待核（关前 {before} Hz，关后 {after} Hz）"
         lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
                      + (f"  原因: {'; '.join(result['reasons'])}" if result["reasons"] else ""))
     for name, entry in report["positions"].items():
@@ -140,6 +160,11 @@ def render(report):
         count = f"有效组 {entry['valid_groups']}"
         if pending:
             count = f"计入衰减 {entry['valid_groups']} 组，其中 {pending} 组功率待核"
+        mismatched = sum(bool(g["peak_mismatch"]) for g in entry["groups"])
+        if mismatched:
+            if not pending:
+                count = f"计入衰减 {entry['valid_groups']} 组"
+            count += f"，{mismatched} 组主频待核"
         lines.append(f"{name} [{entry['role']}] {count} 事件 {entry['events']} "
                      f"中位 窄带 {entry['median_narrow_db']} 宽带 {entry['median_wide_db']} "
                      f"最差组 {entry['worst_group']} 结论 {entry['verdict']}")
@@ -284,6 +309,8 @@ def main(argv=None):
     cmd = sub.add_parser("recompute", parents=[common], help="按表头复算关-开-关功率并按 V3/V4 汇总")
     cmd.add_argument("source", help="CSV 路径或 - (stdin)")
     cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
+    cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
+                     help="核对 90–110 Hz 内的预期主频，最多三位小数。省略时仅从标准计划读取目标")
     cmd = sub.add_parser("bench", parents=[common], help="生成匿名台架预检与合成记录样例")
     cmd.add_argument("--board", choices=sorted(BOARDS), required=True, action=Once)
     cmd.add_argument("--issue", choices=sorted(ISSUES), required=True, action=Once)
@@ -306,7 +333,7 @@ def main(argv=None):
             text = json.dumps(demo, ensure_ascii=False, indent=2) if args.json else render_demo(demo)
             return emit(args, text, demo["scope"])
         if args.command == "recompute":
-            report = summarize(load_rows(args.source), unit=args.unit)
+            report = summarize(load_rows(args.source), unit=args.unit, peak_hz=args.peak_hz)
             notice = report["next_step"] if report["action"] == "STOP" else None
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text, notice)

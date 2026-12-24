@@ -489,6 +489,106 @@ class Groups(unittest.TestCase):
         self.assertEqual({k[4] for k in keys}, {"P0", "PL", "PR", "P1"})
 
 
+class ExpectedPeak(unittest.TestCase):
+    @staticmethod
+    def sample(board, issue):
+        return [bench.record(board, issue, "B" if i == 3 else "A", i, point, peak_hz="93")["rows"][0]
+                for i in range(1, 4) for point in ("P0", "PL", "PR", "P1")]
+
+    def test_whole_batch_wrong_despite_common_frequency(self):
+        for board, issue in ((bench.ADV, "#16"), (bench.ATOM, "#7"), (bench.ADV, "#30")):
+            rows = self.sample(board, issue)
+            wrong = summarize(peaks(r, 100) for r in rows)
+            self.assertEqual(wrong["action"], "RECHECK")
+            self.assertEqual(wrong["peak_check"]["plan_hz"], "93.000")
+            self.assertEqual(wrong["peak_check"]["mismatched"], 12)
+            self.assertFalse(wrong["frequency_conflict"])
+            self.assertTrue(all(r["valid"] and r["peak_mismatch"] for r in wrong["groups"]))
+            for point in wrong["positions"].values():
+                self.assertEqual(point["verdict"], "EVIDENCE_MISSING")
+                self.assertEqual(point["valid_groups"], 3)
+                self.assertAlmostEqual(point["median_narrow_db"], EXPECTED_NARROW)
+            self.assertEqual(summarize(rows, peak_hz="93.0")["action"], "POSSIBLE")
+
+    def test_only_known_reference_and_valid_rows_count(self):
+        base = [peaks(dict(row, 校准代号="my-93.000Hz"), 100) for row in qualified_set()]
+        original = summarize(base)
+        self.assertEqual(original["action"], "POSSIBLE")
+        self.assertIsNone(original["peak_check"]["plan_hz"])
+        self.assertEqual(summarize(base, peak_hz="93")["action"], "RECHECK")
+        good = [peaks(r, 93) for r in base]
+        other = dict(base[1], 组号="4")
+        for extra in ([dict(other, 有效性="无效")], [other, other]):
+            result = summarize(good + extra, peak_hz="93")
+            self.assertEqual(result["action"], "POSSIBLE")
+            self.assertEqual(result["peak_check"]["mismatched"], 0)
+            self.assertIsNone(result["groups"][-1]["peak_mismatch"])
+
+    def test_distance_to_interval_not_center_or_rounded_endpoint(self):
+        for hz, left, right, expected in (
+                ("93", 92.949, 92.949, False), ("93", 93.05, 93.051, True),
+                ("93", 93.051, 93.0500000005, False), ("93", 93.199, 92.999, True),
+                ("90", 90.05, 90.05, True), ("110", 109.95, 109.95, True),
+                ("90.001", 90.052, 90.052, False), ("99.6", 99.65, 99.65, True)):
+            with self.subTest(hz=hz, left=left, right=right):
+                rows = [peaks(row, left, right) for row in qualified_set()]
+                result = summarize(rows, peak_hz=hz)
+                self.assertEqual(result["action"], "POSSIBLE" if expected else "RECHECK")
+        rows = [peaks(row, 93.05) for row in qualified_set()]
+        rows[7] = peaks(rows[7], 93.051)
+        for selected in (rows, rows[::-1]):
+            result = summarize(selected, peak_hz="93")
+            self.assertEqual(result["action"], "RECHECK")
+            self.assertEqual(result["positions"]["PR"]["verdict"], "EVIDENCE_MISSING")
+            self.assertEqual(result["positions"]["P0"]["verdict"], "SIMULATED_PASS")
+            self.assertEqual([g["key"][4:] for g in result["groups"] if g["peak_mismatch"]],
+                             [("PR", "E1", "2")])
+
+    def test_plan_conflict_keeps_stop_and_power_findings(self):
+        rows = [peaks(row, 100) for row in self.sample(bench.ADV, "#30")]
+        conflict = summarize(rows, peak_hz="100")
+        self.assertEqual(conflict["action"], "RECHECK")
+        self.assertTrue(conflict["peak_check"]["plan_issue"])
+        self.assertEqual(conflict["peak_check"]["requested_hz"], "100.000")
+        self.assertEqual(conflict["peak_check"]["plan_hz"], "93.000")
+        for bad in [dict(rows[-1], 保护原因="急停"), dict(rows[0], 开启窄带功率="1", 窄带衰减_dB="0"),
+                    dict(rows[-1], 开启宽带功率="4", 宽带衰减_dB="-6.02"),
+                    dict(rows[-1], 开启宽带功率="4", 宽带衰减_dB="6.02")]:
+            result = summarize(rows + [dict(bad, 组号="4")], peak_hz="100")
+            self.assertEqual(result["action"], "STOP")
+            self.assertTrue(result["next_step"].startswith("停测"))
+            self.assertIn("主频", result["next_step"])
+        rows[0].update(关前窄带功率="8", 开启窄带功率="2", 关后窄带功率="8")
+        self.assertTrue(summarize(rows)["groups"][0]["power_issues"])
+
+    def test_damaged_plan_does_not_hide_protection(self):
+        for tag in ("LNC-<校准代号>-93Hz", "A16-<校准代号>-93.000Hz", "ADV-<校准代号>-110.001Hz",
+                    "ADV-<校准代号>93.000Hz", "LNC-<校准代号>–93.000Hz", "<校准代号>-93.000Hz",
+                    "ADX-<校准代号>-93.000Hz"):
+            rows = [peaks(dict(row, 校准代号=tag), 100) for row in self.sample(bench.ADV, "#16")]
+            self.assertEqual(summarize(rows)["action"], "RECHECK")
+            rows[-1]["保护原因"] = "急停"
+            result = summarize(rows)
+            self.assertEqual(result["action"], "STOP")
+            self.assertTrue(result["peak_check"]["plan_issue"])
+            self.assertIn("保护触发", result["positions"]["P1"]["failures"])
+
+    def test_peak_cli(self):
+        data = to_csv([peaks(row, 93.051) for row in qualified_set()])
+        plain = cli("recompute", "-", "--peak-hz", "93", stdin=data)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        for hint in ("93.000 Hz", "93.051", "P0/E1/1", "主频待核", "EVIDENCE_MISSING"):
+            self.assertIn(hint, plain.stdout)
+        machine = cli("recompute", "-", "--json", "--peak-hz", "93", stdin=data)
+        self.assertEqual(json.loads(machine.stdout)["action"], "RECHECK")
+        self.assertIn("未指定主频", cli("recompute", "-", stdin=data).stdout)
+        for bad in (["PRIVATE"], ["89.999"], ["110.0001"], ["93", "--peak-hz", "93"]):
+            refused = cli("recompute", "-", "--peak-hz", *bad, stdin=data)
+            self.assertEqual(refused.returncode, 1 if len(bad) == 1 else 2)
+            self.assertNotIn("PRIVATE", refused.stderr)
+            self.assertFalse(refused.stdout)
+
+
 class Bench(unittest.TestCase):
     def test_precheck_is_simulated_and_anonymous(self):
         matrix = runpy.run_path(str(ROOT / ".github/build_matrix.py"))
