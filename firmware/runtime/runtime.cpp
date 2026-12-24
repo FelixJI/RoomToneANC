@@ -18,9 +18,13 @@ constexpr unsigned group = audio::rate / 2000;
 constexpr unsigned longer = lag + group;
 
 struct LagFit {
-    double cosine{};
-    bool measured{}, mismatch{};
-    double residual{};
+    double cosine{}, energy{}, residual{};
+    bool consistent(double expected, double limit) const {
+        // A single block can veto if the excess has more than
+        // three times the RMS fit error.
+        const double excess = std::abs(cosine - expected) - limit;
+        return energy > 0 && (excess <= 0 || 2 * excess * excess * energy <= 9 * residual);
+    }
 };
 
 using Sums = std::array<double, block / group>;
@@ -31,7 +35,7 @@ static_assert(block % group == 0 && lag % group == 0);
 // lag to keep at least four observations. At each spacing evaluate
 // the residual on exactly the same sums that provided the estimate.
 template<unsigned distance>
-LagFit measure_lag(const Sums& x, double expected, double limit) {
+LagFit measure_lag(const Sums& x) {
     constexpr unsigned d = distance / group;
     constexpr unsigned width = distance == lag ? 2 : 1;
     static_assert(Sums{}.size() >= 2 * d + width + 3);
@@ -46,14 +50,18 @@ LagFit measure_lag(const Sums& x, double expected, double limit) {
     }
     if (energy <= 0 || std::abs(cross) > energy) return {};
     const double cosine = cross / energy;
-    const double excess = std::abs(cosine - expected) - limit;
-    const double residual = side_power - 2 * cosine * cross;
-    // A single block is independently conclusive only when the
-    // excess has more than three times the RMS fit error.
-    const bool mismatch = excess > 0 && 2 * excess * excess * energy > 9 * residual;
-    return {cosine, true, mismatch, residual};
+    return {cosine, energy, std::max(0.0, side_power - 2 * cosine * cross)};
 }
 }  // namespace
+
+void Worker::Prefix::Reference::reset(double hz) {
+    constexpr double step = roomtone::Control::tolerance_hz * tau / audio::rate;
+    primary = std::cos(hz / cosine_scale);
+    secondary = std::cos(hz * (tau * longer / audio::rate));
+    limit = step * lag * std::sqrt(1 - primary * primary);
+    secondary_limit = step * longer * std::sqrt(1 - secondary * secondary);
+    later_squares = 0;
+}
 
 void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, double fitted, Result& out) {
     const bool jump = blocks && std::norm(z - previous) > 0.01 * std::norm(previous);
@@ -73,39 +81,39 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     const bool poor_fit = fitted < 0.99 * out.power;
 
     if (!blocks) {
-        constexpr double step = roomtone::Control::tolerance_hz * tau / audio::rate;
-        expected = std::cos(t.hz / cosine_scale);
-        other = std::cos(t.hz * (tau * longer / audio::rate));
-        limit = step * lag * std::sqrt(1 - expected * expected);
-        other_limit = step * longer * std::sqrt(1 - other * other);
+        calibration.reset(t.hz);
+        captured.reset(t.previous_hz);
     }
     // A periodic background may bias one spacing towards the target.
     Sums sums{};
     for (unsigned i = 0; i < block; ++i) sums[i / group] += x[i];
-    const auto fit = measure_lag<lag>(sums, expected, limit);
-    const auto extra = measure_lag<longer>(sums, other, other_limit);
-    // With a coherent background, both short fits can be biased and
-    // their residuals need not be noise. Compare the 1 ms fit residual
-    // with the energy of the third differences (fine-scale changes).
-    // On independent noise the latter has 20 units per sample, versus
-    // about 32 per 16-point equation. This is a conservative veto,
-    // never a correction to a measured frequency.
+    const auto fit = measure_lag<lag>(sums);
+    const auto extra = measure_lag<longer>(sums);
+    // Compare residuals with fine changes in the same 1 ms sums.
+    // A background that cancels in these sums must not enlarge the
+    // noise allowance. The third difference of a moving sum equals
+    // the difference of two second differences a window apart.
+    constexpr unsigned width = 2 * group;
+    auto second = [&](unsigned i) { return double(x[i]) - 2 * double(x[i-1]) + x[i-2]; };
     double fine_power = 0;
-    for (unsigned i = 3; i < block; ++i) {
-        const double diff = double(x[i]) - x[i-3] - 3 * (double(x[i-1]) - x[i-2]);
+    for (unsigned i = width + 2; i < block; ++i) {
+        const double diff = second(i) - second(i - width);
         fine_power += diff * diff;
     }
-    const bool consistent = fit.measured && extra.measured && !fit.mismatch && !extra.mismatch &&
-                            fit.residual <= fine_power;
+    if (closed) ++later_blocks;
+    auto matches = [&](Reference& ref) {
+        if (!fit.consistent(ref.primary, ref.limit) ||
+            !extra.consistent(ref.secondary, ref.secondary_limit)) return false;
+        if (!closed) return true;
+        // No allowance for noise in either cumulative RMS comparison.
+        const double delta = fit.cosine - ref.primary;
+        ref.later_squares += delta * delta;
+        return ref.later_squares <= later_blocks * ref.limit * ref.limit;
+    };
+    const bool consistent = fit.residual <= fine_power && matches(calibration) && matches(captured);
     if (closed) {
-        // Later blocks can only veto. Include all frequency errors
-        // in the running mean square, with no allowance for noise.
         previous = z;
-        const double delta = fit.cosine - expected;
-        later_squares += delta * delta;
-        ++later_blocks;
-        out.continues = out.continues && !poor_fit && consistent &&
-                        later_squares <= later_blocks * limit * limit;
+        out.continues = out.continues && !poor_fit && consistent;
         return;
     }
     if (poor_fit || !out.continues || !consistent) invalid = true;

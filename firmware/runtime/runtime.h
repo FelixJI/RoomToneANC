@@ -101,6 +101,7 @@ struct Ticket {
     IQ applied{};
     bool release{};  // rebuild the controller: no old command, lock history or ramp
     bool closing{};  // last whole block before the single-event deadline
+    double previous_hz{}; // last captured carrier for the single-event check
 };
 
 // The audio owner copies its lease before the next port call.
@@ -197,9 +198,12 @@ private:
         bool last_low{}, invalid{}, closed{};
         std::uint8_t faint{};
         IQ previous{};
-        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{}, expected{};
+        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{};
         double tail_value{}, tail_slope{}, edge_cross{}, edge_power{};
-        double other{}, limit{}, other_limit{}, later_squares{};
+        struct Reference {
+            double primary{}, secondary{}, limit{}, secondary_limit{}, later_squares{};
+            void reset(double hz);
+        } calibration{}, captured{};
         unsigned later_blocks{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
     } prefix_;
@@ -569,6 +573,7 @@ public:
         const double hz = mode_ == Mode::Controlling ? pursuit_ : hz_;
         out.ticket = {session_, now, mode_, config_, probe_, start_control, hz, u, release_};
         out.ticket.closing = mode_ == Mode::Recur && now + block == missing_ + recurrence;
+        if (mode_ == Mode::Recur) out.ticket.previous_hz = pursuit_;
         release_ = false;
         if (mode_ == Mode::Calibrating) ++probe_;
         if (u != IQ{}) {

@@ -447,6 +447,7 @@ void interrupted_return() {
                   Detune{30,end-30,30,.1,0,.00022},Detune{1,end+718,30,.1,0,.00022},
                   // A weak coherent tone can bias both short fits.
                   Detune{1,end+748,1,.06,0,.00012},Detune{1,end+748,1,-.06,0,.00022},
+                  Detune{1,end+748,1,.06,.0002,.00012},
                   Detune{1,end+718,30,.06,0,.00036},
                   // The last block before enable, with a background
                   // that cancels in 1 ms averages but not in raw pairs.
@@ -464,6 +465,46 @@ void interrupted_return() {
             }
             p.step(Fault::none,true,&x);
         });
+    }
+}
+
+// A block can be inside the calibration tolerance but outside the
+// tolerance around the previous capture. Check both directions.
+void different_capture() {
+    constexpr unsigned end=event+recurrence/block;
+    for(double sign : {-1.,1.}) for(unsigned change : {end-1,end+748}) for(bool wrong : {false,true}) {
+        scenario="capture "+std::to_string(sign)+" at "+std::to_string(change);
+        Pair p;
+        p.noise=0;
+        p.withdraw=event;
+        const unsigned back=change<end?end-125:end-1;
+        p.silence_blocks=back-event;
+        bool expired=false;
+        for(at=0;at<end+810;++at) {
+            if(at==verified) p.frequency=tone+sign*.04;
+            if(at==event) p.frequency=tone;
+            if(at==change) {
+                audio::Block x{};
+                const double shift=-sign*(wrong?.04:.005);
+                for(unsigned i=0;i<block;++i) {
+                    const double t=(double(at)*block+i-end*block)/audio::rate;
+                    x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+shift*(i-63.5)/audio::rate)));
+                }
+                p.step(Fault::none,true,&x);
+            } else p.step();
+            if(at==event-1)
+                require(p.a.sink.applied!=audio::Block{} && std::abs(p.a.out.ticket.hz-p.frequency)<.001,
+                        "wrong first capture");
+            if(at==back) require(p.a.guard.mode()==Mode::Recur && p.a.out.ticket.hz==tone,"no recurrence");
+            if(at<back) continue;
+            if(std::string_view(p.a.guard.reason())=="expired") expired=true;
+            if(wrong || at<back+warmup_blocks+steady_blocks)
+                require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                        p.b.sink.applied==audio::Block{},"outside previous capture tolerance");
+        }
+        if(wrong) require(expired && p.a.guard.mode()==Mode::Listening,"single retained");
+        else require(!expired && p.a.sink.applied!=audio::Block{} &&
+                     p.b.sink.applied!=audio::Block{},"lost compatible capture");
     }
 }
 
@@ -1217,6 +1258,7 @@ int main() {
         boundary_evidence();
         interrupted_return();
         shifted_return();
+        different_capture();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();
