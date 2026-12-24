@@ -125,9 +125,19 @@ int main(int argc,char** argv) {
         } else if(op=="prompt") {
             advance();
             assert(port.pending() && guard.mode()==Mode::Listening && !guard.snapshot().grants);
-        } else if(op=="confirm") {
-            tick(195); tick(67);
-            assert(!port.pending() && guard.mode()==Mode::Waiting && guard.snapshot().grants==1);
+        } else if(op=="confirm" || op=="mismatch") {
+            if (board==Board::Atom) for(unsigned i=0;i<100;++i) tick(1);
+            if (op=="mismatch") {
+                // Only the confirmation tick sees a peak incompatible with calibration.
+                prior.estimate.valid=true;
+                prior.estimate.hz=100;
+            }
+            tick(195);
+            prior.estimate={};
+            tick(board==Board::Atom?0:67);
+            assert(!port.pending());
+            if (op=="mismatch") assert(guard.mode()==Mode::Listening && !guard.snapshot().grants);
+            else assert(guard.mode()==Mode::Waiting && guard.snapshot().grants==1);
         } else if(op=="stop") {
             tick();
             assert(guard.mode()==Mode::Locked && !port.pending());

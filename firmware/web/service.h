@@ -12,6 +12,10 @@ struct Report {
     Clock at{};
     ui::Status state{};
     ui::Point history[16]{};
+    unsigned view{};
+    ui::Feedback feedback{};
+    bool repeat{};
+    std::uint16_t feedback_age{};
 };
 
 // No acquisition loop, allocation, formatting, transport or credential on the guard.
@@ -21,6 +25,11 @@ class Port {
     bool available_{};
     unsigned serial_{};
     std::atomic<unsigned> command_{}, offer_{}, expires_{};
+    // Crossing a pairing or command boundary invalidates both the cached
+    // report's hint and actions that happened before the next draw.
+    std::atomic<unsigned> view_{};
+    unsigned observed_{};
+    Clock since_{}, hint_revision_{};
 public:
     std::atomic<bool> enabled{};
     std::atomic<unsigned> exclusive{}, users{};
@@ -56,9 +65,15 @@ public:
         withdraw();
         command_.fetch_or(stop ? 2u : 1u);
     }
+    void clear_feedback() { ++view_; }
     void receive(Clock now, runtime::Signals& s) {
         if (s.reboot) shutdown();
         const auto cmd = command_.exchange(0);
+        const auto view = view_.load();
+        if (observed_ != view) {
+            observed_ = view;
+            since_ = now;
+        }
         if (cmd & 2) s.command = runtime::Command::Stop;
         else if (cmd && s.command == runtime::Command::None) s.command = runtime::Command::Cancel;
         auto id = offer_.load();
@@ -72,9 +87,22 @@ public:
     template<class Guard>
     void publish(Clock now, const Guard& guard, const runtime::Dispatch& out) {
         if (out.maintenance) exclusive = out.maintenance;
-        if (!enabled || !out.draw || copying_.test_and_set()) return;
+        if (!enabled) return;
+        // A local selection or lock can change before the next display frame.
+        if (hint_revision_ && !guard.current_selection(hint_revision_)) {
+            hint_revision_ = 0;
+            clear_feedback();
+        }
+        if (!out.draw || copying_.test_and_set()) return;
         latest_.at = now;
         latest_.state = out.frame.status;
+        latest_.view = observed_;
+        latest_.feedback_age = out.frame.feedback_age;
+        latest_.repeat = out.frame.repeat;
+        const bool current = now - since_ >= out.frame.feedback_age && !out.frame.status.notice &&
+                             out.frame.choice == ui::Choice::Status;
+        latest_.feedback = current ? out.frame.feedback : ui::Feedback::None;
+        hint_revision_ = latest_.feedback == ui::Feedback::None ? 0 : out.frame.revision;
         for (unsigned i=0; i<16; ++i) latest_.history[i] = guard.recent(i);
         available_ = true;
         copying_.clear();
@@ -84,6 +112,15 @@ public:
         const bool fresh = available_ && now - latest_.at < second;
         if (fresh) value = latest_;
         copying_.clear();
+        if (fresh && value.view != view_.load()) {
+            value.feedback = ui::Feedback::None;
+            // If the action coincided with a draw, its transient reason is
+            // also part of the old view. Keep detector and lock reasons intact.
+            const Str why = value.state.reason;
+            if (value.state.mode == ui::Mode::Listening &&
+                (why=="cancel" || why=="expired" || why=="uncalibrated"))
+                value.state.reason = "listen";
+        }
         return fresh;
     }
 };

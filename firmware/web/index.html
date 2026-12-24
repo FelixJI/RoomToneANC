@@ -27,6 +27,8 @@ header{padding-block:20px 10px}
 #quick button::before{content:"";width:12px;height:12px;display:inline-block;margin-right:9px;background:currentColor;border-radius:2px}
 #exit{font-size:.88rem;font-weight:600}
 #notice{margin:0;color:var(--muted);font-size:.88rem}
+#outcome{margin-top:8px;font-size:.91rem;border-left:3px solid var(--amber);padding-left:10px}
+#outcome:empty,#outcome:not(:empty)+#notice:not([data-warn]){display:none}
 #quick:not([hidden])~#notice{margin-top:8px}
 #notice[data-warn],#stale,#confirm{color:var(--amber)}
 section,form{min-width:0;padding:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px}
@@ -112,6 +114,7 @@ footer{padding-block:16px 32px;font-size:.8rem;text-align:center;color:var(--mut
       <p id="exit"></p>
     </div>
     <p id="progress" role="status"></p>
+    <p id="outcome" role="status"></p>
     <p id="notice" role="status" aria-live="polite">请先确认浏览器信任设备证书，再在设备上开启限时配对。</p>
   </div>
   <form method="post" id="pair" autocomplete="off">

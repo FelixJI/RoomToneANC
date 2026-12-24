@@ -253,7 +253,8 @@ void noisy_return() {
         p.withdraw=event;
         p.silence_blocks=3738;
         const auto back=event+p.silence_blocks;
-        bool pending=false, expired=false;
+        bool pending=false;
+        unsigned expired=0, reads=0;
         for(at=0;at<back+3300;++at) {
             if(at==event)
                 require(p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"missing first run");
@@ -262,12 +263,24 @@ void noisy_return() {
             if(at<back) continue;
             auto& g=p.a.guard;
             pending|=std::strcmp(g.reason(),"peak_check")==0 && g.mode()==(repeat?Mode::Waiting:Mode::Recur);
-            expired|=std::strcmp(g.reason(),"expired")==0 && g.mode()==Mode::Listening;
+            if(!expired && std::strcmp(g.reason(),"expired")==0 && g.mode()==Mode::Listening) expired=at;
+            // The detector has moved on. A phone reading once per second
+            // must still learn that single mode ended, then lose the hint.
+            if(expired && reads<4 && at==expired+100+125*reads) {
+                const auto expected=reads<3?ui::Feedback::Expired:ui::Feedback::None;
+                for(auto* port : {&p.a.slow_client,&p.b.slow_client}) {
+                    web::Report value{};
+                    require(port->copy(at*block,value) && value.feedback==expected &&
+                            value.state.mode==Mode::Listening && !value.state.output_fraction,
+                            "lost or stale web expiry");
+                }
+                ++reads;
+            }
             if(!repeat || !g.estimate().confirmed())
                 require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
                         p.b.sink.applied==audio::Block{},"unverified return");
         }
-        require(pending && expired!=repeat,"missed late recheck");
+        require(pending && bool(expired)!=repeat && reads==(repeat?0u:4u),"missed late recheck");
         require(p.a.guard.mode()==(repeat?Mode::Controlling:Mode::Listening) &&
                 (p.a.sink.applied!=audio::Block{})==repeat,"wrong return policy");
     }

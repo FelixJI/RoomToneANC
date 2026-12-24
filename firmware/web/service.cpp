@@ -59,23 +59,37 @@ const char* Service::pair(Clock now) {
     return code_;
 }
 
+static const char* outcome(const Report& report) {
+    switch (report.feedback) {
+    case ui::Feedback::NoPeak: return "cal_no_peak";
+    case ui::Feedback::NoCal: return report.repeat ? "continuous_no_cal" : "single_no_cal";
+    case ui::Feedback::Frequency: return report.repeat ? "continuous_frequency" : "single_frequency";
+    case ui::Feedback::Cancelled: return "cancelled";
+    case ui::Feedback::Expired: return "expired";
+    default: return nullptr;
+    }
+}
+
 bool Service::encode(Response& out, Clock now) {
     Report report{};
     if (!port_.copy(now, report)) return false;
     const auto& s = report.state;
     const auto& a = s.summary;
+    const bool pending = port_.pending();
     const char* modes[] = {"muted","listen","calibrate","control","locked","wait","withdraw","recur"};
     int used = std::snprintf(out.body, sizeof out.body,
         R"({"board":"%s","variant":"%s","version":"%s","mode":"%s","single":%s,"output":%s,)"
         R"("cal":%s,"valid":%s,"hz":%.3f,"db":%.1f,"confidence":%.3f,"events":%llu,"duration":%.3f,)"
         R"("external":%s,"candidate":%s,"prominence":%.1f,"remaining":%u,)"
-        R"("current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"target":"%s","history":[)",
+        R"("current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"target":"%s",)"
+        R"("verifying":%s,"history":[)",
         model_.board, model_.launcher ? "Launcher" : "Standalone", model_.version, modes[unsigned(s.mode)],
         s.single?"true":"false", s.output_fraction>0?"true":"false", s.calibrated?"true":"false",
         s.valid?"true":"false", s.hz, s.relative_db, s.confidence, (unsigned long long)a.events,
         double(a.total)/second, s.external?"true":"false", s.candidate?"true":"false",
         s.prominence_db, s.remaining, double(a.current)/second, unsigned(a.drops), (unsigned long long)a.faults,
-        s.output_fraction, s.reason, port_.pending()?"true":"false",seq_+1,model_.allowed && !model_.launcher ? model_.allowed : "");
+        s.output_fraction, s.reason, pending?"true":"false",seq_+1,model_.allowed && !model_.launcher ? model_.allowed : "",
+        s.verifying?"true":"false");
     if (used < 0 || unsigned(used) >= sizeof out.body) return false;
     for (unsigned i = a.count; i > 0; --i) {
         auto p = report.history[i-1];
@@ -84,6 +98,14 @@ bool Service::encode(Response& out, Clock now) {
                         : std::snprintf(out.body+used, sizeof out.body-used, "null%s", i==1?"":",");
         if (n < 0 || unsigned(n) >= sizeof out.body-used) return false;
         used += n;
+    }
+    const auto age = now - report.at + report.feedback_age;
+    const auto hint = outcome(report);
+    if (!pending && s.mode == ui::Mode::Listening && hint && age < ui::feedback_span) {
+        const auto ms = unsigned((ui::feedback_span - age) * 1000 / second);
+        const int n = std::snprintf(out.body+used, sizeof out.body-used,
+                                    R"(],"outcome":"%s","outcomeMs":%u})", hint, ms);
+        return n >= 0 && unsigned(n) < sizeof out.body-used;
     }
     if (unsigned(used)+3 > sizeof out.body) return false;
     std::memcpy(out.body+used, "]}", 3);
@@ -114,6 +136,7 @@ void Service::handle(const Request& r, Clock now, Response& out) {
         if (!net_.random(bytes, sizeof bytes)) return;
         for (unsigned i=0; i<sizeof bytes; ++i)
             std::snprintf(token_+2*i, 3, "%02x", unsigned(bytes[i]));
+        port_.clear_feedback();
         session_end_ = now + 300*second;
         std::memcpy(out.body, token_, sizeof token_);
         out.code = 200;
@@ -143,6 +166,7 @@ void Service::handle(const Request& r, Clock now, Response& out) {
     std::snprintf(fence, sizeof fence, "%u", seq_+2);
     const bool overtake = r.body == "stop" && r.sequence == fence;
     if ((!overtake && r.sequence != next) || seq_ >= 10000) { out.code = 409; return; }
+    port_.clear_feedback();
     seq_ += overtake ? 2 : 1;
     if (r.body == "maintain") {
         if (!model_.allowed || model_.launcher || port_.pending()) return;

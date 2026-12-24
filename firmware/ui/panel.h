@@ -31,6 +31,7 @@ struct Status {
 
 // The last action is a display hint, never a command or a live detector result.
 enum class Feedback : std::uint8_t { None, NoPeak, NoCal, Frequency, Cancelled, Expired };
+constexpr unsigned feedback_span = 3 * 16000;
 
 struct Frame {
     Status status;
@@ -40,6 +41,7 @@ struct Frame {
     Feedback feedback{};
     Sample revision;
     Sample sampled{};
+    std::uint16_t feedback_age{};  // elapsed samples since the action, not the draw
 };
 
 // Format only in the display task. Keep lines short for the smaller LCD.
@@ -247,8 +249,9 @@ public:
         if (sent_ && now - last_frame_ < 8000) return false;
         sent_ = true;
         last_frame_ = now;
-        if (now - feedback_at_ >= 3 * 16000 || status.notice) feedback_ = Feedback::None;
+        if (now - feedback_at_ >= feedback_span || status.notice) feedback_ = Feedback::None;
         out = {status, choice_, lit_, button_, repeat_, feedback_, revision_, now};
+        if (feedback_ != Feedback::None) out.feedback_age = std::uint16_t(now - feedback_at_);
         return true;
     }
 
@@ -259,7 +262,8 @@ public:
         return true;
     }
     void invalidate() { select(Choice::Status, lit_); }
-    bool showing(Sample revision) const { return lit_ && revision == revision_; }
+    bool current_selection(Sample revision) const { return revision == revision_; }
+    bool showing(Sample revision) const { return lit_ && current_selection(revision); }
     void displayed(Sample revision) {
         if (revision == revision_) visible_ = lit_;
     }

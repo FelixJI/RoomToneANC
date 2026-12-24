@@ -144,7 +144,15 @@ async function test(home) {
     await call('listen');
     const replay=()=>page.evaluate(async()=> (await request('/command','listen',{'X-Sequence':'1'})).status);
     assert.equal(await replay(),409);
+    await command('single');
+    await call('prompt');
+    await call('mismatch');
+    await page.locator('#outcome').filter({hasText:'单次未启动'}).waitFor();
+    assert.match(await page.textContent('#outcome'),/主频与校准不符/);
+    assert.equal(await page.textContent('#mode'),'仅监听');
+    assert.equal(await page.textContent('#output'),'否');
     await command('continuous');
+    assert.equal(await page.textContent('#outcome'),'');
     await call('prompt');
     await call('confirm');
     await command('stop');

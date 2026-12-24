@@ -70,7 +70,7 @@ void exercise(bool launcher) {
     assert(std::strstr(res.body,R"("external":false,"candidate":false,"prominence":0.0,"remaining":0)"));
     assert(hit("GET","/state")==429);
     // Force the display report to a recurrence window with a full history.
-    struct History {
+    struct History : ui::Adv {
         ui::Point recent(unsigned age) const { return {true,age%2==0,99.65f,-23.5f}; }
     };
     Dispatch sample{};
@@ -118,6 +118,11 @@ void exercise(bool launcher) {
         const std::string message=ui::render(d.frame).lines;
         assert((message.find(single?"Single blocked":"Repeat blocked")!=std::string::npos)==!lost);
         assert((message.find("Hz changed")!=std::string::npos)==!lost);
+        assert(hit("GET","/state")==200);
+        assert(std::strstr(res.body,R"("mode":"listen")"));
+        const auto outcome=single ? R"("outcome":"single_frequency")" : R"("outcome":"continuous_frequency")";
+        assert(bool(std::strstr(res.body,outcome))==!lost);
+        assert(bool(std::strstr(res.body,"outcomeMs"))==!lost);
     }
     assert(hit("POST","/command","continuous","4")==204);
     port.lost(expired_connection);
@@ -133,12 +138,17 @@ void exercise(bool launcher) {
     assert(hit("POST","/command","cancel","5")==204);
     tick();
     assert(guard.mode()==Mode::Listening);
+    do { tick(); } while (!d.draw);
+    assert(hit("GET","/state")==200 && std::strstr(res.body,R"("outcome":"cancelled")"));
+    assert(std::strstr(res.body,R"("output":false)") && std::strstr(res.body,R"("mode":"listen")"));
     assert(hit("POST","/command","single","6")==204);
     assert(hit("POST","/command","stop","7")==204);
     tick(true);
     assert(guard.mode()==Mode::Locked && !port.pending() && guard.snapshot().grants==1);
     assert(hit("POST","/command","maintain","8")==403);
+    for (int i=0;i<65;++i) tick();
     assert(hit("GET","/state")==200 && std::strstr(res.body,R"("next":9,)"));
+    assert(!std::strstr(res.body,"outcome") && std::strstr(res.body,R"("mode":"locked")"));
     assert(hit("POST","/command","stop","9")==204);
     tick();
     assert(guard.mode()==Mode::Locked && !guard.summary().faults);
@@ -156,8 +166,88 @@ void exercise(bool launcher) {
     web.close();
     assert(!port.enabled && !web.address()[0] && !web.pair(now));
 }
+// A confirm can land between display frames. Panel time and service time
+// deliberately have different origins, as in exercise().
+void feedback_lifetime() {
+    for (Str change : {"time", "dark", "pair", "request", "selection", "lock", "cancel", "expired"}) {
+        Port port;
+        Service web(port, {"fixture","test",false}, fake);
+        Response res{};
+        std::string auth;
+        constexpr Clock offset=60*second;
+        auto pair=[&](Clock t) {
+            std::string code=web.pair(t+offset);
+            web.handle({"POST","/pair",origin,"","",code,true},t+offset,res);
+            assert(res.code==200);
+            auth=res.body;
+        };
+        auto read=[&](Clock t) {
+            web.handle({"GET","/state",origin,auth,"","",true},t+offset,res);
+            assert(res.code==200);
+            return Str(res.body);
+        };
+        assert(web.configure("fixture","simulated") && web.online(origin,true,200000));
+        pair(0);
+        struct Panel : ui::Adv {
+            ui::Point recent(unsigned) const { return {}; }
+        } panel;
+        auto tick=[&](Clock t, Mode mode, const char* reason) {
+            Signals s{};
+            port.receive(t+offset,s);
+            ui::Status state{mode};
+            state.reason=reason;
+            Dispatch out{};
+            out.draw=panel.frame(t,state,out.frame);
+            port.publish(t+offset,panel,out);
+            if (out.draw) {
+                if (out.frame.lit) panel.displayed(out.frame.revision);
+                if (change=="dark") assert(!out.frame.lit && !ui::render(out.frame).lines[0]);
+            }
+            return out.draw;
+        };
+        if (change=="dark") assert(panel.key(0,Mode::Recur,128+25).request==ui::Request::None);
+        assert(tick(0,Mode::Recur,"recheck"));
+        if (change=="dark") assert(panel.key(32,Mode::Recur,25).request==ui::Request::None);
+        if (change=="cancel" || change=="expired") {
+            // The result can also be the instantaneous reason on a draw tick.
+            assert(tick(8000,Mode::Listening,change.data()));
+            assert(read(8000).find("outcome")!=Str::npos);
+            pair(8000);
+            const auto fresh=read(8000);
+            assert(fresh.find("outcome")==Str::npos && fresh.find(change)==Str::npos);
+            assert(fresh.find(R"("mode":"listen")")!=Str::npos);
+            continue;
+        }
+        assert(!tick(block,Mode::Listening,"expired"));
+        assert(tick(8000,Mode::Listening,"warmup"));
+        auto first=read(8000);
+        assert(first.find(R"("outcome":"expired","outcomeMs":2508)")!=Str::npos);
+        assert(first.find(R"("reason":"warmup")")!=Str::npos);
+        if (change=="time" || change=="dark") {
+            assert(read(16000).find(R"("outcomeMs":2008)")!=Str::npos);
+            assert(tick(48000,Mode::Listening,"warmup"));
+            assert(read(48000+block).find("outcome")==Str::npos);
+            continue;
+        }
+        if (change=="pair") {
+            pair(8000);
+            assert(read(8000).find("outcome")==Str::npos);
+        } else if (change=="request") {
+            web.handle({"POST","/command",origin,auth,"1","listen",true},8000+offset,res);
+            assert(res.code==204);
+        } else if (change=="selection") {
+            assert(panel.key(8000+block,Mode::Listening,128+15).request==ui::Request::None);
+        }
+        auto mode=change=="lock"?Mode::Locked:Mode::Listening;
+        assert(!tick(8000+block,mode,mode==Mode::Locked?"stop":"warmup"));
+        assert(read(16000).find("outcome")==Str::npos); // still the cached frame
+        assert(tick(16000,mode,mode==Mode::Locked?"stop":"warmup"));
+        assert(read(24000).find("outcome")==Str::npos); // new draw, same old action
+    }
+}
 }
 int main() {
+    feedback_lifetime();
     const auto start = std::chrono::steady_clock::now();
     exercise<ui::Adv>(false);
     exercise<ui::Adv>(true);
