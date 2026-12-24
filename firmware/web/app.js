@@ -118,7 +118,8 @@ function validState(s) {
     [s.valid,s.output,s.cal,s.pending,s.single,s.external,s.candidate].every(v=>typeof v==='boolean') &&
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
-    (!s.output || ['calibrate','control'].includes(s.mode)) &&
+    (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
+    (s.reason!=='ok' || s.valid) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
     (!s.valid || ([s.hz,s.db,s.confidence,s.prominence].every(Number.isFinite) && s.hz>=95 && s.hz<=105 && s.confidence>=0 && s.confidence<=1)) &&
@@ -130,7 +131,7 @@ function validState(s) {
 function controls() {
   const c=session;
   const s=c?.report;
-  const ready=c?.fresh && s && !c.command && !c.exclusive && !c.stopUncertain;
+  const ready=c?.fresh && s && !c.command && !c.exclusive && !c.stopUncertain && !c.superseded;
   const listening=ready && s.mode==='listen' && !s.pending && Object.hasOwn(reasons,s.reason);
   for (const b of document.querySelectorAll('.choices button'))
     b.disabled=['single','continuous'].includes(b.dataset.cmd) ? !(listening && s.cal) : !ready;
@@ -194,24 +195,28 @@ function receive(c,s) {
     show('confirm','请查看下方维护区。');
     notice(s.expired?'上传已过期，请核对本机恢复指引':'本机已确认，请核对选定的应用镜像');
   } else {
-    if (c.exclusive || !validState(s)) throw Error();
+    if (c.exclusive || !validState(s) || s.next<=c.consumed) throw Error();
     // A pending action after a stop is unsafe to confirm. Its sequence still lets
     // the user retry a lost stop explicitly, without replaying any command.
     // A superseded command may still be on its way to the device. A stop
     // may skip that one sequence, but an ordinary command must never reuse it.
-    c.seq=Math.max(s.next-1,c.superseded || 0);
+    c.consumed=s.next-1;
+    if (s.next>c.superseded) c.superseded=0;
+    c.seq=Math.max(c.consumed,c.superseded);
     c.retryStop=0;
     if (c.stopNotice && s.pending) throw Error();
     c.report=s;
     showState(s);
-    if (s.mode==='locked' && (!c.superseded || s.next>c.superseded)) {
+    if (s.mode==='locked' && !c.superseded) {
       c.stopNotice='';
       c.stopUncertain=false;
-      c.superseded=0;
     }
     if (c.stopUncertain) show('confirm','停止未确认，请勿确认此前的操作。请在本机停止，或再次点击停止。');
     if (c.stopNotice) notice(c.stopNotice,true);
-    else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
+    else if (c.superseded) {
+      show('confirm','先核对本机。旧请求仍可能到达，请勿确认此前的操作。');
+      notice('请求结果未知，可点击停止撤销旧请求。',true);
+    } else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
       s.mode==='locked'?'已报告锁止，请在本机核对。':'已连接 · 约每秒更新一次');
   }
   el('stale').hidden=true;
@@ -261,7 +266,7 @@ el('pair').onsubmit=async event=>{
     const token=await res.text();
     if (pairing!==attempt) return;
     if (!/^[a-f0-9]{48}$/.test(token)) throw Error();
-    session={token,seq:0,revision:0};
+    session={token,seq:0,consumed:0,superseded:0,revision:0};
     el('pair').hidden=true;
     el('desk').hidden=el('quick').hidden=false;
     show('exit',localKeys);
@@ -290,7 +295,6 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     }
     const revision=++c.revision;
     const current=()=>c===session && revision===c.revision;
-    if (cmd==='stop' && c.command) c.superseded=c.seq;
     c.command=cmd;
     c.maintenanceRequested=false;
     show('progress','');
@@ -312,16 +316,19 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
       // or an acknowledgement arrives, repeat its number only on another click.
       const seq=stop && c.retryStop ? c.retryStop : ++c.seq;
       if (stop) c.retryStop=seq;
+      // A browser timeout does not cancel a packet already in transit.
+      else c.superseded=seq;
       const res=await request('/command',cmd,{'X-Sequence':String(seq)});
       if (!current()) return;
       // A denied maintenance request can return 403 on a live session.
       // Only the state endpoint can invalidate the session here.
       if (res.status!==204) throw Error();
+      c.consumed=seq;
+      c.superseded=0;
       c.maintenanceRequested=cmd==='maintain';
       if (stop) {
         c.retryStop=0;
         c.stopUncertain=false;
-        c.superseded=0;
         c.stopNotice='停止请求已送达，尚未确认静音。请查看本机。';
         notice(c.stopNotice,true);
       } else if (['single','continuous','maintain'].includes(cmd)) {
@@ -386,7 +393,7 @@ el('upload').onclick=()=>{
     reset();
     notice(ok?'签名已通过，请手动重启并核对首启自检。重新使用时需再次配对。':
       '更新未确认，请勿断电或重复提交。先在本机核对更新状态和引导结果。',!ok);
-    show('progress',ok?'启动槽已提交，首启失败时回滚':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
+    show('progress',ok?'启动槽已提交，首启失败时尝试回滚，请核对本机结果':'核对旧版本和备份，必要时使用已核实的 USB 恢复流程。');
   };
   xhr.send(file);
 };

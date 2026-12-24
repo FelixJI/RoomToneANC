@@ -175,7 +175,7 @@ async function replay(browser,width,failedUpload=false) {
       assert.match(await page.innerText('#guard'),/请勿断电/);
       assert(await page.isDisabled('#upload'));
     } else {
-      await page.locator('#progress').filter({hasText:'启动槽已提交'}).waitFor();
+      await page.locator('#progress').filter({hasText:'启动槽已提交，首启失败时尝试回滚'}).waitFor();
       assert.match(await page.textContent('#notice'),/手动重启/);
     }
     assert.equal(uploads,1);
@@ -197,7 +197,7 @@ async function delayedReplies(browser) {
     mode:'listen',single:false,cal:true,output:false,valid:true,hz:100,db:-22,confidence:.97,
     events:2,duration:31,current:8,drops:0,faults:0,limit:0,reason:'ok',history:[[100,-22,0]]};
   let session = 0, revoke = false, offline = false, holdState, holdCommand, conflict = false;
-  let upload=false, dropped=false, unavailable=false, next=1, beforeArrival, heldStop;
+  let upload=false, dropped=false, unavailable=false, next=1, beforeArrival, heldStop, timedOut;
   // Waiting for the next request proves the prior poll finished handling the response.
   async function consumePending() {
     const reply=await page.waitForResponse(r=>r.url().endsWith('/state') && r.status()===200);
@@ -237,6 +237,16 @@ async function delayedReplies(browser) {
     assert.equal(url.pathname,'/command');
     const cmd=req.postData();
     commands.push({session,cmd,seq:Number(req.headers()['x-sequence'])});
+    if (timedOut && cmd==='single') {
+      const seq=commands.at(-1).seq;
+      timedOut=()=>{
+        if (seq!==next) return 409;
+        ++next;
+        s.pending=true;
+        return 204;
+      };
+      return route.abort('timedout');
+    }
     if (beforeArrival && cmd==='single') {
       const entry=beforeArrival;
       beforeArrival=null;
@@ -305,7 +315,7 @@ async function delayedReplies(browser) {
   await page.locator('#explain').filter({hasText:'推定'}).waitFor();
   assert.equal(await page.textContent('#source'),'推定外源主频');
   assert.match(await page.textContent('#notice'),/尚未确认静音/);
-  Object.assign(s,{mode:'withdraw',valid:false,output:false,reason:'source_lost'});
+  Object.assign(s,{mode:'withdraw',valid:false,output:false,limit:0,reason:'source_lost'});
   await page.locator('#mode').filter({hasText:'撤出'}).waitFor();
   assert.equal(await page.textContent('#hz'),'—');
   assert.match(await page.textContent('#reason'),/外源/);
@@ -382,7 +392,19 @@ async function delayedReplies(browser) {
   await page.waitForSelector('#stale',{state:'hidden'});
   assert.match(await page.textContent('#explain'),/未知/);
   assert(await button('single').isDisabled());
-  Object.assign(s,{reason:'ok',target:'atom-update'});
+  // The service rounds limit to four decimals, so a tiny positive command
+  // can round to zero. The inverse and a lock without a valid peak are invalid.
+  for (const bad of [{limit:.12,valid:true},{limit:0,valid:false}]) {
+    Object.assign(s,{...bad,reason:'ok',target:'atom-update'});
+    await page.waitForSelector('#stale');
+    assert(await button('single').isDisabled() && await page.isDisabled('#prepare'));
+    assert(await page.isDisabled('#export'));
+    await visibleStop();
+    Object.assign(s,{mode:'control',valid:true,output:true,limit:0,reason:'control'});
+    await page.locator('#output').filter({hasText:'是'}).waitFor();
+    Object.assign(s,{mode:'listen',output:false,reason:'ok'});
+    await page.waitForSelector('#prepare:enabled');
+  }
   await page.waitForSelector('#prepare:enabled');
   // A reply after returning to the foreground cannot invite an old approval.
   const slow=holdCommand=gate();
@@ -459,6 +481,39 @@ async function delayedReplies(browser) {
     await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
     assert.deepEqual(commands.filter(c=>c.session===session).map(c=>[c.cmd,c.seq]),
       [['single',1],['stop',2],['stop',2]]);
+  }
+
+  // An ordinary command has already timed out in the browser. A fresh
+  // next=1 cannot rule out arrival on the other socket just before a stop.
+  for (const arrivesFirst of [true,false]) {
+    revoke=true;
+    await page.waitForSelector('#pair');
+    revoke=false;
+    Object.assign(s,{mode:'listen',output:false,valid:true,cal:true,reason:'ok',pending:false});
+    await pair();
+    timedOut=true;
+    await button('single').click();
+    await page.locator('#notice').filter({hasText:'执行结果未知'}).waitFor();
+    await page.waitForSelector('#stale',{state:'hidden'});
+    assert.equal(next,1);
+    assert(await button('continuous').isDisabled() && await button('listen').isDisabled());
+    assert(await page.isDisabled('#prepare') && await page.isDisabled('#export'));
+    assert.match(await page.textContent('#confirm'),/请勿确认/);
+    await visibleStop();
+    unavailable=true;
+    if (arrivesFirst) assert.equal(timedOut(),204);
+    const finalStop=heldStop=gate();
+    await stop.click();
+    await finalStop.started;
+    if (!arrivesFirst) assert.equal(timedOut(),409);
+    assert(!s.pending);
+    timedOut=null;
+    finalStop.release();
+    await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
+    assert.deepEqual(commands.filter(c=>c.session===session).map(c=>[c.cmd,c.seq]),
+      [['single',1],['stop',2]]);
+    unavailable=false;
+    await page.waitForSelector('#stale',{state:'hidden'});
   }
 
   // Commands can recover while state reads are still returning 503. A new
