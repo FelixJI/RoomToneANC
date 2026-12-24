@@ -685,6 +685,10 @@ public:
             status.past = trends_.recent(status.age);
         }
         explain_wait(status, complete && result->present, previous);
+        // Bind the display to this check, after discarding any stale lock.
+        const auto source = ui::comparison(status);
+        if (source == ui::Reference::Calibration) status.reference_hz = float(hz_);
+        if (source == ui::Reference::Previous) status.reference_hz = float(pursuit_);
         out.draw = panel_.frame(now, status, out.frame);
     }
 

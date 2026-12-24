@@ -68,6 +68,7 @@ function outcomeText(s) {
     case 'cal_no_peak':
       return '校准未启动。确认时没有锁定主峰。'+(s.verifying?'请等复核完成。':s.reason==='frequency'?'原校准与当前主频不匹配。':s.cal?'原校准仍有效。':s.valid?'请核对当前主频。':'请先等主峰稳定。');
     case 'single_no_cal': case 'continuous_no_cal':
+      if (s.reason==='frequency') return mode+'未启动。确认时校准尚未完成，当前主频与校准不符。';
       return mode+'未启动。'+(s.cal?'确认时校准尚未完成。现在已就绪，需要时请重新选择。':
         s.verifying?'校准仍在复核，请稍候。':'确认时没有有效校准，请先在本机核对。');
     case 'single_frequency': case 'continuous_frequency':
@@ -134,7 +135,9 @@ function explain(s) {
       s.reason==='peak_check'?'仍在分辨主峰，暂不输出。':'';
     return history+check+(s.single?'单次已就绪。':'持续等待中。')+'复核通过后可能自动渐入，可随时取消。';
   }
-  if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
+  if (s.reason==='frequency') return s.calibrationHz===undefined
+    ? '保持仅监听。未报告校准频率，请核对声源和配置。'
+    : '保持仅监听。先核对声源和配置，请勿反复确认。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
   if (checkingCalibration(s)) return '校准探测已结束，正在静音复核。请等待结果，无需再次探测。';
   if (s.reason==='peak_check') return s.cal
@@ -184,6 +187,9 @@ function calibrationText(s) {
   return '有效';
 }
 
+// Keep the reported thousandths, with at least two places for whole Hz.
+const formatHz = hz => hz.toFixed(3).replace(/0$/,'')+' Hz';
+
 function showState(s) {
   // At the deadline older firmware could still report the spectrum
   // preceding a fresh trigger. Preserve cancellation and the mode,
@@ -207,17 +213,18 @@ function showState(s) {
   show('mode',kind+modes[s.mode]);
   show('raw',s.reason || '—');
   // Older snapshots use one code for both recurrence references.
-  show('reason',oldLock?'正核对截止前的候选，当前主峰未知':
+  const reference=s.calibrationHz ?? s.previousHz;
+  const reason=oldLock?'正核对截止前的候选，当前主峰未知':
     waiting && s.reason==='warmup'?'正在积累样本。幅度初筛若中断，将重新取样':
     s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
     s.afterQuiet && s.reason==='quiet'?'停声复核完成':
-    s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
-  show('explain',explain(s));
+    s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因';
+  show('reason',reference===undefined?reason:reason+'（'+formatHz(reference)+'）');
+  show('explain',explain(s)+(reference===undefined?'':'频差超过 0.05 Hz。'));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
   show('cal',oldLock?'已有，待核对':calibrationText(s));
-  // Keep the station's reported thousandths. Preserve two places for whole and hundredth Hz.
-  show('hz',s.valid?s.hz.toFixed(3).replace(/0$/,'')+' Hz':'—');
+  show('hz',s.valid?formatHz(s.hz):'—');
   show('source',oldLock || ended?'上段读数未沿用':sourceText(s,waiting));
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?(s.confidence*100).toFixed(1).replace(/\.0$/,'')+'%':'—');
@@ -229,7 +236,8 @@ function showState(s) {
   graph('level',s.history,1,-96,0);
   el('maintenance').hidden = !s.target || launcher;
   show('target',s.target && !launcher ? s.board+' · 目标 '+s.target:'');
-  show('confirm',s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
+  show('confirm',s.mode==='listen' && s.reason==='frequency'?'主频与校准不符，暂不确认单次或持续。不确定时请取消。':
+    s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
     s.mode==='locked'?'仅监听和取消都不能解除锁止，请在本机排查。':
     s.mode!=='listen'?'停止可撤销控制，进入监听后才可申请新模式。':
     checkingCalibration(s)?'正在复核校准，结果出来后再选择模式。':
@@ -309,6 +317,25 @@ function validWaiting(s) {
   }
 }
 
+function validReference(s) {
+  // Older snapshots have neither field. Never infer one from history or an action.
+  const prior=s.previousHz!==undefined;
+  const cal=s.calibrationHz!==undefined;
+  if (!prior && !cal) return true;
+  if ((prior && cal) || !s.valid || !s.candidate || !s.cal || s.output || s.external ||
+      s.verifying!==false || s.prominence<10 || s.confidence<.85) return false;
+  if (s.mode==='listen' && (s.remaining!==0 || !consistentLocks(s,false))) return false;
+  const ref=prior?s.previousHz:s.calibrationHz;
+  if (![s.hz,ref].every(h=>inBand(h) && Math.round(h*1000)/1000===h)) return false;
+  const gap=Math.abs(Math.round(s.hz*1000)-Math.round(ref*1000));
+  if (gap<=50) return false;
+  // Both peaks must fit the same calibration for a previous-only rejection.
+  if (prior) return s.mode==='recur' && ['event_frequency','low_event'].includes(s.reason) && gap<=100;
+  return (s.reason==='frequency' && ['listen','wait'].includes(s.mode)) ||
+    (s.reason==='low_cal' && ['wait','recur'].includes(s.mode)) ||
+    (s.reason==='cal_frequency' && s.mode==='recur');
+}
+
 function matchingBuild(s) {
   // A first response can contradict its own board or exit keys. Compare
   // known build prefixes only, keeping older version formats readable.
@@ -326,7 +353,7 @@ function validState(s) {
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
     (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
-    validWaiting(s) && (s.reason!=='ok' || s.valid) &&
+    validWaiting(s) && validReference(s) && (s.reason!=='ok' || s.valid) &&
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=recurrenceSeconds &&

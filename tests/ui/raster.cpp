@@ -148,11 +148,15 @@ void precise_readings(bool atom) {
                       Peak{93.050f,"93.05 Hz"}, Peak{93.051f,"93.051 Hz"},
                       Peak{109.999f,"109.999 Hz"}}) {
         s.hz=peak.hz;
-        for (auto feedback : {ui::Feedback::None,ui::Feedback::NoPeak,ui::Feedback::NoCal}) {
+        for (float ref : {0.f,100.001f})
+        for (auto feedback : {ui::Feedback::None,ui::Feedback::NoPeak,ui::Feedback::NoCal,ui::Feedback::Frequency}) {
+            s.reference_hz=ref;
             f.feedback=feedback;
             auto text=ui::render(f);
             assert(std::strstr(text.lines,peak.text) && std::strstr(text.lines,"Conf 0.995"));
             assert(std::strstr(text.lines,"Cal Hz mismatch") && std::strstr(text.lines,"Fault 9999999+"));
+            assert(bool(std::strstr(text.lines,"Cal 100.001 Hz"))==bool(ref));
+            if (ref) assert(!std::strstr(text.lines,"reselect") && !std::strstr(text.lines,"retry"));
             auto hint=text;
             web::Port port;
             port.enabled=true;
@@ -168,6 +172,17 @@ void precise_readings(bool atom) {
         }
     }
     f.feedback=ui::Feedback::None;
+    s.mode=ui::Mode::Recur;
+    s.single=true;
+    s.reason="low_event";
+    s.reference_hz=109.899f;
+    auto last=ui::render(f);
+    web::show_pin(f,last,10000001);
+    assert(std::strstr(last.lines,"Prior 109.899 Hz") && std::strstr(last.lines,"Not prior Hz"));
+    assert(std::strstr(last.lines,"No auto-resume") && std::strstr(last.lines,"10000000"));
+    assert(std::strstr(last.lines,atom?"Screen key":"Esc to"));
+    assert(ui::raster(last.lines,atom?128:240,atom?128:135,[](auto,auto,auto){return true;}));
+    assert(!std::strstr(ui::render(f,16000).lines,"Prior"));
     f.choice=ui::Choice::History;
     s.past={true,true,109.999f,-200};
     s.summary.count=16;
