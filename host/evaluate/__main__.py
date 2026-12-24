@@ -67,7 +67,10 @@ def render(report):
         parts = []
         for band in ("narrow", "wide"):
             value = result[band + "_db"]
-            parts.append(band + "=" + ("None" if value is None else format(value, "+.2f")))
+            reading = "None" if value is None else format(value, "+.2f")
+            if band in result["rise_bands"]:
+                reading += "（增噪>3dB）" if result["valid"] else "（疑似增噪>3dB）"
+            parts.append(band + "=" + reading)
         state = "有效" if result["valid"] else "无效"
         lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
                      + (f"  原因: {'; '.join(result['reasons'])}" if result["reasons"] else ""))
@@ -171,6 +174,9 @@ def main(argv=None):
     try:
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
+            # The operator must see a stop even if the destination refuses the report.
+            if args.output and report["action"] == "STOP":
+                print(report["next_step"], file=sys.stderr)
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
         if args.command == "report":

@@ -68,17 +68,15 @@ def evaluate_groups(rows, unit="linear"):
         if not abs(offset) < float("inf") or offsets.setdefault(key[4], offset) != offset:
             raise ValueError("mixed position")
         result["layout_ok"] = key[4] not in NOMINAL_CM or offset == NOMINAL_CM[key[4]]
+        result["rise_bands"] = [band for band in ("narrow", "wide")
+                                if result[band + "_db"] is not None and
+                                result[band + "_db"] < -NEIGHBOR_MAX_RISE_DB - EPS]
     seen = Counter(r["key"] for r in results)
     for result in results:
         if seen[result["key"]] > 1:
             result["reasons"].append("重复组")
             result["valid"] = False
     return results
-
-
-def _rise(group):
-    return any(value is not None and value < -NEIGHBOR_MAX_RISE_DB - EPS
-               for value in (group["narrow_db"], group["wide_db"]))
 
 
 def _worst(valid):
@@ -102,7 +100,7 @@ def _position_entry(name, groups, role, target):
         missing.append(f"核对测点横移，模板为 {NOMINAL_CM[name]} cm")
     # Invalid rows never contribute to V3/V4 statistics. A possible adverse
     # effect still warrants a stop and an independent repeat.
-    if any(not g["valid"] and _rise(g) for g in groups):
+    if any(not g["valid"] and g["rise_bands"] for g in groups):
         warnings.append("无效组出现疑似增噪，不能认定为有效测量")
         missing.append("复核无效组中超过 3 dB 的增噪读数")
     if name == target:
@@ -110,14 +108,14 @@ def _position_entry(name, groups, role, target):
             failures.append("V3中位数<6dB")
         if narrow and min(narrow) < TARGET_GROUP_DB - EPS:
             failures.append("V3单组<3dB")
-        if wide and min(wide) < -NEIGHBOR_MAX_RISE_DB - EPS:
+        if any("wide" in g["rise_bands"] for g in valid):
             warnings.append("警告：目标宽带增噪>3dB，V3 仅评价窄带")
             missing.append("独立复核目标宽带增噪")
-    elif any(_rise(g) for g in valid):
+    elif any(g["rise_bands"] for g in valid):
         failures.append("V4增噪>3dB")
     entry = dict(
         role=role,
-        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons")} for g in groups],
+        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands")} for g in groups],
         valid_groups=len(valid), events=events,
         median_narrow_db=median(narrow), median_wide_db=median(wide),
         worst_group=_worst(valid),

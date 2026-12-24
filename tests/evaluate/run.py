@@ -590,6 +590,34 @@ class CommandLine(unittest.TestCase):
         self.assertNotIn("SECRET-DEVICE-123", result.stdout + result.stderr)
         self.assertIn("无法解析:中心_Hz", result.stdout)
 
+    def test_stop_survives_output_failure(self):
+        rows = qualified_set() + [dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE")]
+        with TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "existing"
+            existing.write_text("keep", encoding="utf-8")
+            for path in (TABLE, existing, Path(tmp) / "missing" / "x"):
+                for flags in ([], ["--json"]):
+                    p = cli("recompute", "-", *flags, "--output", str(path), stdin=to_csv(rows))
+                    self.assertEqual((p.returncode, p.stdout), (2, ""))
+                    self.assertIn("停测", p.stderr)
+                    self.assertIn("拒绝写入", p.stderr)
+                    self.assertNotIn("PRIVATE", p.stderr)
+                    self.assertNotIn(str(path), p.stderr)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+    def test_locate_rounded_rise_by_group_and_band(self):
+        for affected in (1, 2):
+            rows = qualified_set() + [dict(qualified("E3", i, "PR"), 掉块数="1",
+                                           开启宽带功率="3.001dB" if i == affected else "3.000dB")
+                                      for i in (1, 2)]
+            p = cli("recompute", "-", stdin=to_csv(rows))
+            markers = [line for line in p.stdout.splitlines() if "PR/E3/" in line and "疑似增噪" in line]
+            self.assertEqual(len(markers), 1)
+            self.assertIn(f"PR/E3/{affected}", markers[0])
+            self.assertIn("wide=-3.00（疑似增噪>3dB）", markers[0])
+            groups = summarize(rows)["positions"]["PR"]["groups"]
+            self.assertEqual(groups[2 + affected]["rise_bands"], ["wide"])
+
     def test_formal_table_is_never_written(self):
         before = TABLE.read_bytes()
         refused = cli("recompute", "-", "--output", str(TABLE), stdin=to_csv(qualified_set()))

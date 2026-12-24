@@ -28,7 +28,7 @@
 
 ### 先看是否要停测，再看有效组
 
-[#74](https://github.com/FelixJI/RoomToneANC/issues/74) 在文本开头提示下一步。JSON 用 `action` 和 `next_step` 给出相同建议，`verdict` 保留模拟证据结论。命令退出码 0 只说明计算完成。
+[#74](https://github.com/FelixJI/RoomToneANC/issues/74) 在文本开头提示下一步。JSON 用 `action` 和 `next_step` 给出相同建议，`verdict` 保留模拟证据结论。命令退出码 0 只说明计算完成。指定文件输出时，停测提示也会发送到标准错误，即使文件写入失败也能看到。每组按未舍入的衰减判定，在对应频带旁标出超过 3 dB 的增噪，JSON 中见 `rise_bands`。无效组只表示疑似增噪。
 
 | 行动 | 何时出现 | 如何复核 |
 | --- | --- | --- |
