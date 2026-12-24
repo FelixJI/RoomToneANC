@@ -1081,19 +1081,28 @@ class OfflineReport(unittest.TestCase):
             self.recovery["results"][0]["muted"] = False
             path.write_text(json.dumps(self.recovery), encoding="utf-8")
             args = ["report", "--commit", self.commit, "--templates", "--recovery", str(path)]
-            for stream in ("stderr=None", "stderr.close()", "stdout.close()"):
+            for stream in ("stderr=None", "stderr.close()", "stdout.close()", "stderr.detach()", "stdout.detach()"):
                 for save in (False, True):
                     with self.subTest(stream=stream, save=save):
                         dest = Path(tmp) / f"out-{stream}.json"
                         entry = f"import sys; sys.{stream}; from host.evaluate.__main__ import main; sys.exit(main())"
+                        if stream.endswith("detach()"):
+                            # Leave the interpreter's shutdown streams intact.
+                            name = stream.split(".")[0]
+                            entry = ("import io, sys, contextlib\n"
+                                     "from host.evaluate.__main__ import main\n"
+                                     f"with contextlib.redirect_{name}(io.TextIOWrapper(io.BytesIO())):\n"
+                                     f"    raw = sys.{stream}\n"
+                                     "    sys.exit(main())")
                         extra = ["--output", str(dest)] if save else []
                         run = subprocess.run([sys.executable, "-c", entry, *args, *extra], capture_output=True,
                                              text=True, encoding="utf-8", env=ENV, cwd=ROOT)
-                        if stream == "stdout.close()":
+                        if stream.startswith("stdout."):
                             self.assertIn("--recovery atom", run.stderr)
                             if not save:
                                 self.assertEqual(run.returncode, 2)
                                 self.assertIn("拒绝写入", run.stderr)
+                                self.assertNotIn("无法判定", run.stderr)
                                 continue
                         self.assertEqual(run.returncode, 0)
                         if save:

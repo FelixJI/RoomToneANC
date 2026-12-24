@@ -132,9 +132,9 @@ def render(report):
 
 def write_line(stream, text):
     # A missing stderr must never fall back to stdout and corrupt JSON.
-    if stream is None or getattr(stream, "closed", False):
-        return False
     try:
+        if stream is None or getattr(stream, "closed", False):
+            return False
         if (stream is sys.__stdout__ or stream is sys.__stderr__) and not stream.isatty():
             # Own the buffer, not the redirected descriptor. A failed flush
             # must not be retried by Python at shutdown (exit code 120).
