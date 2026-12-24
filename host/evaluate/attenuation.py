@@ -14,7 +14,7 @@ FIELDS = ["事件代号", "组号", "测点", "相对横移_cm", "板型", "固�
           "关前宽带功率", "开启宽带功率", "关后宽带功率", "宽带衰减_dB", "关前突出度_dB", "关后突出度_dB",
           "有效时长每段_s", "掉块数", "保护原因", "有效性", "无效原因", "备注"]
 
-BAND_HZ = (95.0, 105.0)          # tracker search band
+BAND_HZ = (90.0, 110.0)          # inclusive operating band
 MAX_PEAK_DIFF_HZ = 0.2           # implementation plan, section 5, step 3
 MAX_BASELINE_DIFF_DB = 2.0
 MIN_PROMINENCE_DB = 10.0
@@ -151,6 +151,9 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         reasons.append("掉块")
     if isfinite(seconds) and not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
         reasons.append("时长")
+    # An in-band average cannot redeem either off-band reference.
+    if any(isfinite(hz) and not BAND_HZ[0] <= hz <= BAND_HZ[1] for hz in (pre_hz, post_hz)):
+        reasons.append("关闭窗主峰超出90–110Hz")
     if isfinite(center_hz) and (not BAND_HZ[0] <= center_hz <= BAND_HZ[1] or
                                abs(center_hz - (pre_hz + post_hz) / 2) > MAX_CENTER_ERROR_HZ + EPS):
         reasons.append("中心频率")

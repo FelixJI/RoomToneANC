@@ -1,4 +1,5 @@
 #pragma once
+#include "../../dsp/tracker/band.h"
 #include <cmath>
 #include <cstdint>
 
@@ -55,7 +56,7 @@ public:
         s_.drops = drops - baseline_;
         if (peak == PeakState::Candidate && !locked) s_.candidate_only += 128;
         const bool valid = peak == PeakState::Confirmed && !locked &&
-                           std::isfinite(mic_db) && hz >= 95 && hz <= 105;
+                           std::isfinite(mic_db) && roomtone::in_band(hz);
         if (valid) {
             if (!s_.current) {
                 ++s_.events;

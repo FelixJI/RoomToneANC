@@ -307,8 +307,37 @@ async function delayedReplies(browser) {
   await pair();
   await page.locator('#hz').filter({hasText:'100.00'}).waitFor();
   await visibleStop();
-  // A short burst has rolled out of the ring. Only an observation duration remains.
   const prior={...s};
+  // Each bad snapshot follows a fresh good one. A valid 93 Hz reading
+  // must survive validation and plot inside the axis, not at its floor.
+  s.history=[[90,-19,0],[93,-21,0],[110,-23,0]];
+  s.hz=93;
+  await page.locator('#hz').filter({hasText:'93.00 Hz'}).waitFor();
+  assert.match(await page.textContent('[aria-label="监听趋势"]'),/90–110 Hz/);
+  const points=page.locator('#freq path');
+  assert.equal(await points.count(),3);
+  assert.match(await points.nth(0).getAttribute('d'),/,76$/);
+  assert.match(await points.nth(1).getAttribute('d'),/,65\.2/);
+  assert.match(await points.nth(2).getAttribute('d'),/,4$/);
+  for (const [bad,edge] of [[89.999,90],[110.001,110]]) {
+    for (const history of [false,true]) {
+      s.hz=history?93:bad;
+      s.history=history?[[bad,-19,0]]:[];
+      await page.waitForSelector('#stale');
+      assert(await button('single').isDisabled() && await page.isDisabled('#export'));
+      await visibleStop();
+      s.hz=edge;
+      s.history=[[edge,-19,0]];
+      await page.waitForSelector('#stale',{state:'hidden'});
+      assert.equal(await page.textContent('#hz'),edge.toFixed(2)+' Hz');
+    }
+  }
+  Object.assign(s,{valid:false,candidate:false,reason:'out_of_band'});
+  await page.locator('#reason').filter({hasText:'主峰超出 90–110 Hz'}).waitFor();
+  assert.equal(await page.textContent('#hz'),'—');
+  Object.assign(s,prior);
+  await page.locator('#hz').filter({hasText:'100.00'}).waitFor();
+  // A short burst has rolled out of the ring. Only an observation duration remains.
   const cand=page.locator('#candidateOnly');
   assert.equal(await cand.textContent(),'—'); // older firmware
   Object.assign(s,{cal:false,reason:'silence',events:0,current:0,duration:0,valid:false,

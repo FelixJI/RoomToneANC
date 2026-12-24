@@ -35,8 +35,11 @@ def cases():
             yield f"single_{hz}_{snr}", dict(hz=hz, snr_db=snr)
     yield "silence", dict(hz=0)
     yield "noise", dict(hz=0, snr_db=10)
-    for hz in [94.9, 105.1, 700]:
-        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+    # Old guard-band samples keep their seed and become positive
+    # controls. No existing single-tone or interference case is lost.
+    for hz in [94.9, 105.1]:
+        yield f"single_{hz}", dict(hz=hz, snr_db=10)
+    yield "outside_700", dict(hz=700, snr_db=10)
     for ratio in [1, 0.85]:
         yield f"pair_{ratio}", dict(hz=99.6, second=100, ratio=ratio)
     yield "stop", dict(hz=99.6, stop=True, snr_db=10)
@@ -45,14 +48,23 @@ def cases():
     yield "gap", dict(hz=101, skip=10 * RATE, snr_db=10)
     yield "invalid", dict(hz=101, invalid=10 * RATE, snr_db=10)
     for hz in [94.995, 105.005]:
-        yield f"outside_{hz}", dict(hz=hz, snr_db=10)
+        yield f"single_{hz}", dict(hz=hz, snr_db=10)
 
 
 def seeded_cases():
     result = {name: dict(params, seed=4200+i) for i, (name, params) in enumerate(cases())}
-    for hz in [94.999, 105.001]:
-        for snr in [10, 20]:
+    for hz in (94.999, 105.001):
+        for snr in (10, 20):
+            result[f"single_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in (90, 92.9, 93, 93.1, 107, 110):
+        for snr, seed in ((10, 4200), (20, 4201)):
+            result[f"single_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=seed)
+    for hz in (89.9, 89.995, 89.999, 110.001, 110.005, 110.1):
+        for snr in (10, 20):
             result[f"outside_{hz}_{snr}"] = dict(hz=hz, snr_db=snr, seed=4222)
+    for hz in (90, 93, 110):
+        other = hz - .01 if hz == 110 else hz + .01
+        result[f"pair_close_{hz}"] = dict(hz=hz, second=other, ratio=1, seed=1)
     for hz in [99.9, 99.95, 99.99, 99.995]:
         result[f"pair_{hz}_100"] = dict(hz=hz, second=100, ratio=1, seed=1)
     result["single_close"] = dict(hz=99.95, seed=1)
@@ -104,7 +116,7 @@ def evaluate(name, params, lines, writer):
         hz = float(row["hz"])
         raw = float(row["raw_hz"])
         valid = row["valid"] == "1"
-        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 95 <= hz <= 105):
+        if not math.isfinite(raw) or abs(hz - raw) > 0.000500001 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
         if row["peak_pending"] not in ("0", "1") or (row["peak_pending"] == "1" and not valid):
             failures.append(f"inconsistent peak check at {t}")

@@ -137,7 +137,17 @@ class Attenuation(unittest.TestCase):
 
     def test_center_frequency(self):
         self.assertIn("中心频率", attenuation(make_row(中心_Hz="100.5"))["reasons"])
-        self.assertIn("中心频率", attenuation(make_row(关前主峰_Hz="94", 关后主峰_Hz="94", 中心_Hz="94"))["reasons"])
+        for hz in ("90", "93", "94", "106", "110"):
+            out = attenuation(make_row(关前主峰_Hz=hz, 关后主峰_Hz=hz, 中心_Hz=hz))
+            self.assertTrue(out["valid"], (hz, out["reasons"]))
+            self.assertAlmostEqual(out["narrow_db"], EXPECTED_NARROW)
+        for hz, edge, inner in (("89.999", "90", "90.001"), ("110.001", "110", "109.999")):
+            self.assertIn("中心频率", attenuation(make_row(关前主峰_Hz=edge, 关后主峰_Hz=edge, 中心_Hz=hz))["reasons"])
+            for pre, post in ((hz, inner), (inner, hz)):
+                out = attenuation(make_row(关前主峰_Hz=pre, 关后主峰_Hz=post, 中心_Hz=edge, 开启窄带功率="4"))
+                self.assertFalse(out["valid"])
+                self.assertIn("关闭窗主峰超出90–110Hz", out["reasons"])
+                self.assertLess(out["narrow_db"], -3)  # stop evidence survives rejection
 
     def test_recorded_values_are_cross_checked(self):
         self.assertIn("narrow衰减记录不符", attenuation(make_row(窄带衰减_dB="-6.02"))["reasons"], "错误符号须被拒绝")

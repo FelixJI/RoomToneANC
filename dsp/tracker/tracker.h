@@ -1,4 +1,5 @@
 #pragma once
+#include "band.h"
 #include <array>
 #include <complex>
 #include <cstdint>

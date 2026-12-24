@@ -1,6 +1,8 @@
 'use strict';
 const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
+const bandLow = 90, bandHigh = 110;
+const inBand = hz => Number.isFinite(hz) && hz >= bandLow && hz <= bandHigh;
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
 function graph(id, history, axis, low, high) {
@@ -25,7 +27,7 @@ function graph(id, history, axis, low, high) {
 const reasons = {
   warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'目标信号太弱',
   low_prominence:'主峰与背景不够分明', ambiguous:'证据不足，无法确认唯一主峰',
-  unstable:'主频还不稳定', out_of_band:'主峰超出 95–105 Hz', stabilizing:'正在确认稳定性',
+  unstable:'主频还不稳定', out_of_band:`主峰超出 ${bandLow}–${bandHigh} Hz`, stabilizing:'正在确认稳定性',
   peak_check:'正在排查相近双音', ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
@@ -158,7 +160,7 @@ function showState(s) {
   for (const id of ['duration','current','candidateOnly']) show(id,seconds(s[id]));
   show('limit',(s.limit*100).toFixed(1)+'%');
   show('update',launcher?'返回 Launcher 的 SD 或 WebUI 换版':s.target?'需在本机确认':'未启用，请核对签名与 USB 布局');
-  graph('freq',s.history,0,95,105);
+  graph('freq',s.history,0,bandLow,bandHigh);
   graph('level',s.history,1,-96,0);
   el('maintenance').hidden = !s.target || launcher;
   show('target',s.target && !launcher ? s.board+' · 目标 '+s.target:'');
@@ -183,10 +185,10 @@ function validState(s) {
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
-    (!s.valid || ([s.hz,s.db,s.confidence,s.prominence].every(Number.isFinite) && s.hz>=95 && s.hz<=105 && s.confidence>=0 && s.confidence<=1)) &&
+    (!s.valid || (inBand(s.hz) && [s.db,s.confidence,s.prominence].every(Number.isFinite) && s.confidence>=0 && s.confidence<=1)) &&
     Number.isInteger(s.next) && s.next>0 && s.next<=10001 && Array.isArray(s.history) && s.history.length<=16 &&
     s.history.every(point=>point===null || (Array.isArray(point) && point.length===3 &&
-      Number.isFinite(point[0]) && Number.isFinite(point[1]) && [0,1].includes(point[2])));
+      inBand(point[0]) && Number.isFinite(point[1]) && [0,1].includes(point[2])));
 }
 
 function checkingCalibration(s) {
