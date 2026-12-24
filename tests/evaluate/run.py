@@ -1625,6 +1625,16 @@ class CalibrationBand(unittest.TestCase):
             self.assertEqual(verdict["calibration_band"]["points"]["93.000"], "FAIL")
             self.assertEqual(len(verdict["failures"]), 3)
             self.assertIn("停测", result.stderr)
+            # Finite nonzero readings must remain representable. Zero is
+            # always zero and must not require expanding a huge exponent.
+            for literal, expected in [("1e-900000", "FAIL"), ("1e725000", "FAIL"),
+                                      ("0e-900000", "SIMULATED_PASS")]:
+                raw = (json.dumps(data).replace('"weak"', "10")
+                       .replace('"spread"', literal).replace('"arc"', "-169.9"))
+                path.write_text(raw, encoding="utf-8")
+                result = cli(*self.base, "--retest", str(path))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["verdict"], expected, literal)
 
     def test_point_failure_and_missing_stop_evidence_survive_together(self):
         data = self.complete()
