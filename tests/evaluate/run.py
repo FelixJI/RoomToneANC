@@ -263,6 +263,82 @@ class Groups(unittest.TestCase):
             self.assertNotIn("other", str(caught.exception))
         self.assertEqual(len(CONFIG), 4)
 
+    def test_protection_beats_good_groups_even_if_power_is_unusable(self):
+        for power in ("0", "bad", "0.25"):
+            stop = dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE_STOP", 开启窄带功率=power)
+            for rows in ([stop] + qualified_set(), qualified_set() + [stop, stop]):
+                result = summarize(rows)
+                self.assertEqual((result["verdict"], result["action"]), ("FAIL", "STOP"))
+                self.assertEqual(len(result["groups"]), len(rows))
+                self.assertEqual(result["positions"]["PL"]["valid_groups"], 3)
+                self.assertIn("保护触发", result["positions"]["PL"]["failures"])
+                self.assertNotIn("PRIVATE_STOP", str(result))
+
+    def test_suspicious_rise_is_not_counted_or_hidden(self):
+        for extra in (dict(开启宽带功率="4", 宽带衰减_dB="6.02"), dict(开启窄带功率="3", 掉块数="1"),
+                      dict(开启宽带功率="4", 开启窄带功率="bad"), dict(开启窄带功率="4", 中心_Hz="bad")):
+            rows = qualified_set() + [dict(qualified("E3", 1, "PR"), **extra)]
+            result = summarize(rows)
+            self.assertEqual((result["verdict"], result["action"]), ("EVIDENCE_MISSING", "STOP"))
+            pr = result["positions"]["PR"]
+            self.assertEqual((pr["valid_groups"], pr["failures"]), (3, []))
+            self.assertIn("增噪", str(pr["missing_evidence"]))
+        rows[0]["开启窄带功率"] = "1"
+        self.assertEqual(summarize(rows)["verdict"], "FAIL")
+        rows = qualified_set()
+        rows[1]["开启宽带功率"] = "4"
+        result = summarize(rows)
+        self.assertEqual(result["positions"]["P0"]["failures"], [])
+        self.assertTrue(result["positions"]["P0"]["warnings"])
+        self.assertEqual(result["action"], "STOP")
+        self.assertNotEqual(result["verdict"], "SIMULATED_PASS")
+
+    def test_rounding_at_record_tolerance_does_not_drop_a_failure(self):
+        for recorded in ("1.99", "2.01"):
+            extra = dict(qualified("E3", 1, "P0"), 开启窄带功率="-2dB", 窄带衰减_dB=recorded)
+            result = summarize(qualified_set() + [extra])
+            self.assertEqual((result["verdict"], result["action"]), ("FAIL", "STOP"))
+            self.assertEqual(result["positions"]["P0"]["valid_groups"], 4)
+        self.assertFalse(attenuation(make_row(开启窄带功率="-2dB", 窄带衰减_dB="1.989"))["valid"])
+
+    def test_one_pass_csv_reader_cannot_drop_a_protection_event(self):
+        rows = qualified_set() + [dict(qualified("E3", 1, "PL"), 保护原因="急停")]
+        report = summarize(csv.DictReader(io.StringIO(to_csv(rows))))
+        self.assertEqual((len(report["groups"]), report["action"]), (13, "STOP"))
+
+    def test_multiple_defects_are_kept_on_the_same_row(self):
+        row = make_row(保护原因="PRIVATE", 增益固定="否", 中心_Hz="bad", 掉块数="2", 无效原因="PRIVATE")
+        result = attenuation(row)
+        self.assertFalse(result["valid"])
+        for reason in ("保护触发", "增益变化", "掉块", "记录有无效原因", "无法解析:中心_Hz"):
+            self.assertIn(reason, result["reasons"])
+
+    def test_invalid_annotation_and_normal_background_exclusion(self):
+        for fields in [dict(有效性="INVALID"), dict(有效性="待确认"), dict(无效原因="PRIVATE_NOTE"),
+                       dict(有效性="有效", 无效原因="PRIVATE_NOTE")]:
+            rows = qualified_set()
+            rows[0].update(fields)
+            result = summarize(rows)
+            self.assertEqual((result["verdict"], result["action"]), ("EVIDENCE_MISSING", "RECHECK"))
+            self.assertNotIn("PRIVATE_NOTE", str(result))
+            rows.append(dict(qualified("E3", 1, "P0"), 有效性="Valid"))
+            self.assertEqual(summarize(rows)["action"], "POSSIBLE")
+
+    def test_nominal_layout_is_required_for_automatic_scoring(self):
+        for point, offset in [("PL", "0"), ("PR", "-20"), ("PL", "20"), ("P0", "2"), ("PR", "200")]:
+            rows = qualified_set()
+            for row in rows:
+                if row["测点"] == point:
+                    row["相对横移_cm"] = offset
+            result = summarize(rows)
+            self.assertEqual((result["verdict"], result["action"]), ("EVIDENCE_MISSING", "RECHECK"))
+            self.assertIn("横移", str(result["positions"][point]["missing_evidence"]))
+        rows = qualified_set()
+        for row in rows:
+            if row["测点"] == "P1":
+                row["相对横移_cm"] = "0"
+        self.assertEqual(summarize(rows)["action"], "POSSIBLE")
+
     def test_position_and_event_isolation(self):
         report = summarize(qualified_set())
         keys = {g["key"] for g in report["groups"]}
@@ -433,6 +509,22 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["verdict"], "EVIDENCE_MISSING")
 
+    def test_action_survives_text_and_json(self):
+        stop = dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE_STOP")
+        for rows, action, phrase in [(qualified_set(), "POSSIBLE", "可能有效"),
+                                    (qualified_set()[:1], "RECHECK", "补证"),
+                                    ([stop], "STOP", "停测")]:
+            plain = cli("recompute", "-", stdin=to_csv(rows))
+            machine = cli("recompute", "-", "--json", stdin=to_csv(rows))
+            self.assertEqual((plain.returncode, machine.returncode), (0, 0))
+            result = json.loads(machine.stdout)
+            self.assertEqual(result["action"], action)
+            self.assertIn(phrase, result["next_step"])
+            self.assertIn(result["next_step"], plain.stdout)
+            self.assertNotIn("PRIVATE_STOP", plain.stdout + machine.stdout)
+        self.assertIn("PL/E3/1", plain.stdout)
+        self.assertIn("保护触发", plain.stdout)
+
     def test_recompute_rejections(self):
         rows = qualified_set()
         rows[3]["固件提交"] = "other-secret-sha"
@@ -450,6 +542,28 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(cli("recompute", "-", stdin="not,a,header\n").returncode, 1)
         self.assertEqual(cli("recompute", "-", stdin="").returncode, 1)
         self.assertEqual(cli("recompute", str(ROOT / "nope.csv")).returncode, 1)
+
+    def test_multiline_csv_does_not_join_values(self):
+        rows = qualified_set()
+        rows[6]["有效性"] = "有\n效"
+        result = cli("recompute", "-", "--json", stdin=to_csv(rows))
+        self.assertEqual(json.loads(result.stdout)["action"], "RECHECK")
+        rows[6]["固件提交"] = "abc\n1234"
+        mixed = cli("recompute", "-", stdin=to_csv(rows))
+        self.assertEqual(mixed.returncode, 1)
+        self.assertNotIn("abc", mixed.stderr)
+        malformed = cli("recompute", "-", stdin=to_csv(qualified_set()) + '"PRIVATE')
+        self.assertEqual(malformed.returncode, 1)
+        self.assertNotIn("PRIVATE", malformed.stderr)
+        self.assertNotIn("Traceback", malformed.stderr)
+
+    def test_rejected_protection_batch_still_instructs_stop(self):
+        for corrupt in (dict(相对横移_cm="bad"), dict(相对横移_cm="0"), dict(固件提交="OTHER")):
+            stop = dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE", **corrupt)
+            result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set() + [stop]))
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("停测", result.stderr)
+            self.assertNotIn("PRIVATE", result.stderr)
 
     def test_header_rules(self):
         header = to_csv(qualified_set()[:1]).splitlines()
@@ -475,6 +589,49 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("SECRET-DEVICE-123", result.stdout + result.stderr)
         self.assertIn("无法解析:中心_Hz", result.stdout)
+
+    def test_stop_survives_output_failure(self):
+        rows = qualified_set() + [dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE")]
+        with TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "existing"
+            existing.write_text("keep", encoding="utf-8")
+            for path in (TABLE, existing, Path(tmp) / "missing" / "x"):
+                for flags in ([], ["--json"]):
+                    p = cli("recompute", "-", *flags, "--output", str(path), stdin=to_csv(rows))
+                    self.assertEqual((p.returncode, p.stdout), (2, ""))
+                    self.assertIn("停测", p.stderr)
+                    self.assertIn("拒绝写入", p.stderr)
+                    self.assertNotIn("PRIVATE", p.stderr)
+                    self.assertNotIn(str(path), p.stderr)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep")
+
+    def test_locate_target_failure_even_when_another_group_is_worst(self):
+        for affected in (1, 2):
+            rows = qualified_set() + [qualified("E3", i, "P0", "-2.999dB" if i == affected else "-3.000dB")
+                                      for i in (1, 2)]
+            rows[0]["开启宽带功率"] = "1"
+            rows += [qualified("E3", 3, "PL", 1), dict(qualified("E3", 4, "P0", 1), 掉块数="1")]
+            p = cli("recompute", "-", stdin=to_csv(rows))
+            markers = [line for line in p.stdout.splitlines() if "narrow=" in line and "V3单组" in line]
+            self.assertEqual(len(markers), 1)
+            self.assertIn(f"P0/E3/{affected} 有效 narrow=+3.00（V3单组<3dB）", markers[0])
+            report = json.loads(cli("recompute", "-", "--json", stdin=to_csv(rows)).stdout)
+            self.assertEqual((report["verdict"], report["action"]), ("FAIL", "STOP"))
+            self.assertEqual([g["key"][4:] for g in report["groups"] if g["v3_group_failure"]],
+                             [["P0", "E3", str(affected)]])
+
+    def test_locate_rounded_rise_by_group_and_band(self):
+        for affected in (1, 2):
+            rows = qualified_set() + [dict(qualified("E3", i, "PR"), 掉块数="1",
+                                           开启宽带功率="3.001dB" if i == affected else "3.000dB")
+                                      for i in (1, 2)]
+            p = cli("recompute", "-", stdin=to_csv(rows))
+            markers = [line for line in p.stdout.splitlines() if "PR/E3/" in line and "疑似增噪" in line]
+            self.assertEqual(len(markers), 1)
+            self.assertIn(f"PR/E3/{affected}", markers[0])
+            self.assertIn("wide=-3.00（疑似增噪>3dB）", markers[0])
+            groups = summarize(rows)["positions"]["PR"]["groups"]
+            self.assertEqual(groups[2 + affected]["rise_bands"], ["wide"])
 
     def test_formal_table_is_never_written(self):
         before = TABLE.read_bytes()

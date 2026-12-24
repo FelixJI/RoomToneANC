@@ -20,6 +20,8 @@ EPS = 1e-9
 SIMULATED = "SIMULATED"
 DEFAULT_TARGET = "P0"
 DEFAULT_NEIGHBORS = ("PL", "PR", "P1")
+# Template offsets only. A single lateral coordinate cannot locate the room control.
+NOMINAL_CM = {"P0": 0, "PL": -20, "PR": 20}
 
 
 class MixedConfiguration(Exception):
@@ -51,6 +53,7 @@ def check_single_configuration(rows):
 
 def evaluate_groups(rows, unit="linear"):
     """Return one result per input row, in order, with invalid rows retained."""
+    rows = list(rows)  # Accept one-pass readers as well as in-memory fixtures.
     check_single_configuration(rows)
     results = [dict(key=group_key(r), **attenuation(r, unit)) for r in rows]
     offsets = {}
@@ -64,6 +67,10 @@ def evaluate_groups(rows, unit="linear"):
             raise ValueError("invalid position") from None
         if not abs(offset) < float("inf") or offsets.setdefault(key[4], offset) != offset:
             raise ValueError("mixed position")
+        result["layout_ok"] = key[4] not in NOMINAL_CM or offset == NOMINAL_CM[key[4]]
+        result["rise_bands"] = [band for band in ("narrow", "wide")
+                                if result[band + "_db"] is not None and
+                                result[band + "_db"] < -NEIGHBOR_MAX_RISE_DB - EPS]
     seen = Counter(r["key"] for r in results)
     for result in results:
         if seen[result["key"]] > 1:
@@ -87,19 +94,29 @@ def _position_entry(name, groups, role, target):
     narrow = [g["narrow_db"] for g in valid]
     wide = [g["wide_db"] for g in valid]
     failures, warnings = [], []
+    if any(g["protection"] for g in groups):
+        failures.append("保护触发")
+    if any(not g["layout_ok"] for g in groups):
+        missing.append(f"核对测点横移，模板为 {NOMINAL_CM[name]} cm")
+    # Invalid rows never contribute to V3/V4 statistics. A possible adverse
+    # effect still warrants a stop and an independent repeat.
+    if any(not g["valid"] and g["rise_bands"] for g in groups):
+        warnings.append("无效组出现疑似增噪，不能认定为有效测量")
+        missing.append("复核无效组中超过 3 dB 的增噪读数")
     if name == target:
         if narrow and median(narrow) < TARGET_MEDIAN_DB - EPS:
             failures.append("V3中位数<6dB")
-        if narrow and min(narrow) < TARGET_GROUP_DB - EPS:
+        if any(g["v3_group_failure"] for g in valid):
             failures.append("V3单组<3dB")
-        if wide and min(wide) < -NEIGHBOR_MAX_RISE_DB - EPS:
+        if any("wide" in g["rise_bands"] for g in valid):
             warnings.append("警告：目标宽带增噪>3dB，V3 仅评价窄带")
-    elif valid and any(g["narrow_db"] < -NEIGHBOR_MAX_RISE_DB - EPS or g["wide_db"] < -NEIGHBOR_MAX_RISE_DB - EPS
-                       for g in valid):
+            missing.append("独立复核目标宽带增噪")
+    elif any(g["rise_bands"] for g in valid):
         failures.append("V4增噪>3dB")
     entry = dict(
         role=role,
-        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons")} for g in groups],
+        groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands",
+                                  "v3_group_failure")} for g in groups],
         valid_groups=len(valid), events=events,
         median_narrow_db=median(narrow), median_wide_db=median(wide),
         worst_group=_worst(valid),
@@ -121,7 +138,10 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     results = evaluate_groups(rows, unit)
     positions = {}
     for result in results:
-        positions.setdefault(result["key"][4], []).append(result)
+        name = result["key"][4]
+        result["v3_group_failure"] = (name == target and result["valid"] and
+                                      result["narrow_db"] < TARGET_GROUP_DB - EPS)
+        positions.setdefault(name, []).append(result)
     report = dict(mode=SIMULATED, target=target, groups=results, positions={})
     for name, groups in positions.items():
         report["positions"][name] = _position_entry(name, groups, "target" if name == target else "neighbor", target)
@@ -134,4 +154,13 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     verdicts = [p["verdict"] for p in report["positions"].values()]
     report["verdict"] = ("FAIL" if "FAIL" in verdicts else
                          "EVIDENCE_MISSING" if "EVIDENCE_MISSING" in verdicts else "SIMULATED_PASS")
+    if report["verdict"] == "FAIL" or any(p["warnings"] for p in report["positions"].values()):
+        report["action"] = "STOP"
+        report["next_step"] = "停测并保持静音。核对失败或警告所在测点、保护记录和功率，排查原因后再申请复测。"
+    elif report["verdict"] == "EVIDENCE_MISSING":
+        report["action"] = "RECHECK"
+        report["next_step"] = "证据不足，按测点补证。核对布局和无效原因，获授权后用相同配置补齐有效组和独立事件。"
+    else:
+        report["action"] = "POSSIBLE"
+        report["next_step"] = "合成对照显示可能有效。实测仍缺证据，须另行核对本板台架准入和现场授权。"
     return report

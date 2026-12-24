@@ -100,7 +100,10 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
 
     def number(name, convert):
         try:
-            return convert(row[name])
+            value = convert(row[name])
+            if isinstance(value, float) and not isfinite(value) and "非有限值" not in reasons:
+                reasons.append("非有限值")
+            return value
         except (ValueError, TypeError):
             unparsable.append(name)
             return float("nan")
@@ -121,28 +124,14 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
                 continue
             if floors[key]:
                 out["floor"].append(key)
-    if unparsable:
-        reasons.append("无法解析:" + ",".join(dict.fromkeys(unparsable)))
-        return out
-    if not all(isfinite(x) for x in (pre_hz, post_hz, center_hz, seconds, *prominence)):
-        reasons.append("非有限值")
-        return out
-    if drops < 0:
-        reasons.append("掉块数为负")
-        return out
-    if str(row["增益固定"]).strip().lower() not in GAIN_FIXED:
-        reasons.append("增益变化")
-    if str(row["保护原因"]).strip():
+    # A protection event is independent of whether a usable measurement followed.
+    out["protection"] = bool(str(row["保护原因"]).strip())
+    if out["protection"]:
         reasons.append("保护触发")
-    if drops > 0:
-        reasons.append("掉块")
-    if not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
-        reasons.append("时长")
-    if not BAND_HZ[0] <= center_hz <= BAND_HZ[1] or abs(center_hz - (pre_hz + post_hz) / 2) > MAX_CENTER_ERROR_HZ + EPS:
-        reasons.append("中心频率")
-    if abs(pre_hz - post_hz) > MAX_PEAK_DIFF_HZ + EPS:
-        reasons.append("频差>0.2Hz")
+    # Preserve a computable rise even if another field invalidates the group.
     for band, keys in BANDS.items():
+        if not all(k in powers for k in keys):
+            continue
         pre, on, post = (powers[key] for key in keys)
         if band == "narrow" and pre > 0 and post > 0 and abs(db(pre, post)) > MAX_BASELINE_DIFF_DB + EPS:
             reasons.append(f"{band}基线差>2dB")
@@ -152,23 +141,42 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
             reasons.append(f"{band}开启窗零值,仅报测量下限")
         else:
             out[f"{band}_db"] = db(min(pre, post) + abs(pre - post) / 2, on)
+    if unparsable:
+        reasons.append("无法解析:" + ",".join(dict.fromkeys(unparsable)))
+    if drops < 0:
+        reasons.append("掉块数为负")
+    if str(row["增益固定"]).strip().lower() not in GAIN_FIXED:
+        reasons.append("增益变化")
+    if drops > 0:
+        reasons.append("掉块")
+    if isfinite(seconds) and not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
+        reasons.append("时长")
+    if isfinite(center_hz) and (not BAND_HZ[0] <= center_hz <= BAND_HZ[1] or
+                               abs(center_hz - (pre_hz + post_hz) / 2) > MAX_CENTER_ERROR_HZ + EPS):
+        reasons.append("中心频率")
+    if abs(pre_hz - post_hz) > MAX_PEAK_DIFF_HZ + EPS:
+        reasons.append("频差>0.2Hz")
     if any(p < MIN_PROMINENCE_DB - EPS for p in prominence):
         reasons.append("突出度<10dB")
-    recorded_valid = str(row["有效性"]).strip()
+    recorded_valid = str(row["有效性"]).strip().casefold()
     for band, text in zip(("narrow", "wide"), (row["窄带衰减_dB"], row["宽带衰减_dB"])):
         value = out[f"{band}_db"]
         text = str(text).strip() if text is not None else ""
         if value is None or not text:
             continue
         try:
-            mismatch = not isfinite(float(text)) or abs(float(text) - value) > RECORD_TOLERANCE_DB
+            mismatch = not isfinite(float(text)) or abs(float(text) - value) > RECORD_TOLERANCE_DB + EPS
         except ValueError:
             mismatch = True
         if mismatch:
             reasons.append(f"{band}衰减记录不符")
-    if recorded_valid in ("无效", "invalid") and not reasons:
+    if recorded_valid in ("无效", "invalid"):
         reasons.append("记录标无效")
-    elif recorded_valid in ("有效", "valid") and reasons:
+    elif recorded_valid not in ("", "有效", "valid"):
+        reasons.append("有效性未知")
+    if str(row["无效原因"]).strip():
+        reasons.append("记录有无效原因")
+    if recorded_valid in ("有效", "valid") and reasons:
         reasons.append("有效性记录不符")
     out["valid"] = not reasons
     return out

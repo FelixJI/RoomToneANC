@@ -9,6 +9,7 @@ Rejections never echo cell values, configuration values or file system paths.
 """
 import argparse
 import csv
+import io
 import json
 from pathlib import Path
 import sys
@@ -26,21 +27,19 @@ def load_rows(source):
         text = sys.stdin.read()
     else:
         text = Path(source).read_text(encoding="utf-8-sig")
-    lines = text.splitlines()
-    if not lines:
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    names = next(reader, None)
+    if names is None:
         raise InvalidHeader(["空输入"])
-    names = next(csv.reader([lines[0]]))
     problems = header_problems(names)
     if problems:
         raise InvalidHeader(problems)
     rows = []
-    number = 1
-    for values in csv.reader(lines[1:]):
-        number += 1
+    for values in reader:
         if not any(value.strip() for value in values):
             continue
         if len(values) != len(names):
-            raise InvalidHeader([f"列数不符:第{number}行"])
+            raise InvalidHeader([f"列数不符:第{reader.line_num}行"])
         rows.append(dict(zip(names, values)))
     return rows
 
@@ -59,12 +58,21 @@ def refuse_output(path):
 
 def render(report):
     lines = [f"mode: {report['mode']}  目标: {report['target']}  结论: {report['verdict']}  最差点: {report['worst_position']}"]
+    lines.append(report["next_step"])
+    for name, entry in report["positions"].items():
+        for cause in entry["failures"] + entry["warnings"]:
+            lines.append(f"  {name} · {cause}")
     for result in report["groups"]:
         key = result["key"]
         parts = []
         for band in ("narrow", "wide"):
             value = result[band + "_db"]
-            parts.append(band + "=" + ("None" if value is None else format(value, "+.2f")))
+            reading = "None" if value is None else format(value, "+.2f")
+            if band in result["rise_bands"]:
+                reading += "（增噪>3dB）" if result["valid"] else "（疑似增噪>3dB）"
+            if band == "narrow" and result["v3_group_failure"]:
+                reading += "（V3单组<3dB）"
+            parts.append(band + "=" + reading)
         state = "有效" if result["valid"] else "无效"
         lines.append(f"  {key[4]}/{key[5]}/{key[6]} {state} " + ", ".join(parts)
                      + (f"  原因: {'; '.join(result['reasons'])}" if result["reasons"] else ""))
@@ -76,8 +84,6 @@ def render(report):
             lines.append(f"  无效原因: {entry['invalid_reasons']}")
         if entry["missing_evidence"]:
             lines.append(f"  缺证据: {entry['missing_evidence']}")
-        for extra in entry["failures"] + entry["warnings"]:
-            lines.append(f"  {extra}")
     lines.append("以上为合成数据的模拟结果，不代表实机或现场通过。")
     return "\n".join(lines)
 
@@ -170,6 +176,9 @@ def main(argv=None):
     try:
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
+            # The operator must see a stop even if the destination refuses the report.
+            if args.output and report["action"] == "STOP":
+                print(report["next_step"], file=sys.stderr)
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
         if args.command == "report":
@@ -190,17 +199,17 @@ def main(argv=None):
             return emit(args, json.dumps(data, ensure_ascii=False, indent=2))
         return emit(args, render_bench(data, args.issue, args.board))
     except (InvalidHeader, MissingField, MixedConfiguration, Refused) as error:
-        print("拒绝: " + str(error), file=sys.stderr)
-        return 1
-    except ValueError:
-        print("拒绝: 记录无法解析、含禁止字段或声称实机通过", file=sys.stderr)
-        return 1
+        message = str(error)
+    except (ValueError, csv.Error):
+        message = "记录无法解析、含禁止字段或声称实机通过"
     except (KeyError, TypeError, AttributeError):
-        print("拒绝: 记录结构不符", file=sys.stderr)
-        return 1
+        message = "记录结构不符"
     except OSError:
-        print("拒绝: 无法读取输入或新建输出", file=sys.stderr)
-        return 1
+        message = "无法读取输入或新建输出"
+    print("拒绝: " + message, file=sys.stderr)
+    if args.command == "recompute":
+        print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
