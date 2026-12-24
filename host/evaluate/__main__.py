@@ -114,6 +114,9 @@ def render(report):
     for name, entry in report["positions"].items():
         for cause in entry["failures"] + entry["warnings"]:
             lines.append(f"  {name} · {cause}")
+    for group in report["frequency_conflict"]:
+        before, after = group["off_peaks_hz"]
+        lines.append(f"  核对 {group['point']}/{group['event']}/{group['group']} 关前 {before} Hz，关后 {after} Hz")
     for result in report["groups"]:
         key = result["key"]
         parts = []
