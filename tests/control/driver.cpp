@@ -46,7 +46,7 @@ void run(std::ofstream& trace, std::ofstream& summary, const std::string& name,
         peak = std::max(peak, std::abs(u));
         if (std::abs(u) > 0) {
             last_nonzero = first + 127;
-            check(control.estimate().valid && control.enabled() && trip < 0, name + " unauthorized");
+            check(control.estimate().confirmed() && control.enabled() && trip < 0, name + " unauthorized");
         }
         if (first == event) {
             if (name == "phase") plant.transfer = -base;
@@ -81,7 +81,11 @@ void run(std::ofstream& trace, std::ofstream& summary, const std::string& name,
             control.select(current);
         } else if (!report) continue;
         const auto& estimate = control.estimate();
-        if (!attempted && estimate.valid && name != "listen") {
+        if (!attempted && estimate.peak_pending && name != "listen") {
+            // Even a plausible calibration cannot bypass the single-peak check.
+            control.enable({initial, estimate.hz, delay, base});
+            check(!control.enabled() && !control.fault() && control.command() == IQ{}, name + " early enable");
+        } else if (!attempted && estimate.valid && name != "listen") {
             model = calibrate(plant, initial, estimate.hz, delay);
             error = std::abs(model.h - base * oscillator(estimate.hz, -delay));
             check(error < 1e-9, name + " identification");

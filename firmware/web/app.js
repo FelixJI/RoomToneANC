@@ -24,9 +24,9 @@ function graph(id, history, axis, low, high) {
 
 const reasons = {
   warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'目标信号太弱',
-  low_prominence:'主峰与背景不够分明', ambiguous:'存在竞争峰，暂不能确认主频',
+  low_prominence:'主峰与背景不够分明', ambiguous:'证据不足，无法确认唯一主峰',
   unstable:'主频还不稳定', out_of_band:'主峰超出 95–105 Hz', stabilizing:'正在确认稳定性',
-  ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
+  peak_check:'正在排查相近双音', ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
   source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
@@ -56,14 +56,19 @@ function explain(s) {
   if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
   if (['recur','wait'].includes(s.mode) && s.reason==='frequency')
     return '主频与校准不匹配，保持等待。可随时取消，回到监听核对配置与频率。';
+  if (s.mode==='wait' && s.reason==='peak_check')
+    return '已听到候选音。噪声下需要更久才能分辨，暂不输出。通过复核后可能自动渐入，可随时取消。';
   if (s.mode==='recur') return s.remaining>0
     ? '单次已停声，复现窗口还剩 '+s.remaining+' 秒。复现后须重新锁定，可随时取消。'
     : '复现窗口已到期，仅允许已开始的候选完成复核。可随时取消。';
   if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
   if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
+  if (s.reason==='peak_check') return s.cal
+    ? '校准有效。已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成。'
+    : '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
   if (s.reason==='verify') return '校准探测结束，等待静音复核。确认结果前不能启动控制。';
-  if (s.reason==='ambiguous') return '多个峰值相互干扰，继续监听。等主峰稳定后再核对校准。';
+  if (s.reason==='ambiguous') return '可能存在竞争峰，也可能是噪声干扰。继续监听，等主峰稳定后再核对校准。';
   if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
   if (!s.cal) return '保持仅监听。需稳定锁定并在本机单独确认校准，才可申请控制。';
   if (s.valid) return '保持仅监听。锁频只表示识别到主峰。';
@@ -80,7 +85,10 @@ function clearReadings() {
 function showState(s) {
   const atom=s.board==='AtomS3R V1B + A166';
   const launcher=s.variant==='Launcher';
-  show('exit',atom?'本机急停请按屏幕键':s.board==='Cardputer ADV'?'本机急停请按 Esc':localKeys);
+  const waiting=['wait','recur'].includes(s.mode);
+  show('exit',atom?(waiting?'本机按屏幕键取消等待':'本机急停请按屏幕键'):
+    s.board!=='Cardputer ADV'?localKeys:!waiting?'本机急停请按 Esc':
+    launcher?'本机 Esc 急停并锁止':'本机按 Esc 取消等待');
   for (const key of ['board','variant','version','events','drops','faults']) show(key,s[key]);
   const kind=['control','wait','withdraw','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'';
   show('mode',kind+modes[s.mode]);
@@ -120,6 +128,7 @@ function validState(s) {
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
     (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
     (s.reason!=='ok' || s.valid) &&
+    (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
     Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
     (!s.valid || ([s.hz,s.db,s.confidence,s.prominence].every(Number.isFinite) && s.hz>=95 && s.hz<=105 && s.confidence>=0 && s.confidence<=1)) &&
@@ -170,6 +179,7 @@ function stale(c) {
   el('link').removeAttribute('data-live');
   show('link','读数已过期');
   show('mode','状态未知');
+  show('exit',localKeys);
   show('output','未知');
   show('cal','未知');
   show('reason','无法确认当前状态');

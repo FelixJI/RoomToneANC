@@ -29,6 +29,8 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | 看到的提示 | 含义与下一步 |
 | --- | --- |
 | Listening、Tone detected、Peak locked | 仍在监听。锁定了主峰，不能据此判定降噪。Mic 是麦克风，Ext 是推定外源。没有锁定时用占位符，Candidate 仍在复核 |
+| Checking peaks、Candidate | 听到候选音，噪声可能掩盖两个相近的峰。暂不显示频率或输出。一次复核可到 25 秒，条件变化后可能重来。若在等待或复现中，不想自动渐入就按下表所述取消或急停 |
+| Unclear peak | 可能有竞争峰或背景不稳。继续监听，不能凭这一帧断定有几个声源。若已锁止，先排查原因 |
 | Cal blocked、Wait for stable peak | 本次没开始校准。等主峰稳定后重新选择。确认校准可能产生探测输出，未获实测许可不要确认 |
 | Single blocked 或 Repeat blocked，随后 Calibrate first | 本次单次或持续请求未获授权。先核对声路与本轮校准。信号恢复不会自动重试 |
 | Wait for cal check，或 Cal was pending、Cal ready, reselect | 静音复核尚未结束时先等待。若前一次确认被拒后已显示 Cal Y，说明校准已就绪，仍未获得控制授权。核对当前信号后再选择，无需重复探测 |

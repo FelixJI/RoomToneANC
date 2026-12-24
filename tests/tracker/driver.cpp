@@ -19,7 +19,8 @@ int main(int argc, char** argv) {
         if (sample != skip && tracker.push(sample, block, result))
             std::cout << result.end_sample << ',' << result.hz << ',' << result.raw_hz
                       << ',' << result.prominence_db
-                      << ',' << result.confidence << ',' << result.valid << ',' << result.reason << '\n';
+                      << ',' << result.confidence << ',' << result.valid << ',' << result.reason
+                      << ',' << result.peak_pending << '\n';
         sample += block.size();
     }
     return file.eof() && !file.gcount() && sample ? 0 : 3;
