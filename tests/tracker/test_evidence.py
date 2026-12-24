@@ -11,6 +11,11 @@ from unittest.mock import patch
 import run
 
 
+def acquiring(hz=93):
+    return ([f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 10)]
+            + [f"{i * 1600},{hz},{hz},11,.9,0,stabilizing,0" for i in range(10, 50)])
+
+
 class Evidence(unittest.TestCase):
     def test_required_matrix_and_recipe(self):
         cases = run.seeded_cases()
@@ -58,7 +63,7 @@ class Evidence(unittest.TestCase):
         name = "single_93_10"
         case = run.seeded_cases()[name]
         data = run.samples(case)
-        rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+        rows = acquiring()
         rows += [f"{i * 1600},93,93,11,.9,1,ok,0" for i in range(50, 301)]
         good = "\n".join(rows)
         bad = "\n".join(rows[:-1] + ["480000,93,93,11,.9,1,ok,2"])
@@ -94,9 +99,33 @@ class Evidence(unittest.TestCase):
                         publish.assert_not_called()
                         self.assertFalse(list(Path(tmp).iterdir()))
 
+    def test_one_bad_window_cannot_hide_in_a_passing_fraction(self):
+        rows = acquiring() + [f"{i * 1600},93,93,11,.9,1,ok,0" for i in range(50, 301)]
+
+        def score(line, index=-1):
+            altered = rows.copy()
+            altered[index] = line
+            return run.evaluate("single_93_10", {"hz": 93}, "\n".join(altered), csv.writer(io.StringIO()))
+
+        # A plausible rejection at the end does not by itself fail availability.
+        stats, failures = score("480000,93,93,11,.5,0,ambiguous,0")
+        self.assertEqual(stats["post_warmup_valid"], 250)
+        self.assertFalse(failures)
+        for line in ("93,93,11,.9,0,out_of_band", "93,93,11,.9,0,low_prominence",
+                     "93,93,11,.1,0,unstable", "93,93,11,.9,0,stabilizing",
+                     "95,95,11,.9,1,ok", "1e308,1e308,11,.9,0,out_of_band",
+                     "0,0,0,0,0,silence"):
+            with self.subTest(line=line):
+                self.assertTrue(score("480000," + line + ",0")[1])
+        with self.assertRaises(ValueError):
+            score("480000,0,0,0,0,0,ambiguous,0")
+        self.assertTrue(score("1600,93,93,11,.9,0,stabilizing,0", 0)[1])
+        self.assertTrue(score("320000,0,0,0,0,0,warmup,0", 199)[1])
+        self.assertTrue(score("320000,93,93,11,.5,0,ambiguous,0", 199)[1])
+
     def test_unexpected_fault_is_not_a_valid_rejection(self):
         rows = [f"{i * 1600},0,0,0,0,0,silence,0" for i in range(1, 301)]
-        for reason in ("invalid_sample", "gap"):
+        for reason in ("invalid_sample", "gap", "weak_tone"):
             rows[0] = f"1600,0,0,0,0,0,{reason},0"
             stats, failures = run.evaluate("silence", {"hz": 0}, "\n".join(rows), csv.writer(io.StringIO()))
             self.assertEqual(stats["reasons"][reason], 1)
@@ -107,7 +136,7 @@ class Evidence(unittest.TestCase):
             params = run.seeded_cases()[name]
             for offset in (50, 51, -50, -51):
                 with self.subTest(name=name, offset=offset):
-                    rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+                    rows = acquiring(98.049 if name == "drift" else 99.6)
                     for i in range(50, 301):
                         mhz = 98000 + i if name == "drift" else 99600
                         f = (mhz + offset) / 1000
@@ -119,7 +148,7 @@ class Evidence(unittest.TestCase):
                         self.assertLessEqual(stats["p95_hz"], .05)
 
     def test_all_windows_valid_but_wrong_lock_quality(self):
-        base = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+        base = acquiring()
         for prominence, confidence, bad in ((10, .85, False), (9.99, 1, True), (11, .849, True)):
             rows = base + [f"{i * 1600},93,93,{prominence},{confidence},1,ok,0" for i in range(50, 301)]
             stats, failures = run.evaluate("single_93_10", {"hz": 93}, "\n".join(rows), csv.writer(io.StringIO()))
@@ -127,7 +156,7 @@ class Evidence(unittest.TestCase):
             self.assertEqual(bool(failures), bad)
 
     def test_estimate_cannot_replace_the_millihertz_report(self):
-        rows = [f"{i * 1600},0,0,0,0,0,warmup,0" for i in range(1, 50)]
+        rows = acquiring()
         rows += [f"{i * 1600},93,93.0002,12,1,1,ok,0" for i in range(50, 301)]
         for report, raw, fail in (("93", "93.0002", False), ("93.0002", "93.0002", True),
                                   ("93.05", "93.0505", False), ("93.05", "93.0505000001", True),
@@ -172,15 +201,16 @@ class Evidence(unittest.TestCase):
             script.write_bytes(Path(run.__file__).read_bytes())
             fixtures = root / "host/fixtures"
             fixtures.mkdir(parents=True)
-            (fixtures / "tones.py").write_text("def generate(:", encoding="utf8")
             build = root / "build/tracker"
             build.mkdir(parents=True)
-            for name in ("windows.csv", "synthetic.bin", "summary.json"):
-                (build / name).write_bytes(b"old")
-            result = subprocess.run([sys.executable, "-I", "-B", script], cwd=root, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b"V1 EVIDENCE_MISSING", result.stderr)
-            self.assertFalse(list(build.iterdir()))
+            for bad in ("def generate(:", "raise SystemExit(0)"):
+                (fixtures / "tones.py").write_text(bad, encoding="utf8")
+                for name in ("windows.csv", "synthetic.bin", "summary.json"):
+                    (build / name).write_bytes(b"old")
+                result = subprocess.run([sys.executable, "-I", "-B", script], cwd=root, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"V1 EVIDENCE_MISSING", result.stderr)
+                self.assertFalse(list(build.iterdir()))
 
     def test_no_estimate_must_have_zero_placeholders(self):
         rows = [f"{i * 1600},0,0,0,0,0,silence,0" for i in range(1, 301)]

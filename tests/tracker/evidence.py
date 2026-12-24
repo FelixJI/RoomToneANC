@@ -71,6 +71,54 @@ def deadline_sample(case, n):
     return .12 * (level * math.cos(angle) + .01 * math.sin(2 * angle))
 
 
+def window_failures(name, rows):
+    """Check the observed 100 ms sequence, without reconstructing a spectrum."""
+    history = 0
+    previous = None
+    for row in rows:
+        reason = row["reason"]
+        where = f'{name} at sample {row["end_sample"]}'
+        # Even the withdrawal case retains background. Only the silence
+        # fixture has a zero-energy 100 ms window.
+        if (name == "silence") != (reason == "silence"):
+            yield f"silence inconsistent with input: {where}"
+        if reason in ("weak_tone", "silence", "gap", "invalid_sample"):
+            history, previous = 0, None
+            continue
+
+        # A reset requires 9 warmup reports, then 40 accepted estimates
+        # before the first possible lock. A rejected estimate resets history.
+        history += 1
+        if (reason == "warmup") != (history < 10):
+            yield f"unexpected warmup: {where}"
+        if reason == "warmup":
+            continue
+
+        hz, raw = float(row["hz"]), float(row["raw_hz"])
+        level, confidence = float(row["prominence_db"]), float(row["confidence"])
+        if not hz or not raw:
+            raise ValueError(f"{where}: missing frequency estimate")
+        # Coarse peak 85..115 Hz, phase correction <= 1 Hz and fitted
+        # slope correction < 0.6 Hz for count >= 100 and confidence >= .85.
+        if not (83 <= hz <= 117 and 83 <= raw <= 117):
+            yield f"estimate outside search range: {where}"
+        if (reason == "out_of_band") != (history >= 50 and not 90 <= hz <= 110):
+            yield f"contradictory band: {where}"
+        # The printed value may round up to exactly 10 at the boundary.
+        if (level < 0 or (reason == "low_prominence" and level > 10)
+                or (reason not in ("low_prominence", "out_of_band") and level < 10)
+                or (reason in ("stabilizing", "unstable", "ok") and confidence < .85)):
+            yield f"contradictory peak quality: {where}"
+        if reason not in ("ok", "stabilizing"):
+            history, previous = 0, None
+            continue
+        if (reason == "ok") != (history >= 50):
+            yield f"unexpected lock timing: {where}"
+        if previous is not None and abs(hz - previous) > .1 + 1e-12:
+            yield f"frequency jump without reset: {where}"
+        previous = hz
+
+
 def check_shape(name, case, data):
     if (not isinstance(data, array) or len(data) != 16000 * case.get("seconds", 30)
             or data.typecode != "f" or data.itemsize != 4):

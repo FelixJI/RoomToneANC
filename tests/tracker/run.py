@@ -27,15 +27,16 @@ def missing(error):
 
 sys.path.insert(0, str(ROOT / "host" / "fixtures"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The CLI clears old output before loading local code. Importing this
+# module in a unit test must leave the normal build directory untouched.
 try:
+    if __name__ == "__main__":
+        invalidate_previous()
     from tones import BLOCK, RATE, SECONDS, generate
-    from evidence import check_cases, check_input, check_shape
-except Exception as error:
-    # A broken generator invalidates the CLI run too. Importing this module
-    # from a unit test must never clear results in the normal build directory.
+    from evidence import check_cases, check_input, check_shape, window_failures
+except (Exception, SystemExit) as error:
     if __name__ != "__main__":
         raise
-    invalidate_previous()
     missing(error)
 
 DRIVER = "driver.exe" if os.name == "nt" else "driver"
@@ -193,8 +194,6 @@ def evaluate(name, params, lines, writer, *, repeat=False):
         # printed place can be 1e-12 Hz, so exact half steps are ambiguous.
         if not on_grid or abs(hz - raw) > .0005 + 1e-12 or (valid and not 90 <= hz <= 110):
             failures.append(f"frequency reporting or band at {t}")
-        if valid and (confidence < .85 or prominence < 10):
-            failures.append(f"lock below threshold at {t}")
         if valid and row["peak_pending"] == "0":
             checked.append(t)
         target = truth(name, params, t)
@@ -220,6 +219,7 @@ def evaluate(name, params, lines, writer, *, repeat=False):
             events[t] = row["reason"]
         writer.writerow([name + "#2" if repeat else name, *row.values(), target, error])
 
+    failures.extend(window_failures(name, rows))
     fraction = valid_after / evaluated if evaluated else 0
     p95 = sorted(errors)[math.ceil(0.95 * len(errors))-1] if errors else None
     raw_p95 = sorted(raw_errors)[math.ceil(0.95 * len(raw_errors))-1] if raw_errors else None
@@ -335,7 +335,8 @@ def publish_status(report):
 
 
 def main():
-    invalidate_previous()
+    if __name__ != "__main__":
+        invalidate_previous()
     if (RATE, BLOCK, SECONDS) != (16000, 128, 30):
         raise ValueError("unexpected sampling configuration")
     with TemporaryDirectory(dir=BUILD) as tmp:
