@@ -55,7 +55,9 @@ python3 -m host.evaluate recompute 副本.csv --peak-hz 93
 
 先看停测提示。按“主频待核”所在的测点、事件、组号核对原始记录，确认计划、实际校准和本次噪声，另获授权再补齐相同配置的证据。不要改代号或删掉失败组。原衰减仍计入统计，受影响的测点与整批不能通过。保护、增噪和失败仍优先。这个核对不能证明校准已经完成、开启时的实际频率或现场效果。
 
-JSON 的 `peak_check` 列出指定值 `requested_hz`、计划值 `plan_hz`、计划疑点 `plan_issue`、全部有效关窗的最小和最大读数 `off_range_hz`，以及需核对的组数 `mismatched`。逐组查 `peak_mismatch` 与 `off_peaks_hz`。有显式指定时逐组与指定值比较，计划冲突单列。无目标或该组无效时标记为 null。没有发现矛盾也可能只是没有可比记录。
+JSON 的 `peak_check` 列出指定值 `requested_hz`、计划值 `plan_hz`、计划疑点 `plan_issue`、全部有效关窗的最小和最大读数 `off_range_hz`，以及需核对的组数 `mismatched`。逐组查 `peak_mismatch` 与 `off_peaks_hz`。有显式指定时逐组与指定值比较，计划冲突单列。无目标或该组无效时 `peak_mismatch` 为 `null`。没有发现矛盾也可能只是没有可比记录。
+
+校准代号只填匿名代号。JSON 组键和文本中的最差组可能带出原代号，计划标记损坏也一样。不要填入设备标识或个人信息。
 
 ### 同一个校准代号，主峰却不同
 
