@@ -9,31 +9,32 @@ IQ carrier(double hz, Sample n) {
 }
 
 void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, double fitted, Result& out) {
-    if (crossed) return;
     const bool jump = blocks && std::norm(z - previous) > 0.01 * std::norm(previous);
-    if (t.closing || closed) {
-        // A gap can hide near a zero crossing, even with an unchanged
-        // projection. Two adjacent samples of a clean 95-105 Hz sine
-        // have at least (1-cos(2*pi*95/rate)) times its squared amplitude.
-        out.continues = !jump;
-        const double floor = 0.00005 * std::norm(z);
-        for (float v : x) {
-            const bool low = double(v) * v < floor;
-            if (low && last_low) out.continues = false;
-            last_low = low;
-        }
-        if (closed) {
-            crossed = true;
-            return;  // The first later block can only veto.
-        }
+    // A gap near a zero crossing can hide in a block's projection.
+    // Reject both adjacent low samples and a poor fit with nonzero
+    // background. A clean 95 Hz sine cannot have two such low samples.
+    const double floor = 0.00005 * std::norm(z);
+    bool gap = false;
+    for (float v : x) {
+        const bool low = double(v) * v < floor;
+        if (low && last_low) gap = true;
+        last_low = low;
     }
+    const bool poor_fit = fitted < 0.99 * out.power;
+    out.continues = !jump && !gap;
+    if (closed) {
+        // Later blocks can only veto, all the way through the silent check.
+        previous = z;
+        out.continues = out.continues && !poor_fit;
+        return;
+    }
+    if (poor_fit || !out.continues) invalid = true;
     // Normalized phase increments give a second frequency check.
     // The mean can cancel across a reversal. The mean square cannot.
     if (blocks) {
         const double turn = 2 * std::imag(z * std::conj(previous)) / (std::norm(z) + std::norm(previous));
         turns += turn;
         turn_squares += turn * turn;
-        if (jump) invalid = true;
     }
     previous = z;
     ++blocks;
@@ -62,7 +63,7 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
 
     if (!t.closing) return;
     closed = true;
-    if (invalid || residual > power * 0.1) return;
+    if (invalid) return;
     constexpr double tau = 6.283185307179586;
     constexpr double phase_scale = audio::rate / (tau * block);
     constexpr double cosine_scale = audio::rate / (tau * d);
@@ -78,9 +79,13 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     // Independent noise contributes variance, not a signed offset.
     // Keep the remaining scatter in both frequency comparisons.
     const double variance = std::max(0.0, (squares - sum * mean) / steps - noise / blocks);
-    out.margin_hz = std::sqrt(error * error + variance * cosine_scale * cosine_scale / (1 - mean * mean));
-    out.prefix_hz = blocks == 1 ? std::acos(mean) * cosine_scale
-                                : t.hz + std::asin(turns / steps) * phase_scale;
+    const double margin = std::sqrt(error * error + variance * cosine_scale * cosine_scale / (1 - mean * mean));
+    const double local = std::acos(mean) * cosine_scale;
+    const double rotation = blocks == 1 ? local : t.hz + std::asin(turns / steps) * phase_scale;
+    // Repeated phase resets can hide consistent within-block detuning.
+    // Require both estimates to agree with calibration and the last lock.
+    out.prefix_low_hz = std::min(local, rotation - margin);
+    out.prefix_high_hz = std::max(local, rotation + margin);
 }
 
 Result Worker::process(const Ticket& t, const Input& in) {

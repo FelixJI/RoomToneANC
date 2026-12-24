@@ -305,9 +305,11 @@ void changing_conditions() {
 // continuous phase. Also try a partial block and a phase step at equal Hz.
 void boundary_evidence() {
     constexpr unsigned end=event+recurrence/block;
-    struct Case { unsigned early; double hz, jump; unsigned skip; bool resume; };
+    struct Case { unsigned early; double hz, jump; unsigned skip; bool resume, reset=false; };
     for(auto c : {Case{12,100.1,0,0,false},Case{2,103,0,0,false},
                   Case{2,100.051,0,0,false},Case{12,100.04,0,0,true},
+                  // A phase reset of 0.005 rad per block hides the detuning.
+                  Case{2,100.1,0,0,false,true},Case{12,100.1,0,0,false,true},
                   Case{1,100,.25,0,false},Case{1,100,0,48,false},
                   // The final confirmation and expiry can share a tick.
                   Case{warmup_blocks+steady_blocks,100,0,48,false},
@@ -323,7 +325,8 @@ void boundary_evidence() {
                 audio::Block x{};
                 for(unsigned j=at==end-c.early?c.skip:0;j<block;++j) {
                     double dt=(double(at)*block+j-end*block)/audio::rate;
-                    x[j]=float(.12*std::cos(.7+simulation::tau*(c.hz*dt+c.jump)));
+                    double turns=c.reset ? tone*dt+(c.hz-tone)*(j-63.5)/audio::rate : c.hz*dt+c.jump;
+                    x[j]=float(.12*std::cos(.7+simulation::tau*turns));
                 }
                 p.step(Fault::none,true,&x);
             } else p.step();
@@ -349,9 +352,15 @@ void boundary_evidence() {
 // also be hidden by a louder remainder of the same 160-point period.
 void interrupted_return() {
     constexpr unsigned end=event+recurrence/block;
-    for(unsigned early : {1u,12u,126u}) for(bool gap : {false,true}) {
-        if(!gap && early==1) continue;
-        scenario=gap?"gap across deadline":"opposite detuning";
+    struct Case { unsigned early; bool gap; unsigned offset=0; double floor=0; };
+    for(auto c : {Case{12,false},Case{126,false},Case{1,true},Case{12,true},Case{126,true},
+                  // Weak background instead of exact zeros, a gap later in
+                  // the same silent check and a lock due at the deadline.
+                  Case{1,true,0,.002},Case{1,true,160},Case{1,true,80000,.002},
+                  Case{warmup_blocks+steady_blocks,true}}) {
+        const auto early=c.early;
+        const bool gap=c.gap;
+        scenario=gap?"gap at "+std::to_string(c.offset)+" after "+std::to_string(early):"opposite detuning";
         Pair p;
         p.withdraw=event;
         p.silence_blocks=end-early-event;
@@ -367,11 +376,13 @@ void interrupted_return() {
                 // Keep phase continuous through both changes.
                 p.phase+=simulation::tau*.1*(early/2)*block/audio::rate;
             }
-            if(gap && (at==end || at==end+1)) {
+            if(gap && at>=end+c.offset/block && at<=end+(c.offset+159)/block) {
                 audio::Block x{};
                 for(unsigned i=0;i<block;++i) {
                     const unsigned n=(at-end)*block+i;
-                    if(n>=48) x[i]=float(.12*(n<160?1.174:1)*std::cos(simulation::tau*n/160+p.phase));
+                    const unsigned j=n-c.offset;
+                    if(j<48) x[i]=float(i%2?-c.floor:c.floor);
+                    else x[i]=float(.12*(j<160?1.174:1)*std::cos(simulation::tau*n/160+p.phase));
                 }
                 p.step(Fault::none,true,&x);
             } else {

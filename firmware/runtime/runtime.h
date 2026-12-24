@@ -170,8 +170,7 @@ struct Result {
     bool present{};       // 128-point pre-screen passed at the ticket frequency
     bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
     bool continues{};     // no detected gap, phase step or inconsistent rotation at expiry
-    double prefix_hz{};   // pre-deadline estimate only, zero when unresolved
-    double margin_hz{};   // conservative allowance for short-window error
+    double prefix_low_hz{}, prefix_high_hz{};  // pre-deadline interval, zero when unresolved
     Sample missing{};     // first sample of the first consecutive low reconstruction block
     double power{};
     bool output_denied{}; // transport refused a non-zero offer: lock out
@@ -195,7 +194,7 @@ private:
     // block, even when rebuilding the long tracker on the following tick.
     struct Prefix {
         unsigned blocks{};
-        bool last_low{}, invalid{}, closed{}, crossed{};
+        bool last_low{}, invalid{}, closed{};
         IQ previous{};
         double power{}, residual{}, sum{}, squares{}, noise{}, turns{}, turn_squares{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
@@ -315,13 +314,12 @@ class Guard {
             if (!result.continues) return false;
             if (run_ > warmup_blocks && (!roomtone::qualified(estimate_) || !compatible())) return false;
             // Entire prefix, including the trigger discarded by release.
-            window_match_ = compatible(result.prefix_hz - result.margin_hz) &&
-                            compatible(result.prefix_hz + result.margin_hz);
+            window_match_ = compatible(result.prefix_low_hz) && compatible(result.prefix_high_hz);
             // A single unresolved block is an isolated peak. A longer
             // noisy run may finish its pending spectrum, never enable.
-            return window_match_ || (run_ > 1 && !result.prefix_hz && !estimate_.confirmed());
+            return window_match_ || (run_ > 1 && !result.prefix_high_hz && !estimate_.confirmed());
         }
-        if (now == deadline + block && !result.continues) return false;
+        if (window_match_ && !result.continues) return false;
         if (run_ <= warmup_blocks) return true;
         return run_ <= warmup_blocks + steady_blocks + 1 &&
                roomtone::qualified(estimate_) && compatible() &&
@@ -516,7 +514,10 @@ public:
                 }
                 if (mode_ != Mode::Listening) {
                     recheck();
-                    if (steady_ >= steady_blocks && estimate_.confirmed() && calibrated_ && compatible()) {
+                    // If the final confirmation and deadline coincide, the
+                    // next block must still be allowed to veto before enable.
+                    const bool boundary = mode_ == Mode::Recur && now == missing_ + recurrence;
+                    if (!boundary && steady_ >= steady_blocks && estimate_.confirmed() && calibrated_ && compatible()) {
                         start_control = true;
                         capture(now, mode_ != Mode::Recur);
                     }
