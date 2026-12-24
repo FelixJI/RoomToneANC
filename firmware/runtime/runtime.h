@@ -169,7 +169,7 @@ struct Result {
     bool absent{};        // reconstructed external fell silent
     bool present{};       // 128-point pre-screen passed at the ticket frequency
     bool quiet{};         // raw mic below quiet_fraction of the enabled external amplitude
-    bool continues{};     // no detected gap, phase step or inconsistent rotation at expiry
+    bool continues{};     // no detected interruption during the boundary check
     double prefix_low_hz{}, prefix_high_hz{};  // pre-deadline interval, zero when unresolved
     Sample missing{};     // first sample of the first consecutive low reconstruction block
     double power{};
@@ -195,8 +195,12 @@ private:
     struct Prefix {
         unsigned blocks{};
         bool last_low{}, invalid{}, closed{};
+        std::uint8_t faint{};
         IQ previous{};
-        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{};
+        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{}, expected{};
+        double tail_value{}, tail_slope{}, edge_cross{}, edge_power{};
+        double later_squares{};
+        unsigned later_blocks{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
     } prefix_;
 };

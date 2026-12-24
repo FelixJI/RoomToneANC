@@ -361,55 +361,99 @@ void boundary_evidence() {
     }
 }
 
-// Opposite frequency errors cancel in the average. A short gap can
-// also be hidden by a louder remainder of the same 160-point period.
+// Each interruption must be observed after real control, withdrawal
+// and return. Any enable is a failure even if TX stayed silent.
+template<typename Step>
+void reject_return(unsigned early, Step step) {
+    constexpr unsigned end=event+recurrence/block;
+    Pair p;
+    p.withdraw=event;
+    p.silence_blocks=end-early-event;
+    p.noise=0;
+    bool expired=false;
+    for(at=0;at<end+810;++at) {
+        step(p);
+        if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
+        if(at==end-early) require(p.a.guard.mode()==Mode::Recur,"missing window");
+        if(at<end-early) continue;
+        require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                p.b.sink.applied==audio::Block{},"interrupted candidate resumed");
+        if(std::string_view(p.a.guard.reason())=="expired") expired=true;
+    }
+    require(expired && p.a.guard.mode()==Mode::Listening && !p.a.guard.snapshot().single,"not expired");
+}
+
 void interrupted_return() {
     constexpr unsigned end=event+recurrence/block;
-    struct Case { unsigned early; bool gap; unsigned offset=0; double floor=0; };
-    for(auto c : {Case{12,false},Case{126,false},Case{1,true},Case{12,true},Case{126,true},
-                  // Weak background instead of exact zeros, a gap later in
-                  // the same silent check and a lock due at the deadline.
-                  Case{1,true,0,.002},Case{1,true,160},Case{1,true,80000,.002},
-                  Case{warmup_blocks+steady_blocks,true}}) {
-        const auto early=c.early;
-        const bool gap=c.gap;
-        scenario=gap?"gap at "+std::to_string(c.offset)+" after "+std::to_string(early):"opposite detuning";
-        Pair p;
-        p.withdraw=event;
-        p.silence_blocks=end-early-event;
-        p.noise=0;
-        if(gap) p.phase=simulation::tau*(.25-23.5/160);
-        bool expired=false;
-        for(at=0;at<end+800;++at) {
-            if(!gap && at>=end-early && at<end) {
-                const bool high=at<end-early/2;
-                const double delta=high?.1:-.1;
+    // Opposite frequency errors cancel in the average. Keep the phase
+    // continuous through both changes.
+    for(unsigned early : {12u,126u}) {
+        scenario="opposite detuning "+std::to_string(early);
+        reject_return(early,[&](Pair& p) {
+            if(at>=end-early && at<end) {
+                const double delta=at<end-early/2?.1:-.1;
                 p.frequency=tone+delta;
                 p.phase=.7-simulation::tau*delta*(end-early/2)*block/audio::rate;
-                // Keep phase continuous through both changes.
                 p.phase+=simulation::tau*.1*(early/2)*block/audio::rate;
             }
-            if(gap && at>=end+c.offset/block && at<=end+(c.offset+159)/block) {
-                audio::Block x{};
-                for(unsigned i=0;i<block;++i) {
-                    const unsigned n=(at-end)*block+i;
-                    const unsigned j=n-c.offset;
-                    if(j<48) x[i]=float(i%2?-c.floor:c.floor);
-                    else x[i]=float(.12*(j<160?1.174:1)*std::cos(simulation::tau*n/160+p.phase));
-                }
-                p.step(Fault::none,true,&x);
-            } else {
-                if(!gap && at==end) { p.frequency=tone; p.phase=.7; }
-                p.step();
+            if(at==end) { p.frequency=tone; p.phase=.7; }
+            p.step();
+        });
+    }
+
+    // A louder remainder can hide the interruption in a full-period fit.
+    struct Gap { unsigned early, offset=0; double floor=0; unsigned erased=48; };
+    for(auto c : {Gap{1},Gap{12},Gap{126},Gap{1,0,.002},Gap{1,160},Gap{1,80000,.002},
+                  Gap{warmup_blocks+steady_blocks},Gap{1,0,.002,16}}) {
+        scenario="gap "+std::to_string(c.erased)+" at "+std::to_string(c.offset)+
+                 " after "+std::to_string(c.early)+" with "+std::to_string(c.floor);
+        reject_return(c.early,[&](Pair& p) {
+            p.phase=simulation::tau*(.25-(c.erased-1)/320.);
+            if(at<end+c.offset/block || at>end+(c.offset+159)/block) return p.step();
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const unsigned n=(at-end)*block+i;
+                const unsigned j=n-c.offset;
+                const double gain=c.erased==48 && j<160?1.174:1;
+                if(j<c.erased) x[i]=float(i%2?-c.floor:c.floor);
+                else x[i]=float(.12*gain*std::cos(simulation::tau*n/160+p.phase));
             }
-            if(at==event-1) require(p.a.sink.applied!=audio::Block{},"no initial control");
-            if(at==end-early) require(p.a.guard.mode()==Mode::Recur,"missing window");
-            if(at<end-early) continue;
-            require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
-                    p.b.sink.applied==audio::Block{},"interrupted candidate resumed");
-            if(std::string_view(p.a.guard.reason())=="expired") expired=true;
-        }
-        require(expired && p.a.guard.mode()==Mode::Listening,"not expired");
+            p.step(Fault::none,true,&x);
+        });
+    }
+
+    for(unsigned offset : {0u,625u}) {
+        scenario="change after deadline "+std::to_string(offset);
+        reject_return(1,[&](Pair& p) {
+            if(at==end+offset) {
+                p.frequency=103;
+                p.phase=.7-simulation::tau*3*at*block/audio::rate;
+            }
+            if(at==end+offset+1) {
+                p.frequency=tone;
+                p.phase=.7+simulation::tau*3*block/audio::rate;
+            }
+            p.step();
+        });
+    }
+
+    // Change frequency with center phase unchanged. Test a single
+    // interruption and repeated resets masked by a coherent background.
+    struct Detune { unsigned early, start, count; double hz, alternating; };
+    for(auto c : {Detune{125,end-1,1,.5,0},Detune{1,end+625,1,.5,.0033},
+                  Detune{30,end-30,30,.1,0}}) {
+        scenario="local detuning "+std::to_string(c.hz)+" at "+std::to_string(c.start);
+        reject_return(c.early,[&](Pair& p) {
+            if(at<c.start || at>=c.start+c.count) return p.step();
+            audio::Block x{};
+            for(unsigned i=0;i<block;++i) {
+                const double t=(double(at)*block+i-end*block)/audio::rate;
+                const double noise=c.count>1 ? .00022*std::cos(.7+simulation::tau*(225*t+1./256))
+                                             : (i%2?-c.alternating:c.alternating);
+                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+c.hz*(i-63.5)/audio::rate))+noise);
+            }
+            p.step(Fault::none,true,&x);
+        });
     }
 }
 
