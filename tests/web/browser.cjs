@@ -80,7 +80,8 @@ async function replay(browser,width,failedUpload=false) {
   page.setDefaultTimeout(5500);
   await page.goto('https://room.test/');
   const good={...s};
-  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,current:0,afterQuiet:true},
+  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,current:0,afterQuiet:true,
+                   history:Array(16).fill(null)},
                 width<500?{target:'adv-update'}:{version:failedUpload?'a16-test':'LNC-fixture'});
   await page.fill('#code',pin);
   await page.click('#pair button');
@@ -88,6 +89,11 @@ async function replay(browser,width,failedUpload=false) {
   assert.equal(await page.textContent('#mode'),'状态未知');
   assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
   assert(await page.isDisabled('[data-cmd=cancel]') && await page.isEnabled('[data-cmd=stop]'));
+  // First accepted response on this page, with no prior live state.
+  Object.assign(s,{version:good.version,target:good.target});
+  await page.locator('#explain').filter({hasText:'已撤出控制'}).waitFor();
+  assert.match(await page.textContent('#exit'),width<500?/锁止/:/取消等待/);
+  assert(await page.isEnabled('[data-cmd=cancel]') && await page.isEnabled('[data-cmd=stop]'));
   Object.assign(s,good);
   delete s.afterQuiet;
   await page.waitForSelector('#freq path',{state:'attached'});
@@ -607,6 +613,7 @@ async function delayedReplies(browser) {
                      {remaining:3},{reason:'frequency'},{reason:'recheck'},
                      {...locked,reason:'ambiguous'},{...locked,reason:'quiet'},{...locked,candidate:false},
                      {current:8},{events:0,duration:0},{events:0},{duration:0},{duration:.009},
+                     {events:1,duration:.008},{events:2,duration:.016},{...locked,duration:.016},
                      {...locked,current:0},{...locked,duration:.008},{...locked,events:1},{events:4000}]) {
     Object.assign(s,bad);
     await page.waitForSelector('#stale');
