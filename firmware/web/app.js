@@ -180,8 +180,15 @@ function validState(s) {
 function listeningConflict(s) {
   if (s.mode!=='listen') return '';
   if ((s.verifying!==undefined && typeof s.verifying!=='boolean') ||
+      (s.verifying && s.valid) || (s.reason==='verify' && s.verifying===false) ||
       (s.cal && (s.verifying || s.reason==='verify' || s.reason==='uncalibrated')))
     return '校准读数冲突，请核对本机';
+  // Only instantaneous action codes must agree with a simultaneous result.
+  // Later live detector reasons may differ from the reason for the action.
+  if (s.outcome && ((s.reason==='expired' && s.outcome!=='expired') ||
+      (s.reason==='cancel' && s.outcome!=='cancelled') ||
+      (s.reason==='uncalibrated' && !['single_no_cal','continuous_no_cal'].includes(s.outcome))))
+    return '操作结果冲突，请核对本机';
   // Unknown reasons already disable arming. A known protection or control
   // reason paired with listening cannot confirm that the device is idle.
   const live=['listen','warmup','silence','weak_tone','low_prominence','ambiguous','unstable',
