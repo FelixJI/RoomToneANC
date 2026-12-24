@@ -100,7 +100,10 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
 
     def number(name, convert):
         try:
-            return convert(row[name])
+            value = convert(row[name])
+            if isinstance(value, float) and not isfinite(value) and "非有限值" not in reasons:
+                reasons.append("非有限值")
+            return value
         except (ValueError, TypeError):
             unparsable.append(name)
             return float("nan")
@@ -140,20 +143,16 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
             out[f"{band}_db"] = db(min(pre, post) + abs(pre - post) / 2, on)
     if unparsable:
         reasons.append("无法解析:" + ",".join(dict.fromkeys(unparsable)))
-        return out
-    if not all(isfinite(x) for x in (pre_hz, post_hz, center_hz, seconds, *prominence)):
-        reasons.append("非有限值")
-        return out
     if drops < 0:
         reasons.append("掉块数为负")
-        return out
     if str(row["增益固定"]).strip().lower() not in GAIN_FIXED:
         reasons.append("增益变化")
     if drops > 0:
         reasons.append("掉块")
-    if not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
+    if isfinite(seconds) and not min_segment_s - EPS <= seconds <= SEGMENT_S + EPS:
         reasons.append("时长")
-    if not BAND_HZ[0] <= center_hz <= BAND_HZ[1] or abs(center_hz - (pre_hz + post_hz) / 2) > MAX_CENTER_ERROR_HZ + EPS:
+    if isfinite(center_hz) and (not BAND_HZ[0] <= center_hz <= BAND_HZ[1] or
+                               abs(center_hz - (pre_hz + post_hz) / 2) > MAX_CENTER_ERROR_HZ + EPS):
         reasons.append("中心频率")
     if abs(pre_hz - post_hz) > MAX_PEAK_DIFF_HZ + EPS:
         reasons.append("频差>0.2Hz")
@@ -166,7 +165,7 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
         if value is None or not text:
             continue
         try:
-            mismatch = not isfinite(float(text)) or abs(float(text) - value) > RECORD_TOLERANCE_DB
+            mismatch = not isfinite(float(text)) or abs(float(text) - value) > RECORD_TOLERANCE_DB + EPS
         except ValueError:
             mismatch = True
         if mismatch:

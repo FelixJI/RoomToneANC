@@ -9,6 +9,7 @@ Rejections never echo cell values, configuration values or file system paths.
 """
 import argparse
 import csv
+import io
 import json
 from pathlib import Path
 import sys
@@ -26,21 +27,19 @@ def load_rows(source):
         text = sys.stdin.read()
     else:
         text = Path(source).read_text(encoding="utf-8-sig")
-    lines = text.splitlines()
-    if not lines:
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    names = next(reader, None)
+    if names is None:
         raise InvalidHeader(["空输入"])
-    names = next(csv.reader([lines[0]]))
     problems = header_problems(names)
     if problems:
         raise InvalidHeader(problems)
     rows = []
-    number = 1
-    for values in csv.reader(lines[1:]):
-        number += 1
+    for values in reader:
         if not any(value.strip() for value in values):
             continue
         if len(values) != len(names):
-            raise InvalidHeader([f"列数不符:第{number}行"])
+            raise InvalidHeader([f"列数不符:第{reader.line_num}行"])
         rows.append(dict(zip(names, values)))
     return rows
 
@@ -192,17 +191,17 @@ def main(argv=None):
             return emit(args, json.dumps(data, ensure_ascii=False, indent=2))
         return emit(args, render_bench(data, args.issue, args.board))
     except (InvalidHeader, MissingField, MixedConfiguration, Refused) as error:
-        print("拒绝: " + str(error), file=sys.stderr)
-        return 1
-    except ValueError:
-        print("拒绝: 记录无法解析、含禁止字段或声称实机通过", file=sys.stderr)
-        return 1
+        message = str(error)
+    except (ValueError, csv.Error):
+        message = "记录无法解析、含禁止字段或声称实机通过"
     except (KeyError, TypeError, AttributeError):
-        print("拒绝: 记录结构不符", file=sys.stderr)
-        return 1
+        message = "记录结构不符"
     except OSError:
-        print("拒绝: 无法读取输入或新建输出", file=sys.stderr)
-        return 1
+        message = "无法读取输入或新建输出"
+    print("拒绝: " + message, file=sys.stderr)
+    if args.command == "recompute":
+        print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

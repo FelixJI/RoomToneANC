@@ -293,6 +293,26 @@ class Groups(unittest.TestCase):
         self.assertEqual(result["action"], "STOP")
         self.assertNotEqual(result["verdict"], "SIMULATED_PASS")
 
+    def test_rounding_at_record_tolerance_does_not_drop_a_failure(self):
+        for recorded in ("1.99", "2.01"):
+            extra = dict(qualified("E3", 1, "P0"), 开启窄带功率="-2dB", 窄带衰减_dB=recorded)
+            result = summarize(qualified_set() + [extra])
+            self.assertEqual((result["verdict"], result["action"]), ("FAIL", "STOP"))
+            self.assertEqual(result["positions"]["P0"]["valid_groups"], 4)
+        self.assertFalse(attenuation(make_row(开启窄带功率="-2dB", 窄带衰减_dB="1.989"))["valid"])
+
+    def test_one_pass_csv_reader_cannot_drop_a_protection_event(self):
+        rows = qualified_set() + [dict(qualified("E3", 1, "PL"), 保护原因="急停")]
+        report = summarize(csv.DictReader(io.StringIO(to_csv(rows))))
+        self.assertEqual((len(report["groups"]), report["action"]), (13, "STOP"))
+
+    def test_multiple_defects_are_kept_on_the_same_row(self):
+        row = make_row(保护原因="PRIVATE", 增益固定="否", 中心_Hz="bad", 掉块数="2", 无效原因="PRIVATE")
+        result = attenuation(row)
+        self.assertFalse(result["valid"])
+        for reason in ("保护触发", "增益变化", "掉块", "记录有无效原因", "无法解析:中心_Hz"):
+            self.assertIn(reason, result["reasons"])
+
     def test_invalid_annotation_and_normal_background_exclusion(self):
         for fields in [dict(有效性="INVALID"), dict(有效性="待确认"), dict(无效原因="PRIVATE_NOTE"),
                        dict(有效性="有效", 无效原因="PRIVATE_NOTE")]:
@@ -522,6 +542,28 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(cli("recompute", "-", stdin="not,a,header\n").returncode, 1)
         self.assertEqual(cli("recompute", "-", stdin="").returncode, 1)
         self.assertEqual(cli("recompute", str(ROOT / "nope.csv")).returncode, 1)
+
+    def test_multiline_csv_does_not_join_values(self):
+        rows = qualified_set()
+        rows[6]["有效性"] = "有\n效"
+        result = cli("recompute", "-", "--json", stdin=to_csv(rows))
+        self.assertEqual(json.loads(result.stdout)["action"], "RECHECK")
+        rows[6]["固件提交"] = "abc\n1234"
+        mixed = cli("recompute", "-", stdin=to_csv(rows))
+        self.assertEqual(mixed.returncode, 1)
+        self.assertNotIn("abc", mixed.stderr)
+        malformed = cli("recompute", "-", stdin=to_csv(qualified_set()) + '"PRIVATE')
+        self.assertEqual(malformed.returncode, 1)
+        self.assertNotIn("PRIVATE", malformed.stderr)
+        self.assertNotIn("Traceback", malformed.stderr)
+
+    def test_rejected_protection_batch_still_instructs_stop(self):
+        for corrupt in (dict(相对横移_cm="bad"), dict(相对横移_cm="0"), dict(固件提交="OTHER")):
+            stop = dict(qualified("E3", 1, "PL"), 保护原因="PRIVATE", **corrupt)
+            result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set() + [stop]))
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("停测", result.stderr)
+            self.assertNotIn("PRIVATE", result.stderr)
 
     def test_header_rules(self):
         header = to_csv(qualified_set()[:1]).splitlines()

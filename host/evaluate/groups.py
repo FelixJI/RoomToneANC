@@ -53,6 +53,7 @@ def check_single_configuration(rows):
 
 def evaluate_groups(rows, unit="linear"):
     """Return one result per input row, in order, with invalid rows retained."""
+    rows = list(rows)  # Accept one-pass readers as well as in-memory fixtures.
     check_single_configuration(rows)
     results = [dict(key=group_key(r), **attenuation(r, unit)) for r in rows]
     offsets = {}
