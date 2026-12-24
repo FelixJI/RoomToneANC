@@ -65,8 +65,8 @@ void Worker::Prefix::Reference::reset(double hz) {
 
 void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, double fitted, Result& out) {
     const bool jump = blocks && std::norm(z - previous) > 0.01 * std::norm(previous);
-    // Even around a zero crossing, a clean 95 Hz sine has at least
-    // one sample above sin(7*pi*95/rate) > 0.12 of its amplitude in
+    // Even around a zero crossing, a clean 90 Hz sine has at least
+    // one sample above sin(7*pi*90/rate) > 0.12 of its amplitude in
     // eight samples. Check a weak background as well as outright zeros.
     const double amplitude2 = std::norm(z);
     bool gap = false;

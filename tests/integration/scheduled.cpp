@@ -273,6 +273,118 @@ void recurrence_boundary() {
     }
 }
 
+// Exercise local calibration, arming and the same scheduler used by
+// each image. A confirmed peak alone must never cause control.
+void operating_band() {
+    struct Trial {
+        double calibrated, heard;
+        unsigned silence;
+        bool repeat=false;
+    };
+    for (auto c : {Trial{90,90,250}, Trial{110,110,250},
+                   Trial{93,93,3738}, Trial{93,93,3749}, Trial{93,93,3750},
+                   Trial{93,93,3763,true}, Trial{100,93,0}, Trial{93,100,0}}) {
+        scenario="band "+std::to_string(c.calibrated)+" to "+std::to_string(c.heard)+
+                 " gap "+std::to_string(c.silence);
+        at=0;
+        System s;
+        s.frequency=c.calibrated;
+        s.continuous=c.repeat;
+        require(s.scheduler.start(),"boot");
+        const bool mismatch=c.calibrated!=c.heard;
+        const bool expires=!c.repeat && c.silence>=recurrence/block;
+        const unsigned back=event+c.silence;
+        unsigned first=0;
+        bool expired=false;
+        for (;at<(mismatch?event:back+1100);++at) {
+            if (at==80) s.connect();
+            if (at==verified) s.frequency=c.heard;
+            s.missing=at>=event && at<back;
+            s.step();
+            const auto state=s.guard.snapshot();
+            const auto& reading=s.guard.estimate();
+            const bool tx=s.sink.applied!=audio::Block{};
+            if (at<calibration || (at>=verified && (at<enable || mismatch)))
+                require(!tx && !s.out.ticket.enable && !state.grants,"early or mismatched control");
+            if (at==calibration-1) {
+                require(state.mode==Mode::Listening && reading.confirmed() && reading.hz==c.calibrated,
+                        "no initial lock");
+                const unsigned bin=unsigned((c.calibrated-90+1)/2);
+                require(reading.bands[bin]==9,"peak outside display bin");
+            }
+            if (at==calibration) require(state.mode==Mode::Calibrating &&
+                                         s.out.ticket.hz==c.calibrated,"wrong probe");
+            if (at==verified+1) require(state.calibrated,"probe not verified");
+            if (at==enable) {
+                require(reading.confirmed() && reading.hz==c.heard,"wrong recheck");
+                if (mismatch)
+                    require(state.mode==Mode::Listening && std::string_view(state.reason)=="frequency",
+                            "missing frequency mismatch");
+                else require(state.grants==1 && state.single!=c.repeat,"no confirmation");
+            }
+            if (at==event-1 && !mismatch) {
+                require(tx && state.mode==Mode::Controlling && s.out.ticket.hz==c.heard,"no first run");
+                web::Report live{};
+                require(web::port.copy(at*block,live) && live.state.valid && live.state.hz==c.heard &&
+                        live.state.external && live.history[0].valid && live.history[0].hz==c.heard,
+                        "lost live reading or history");
+#if ROOMTONE_cardputer_adv
+                const auto row="0,"+std::to_string(unsigned(c.heard*10))+",";
+                require(s.disk.files.at(3).find(row)==0,"missing ADV frequency");
+#endif
+            }
+            if (at==event+150)
+                require(state.mode==(c.repeat?Mode::Waiting:Mode::Recur) && state.missing==event*block,
+                        "wrong withdrawal");
+            if (at>=event+150 && (expires || at<back+warmup_blocks+steady_blocks))
+                require(!tx && !s.out.ticket.enable,"early or expired reentry");
+            if (std::string_view(state.reason)=="expired") expired=true;
+            if (at>=back && tx && !first) first=at;
+        }
+        if (mismatch || expires)
+            require(!first && expired==expires && s.guard.mode()==Mode::Listening,"invalid authorization");
+        else {
+            require(!expired && first && s.sink.applied!=audio::Block{} &&
+                    s.out.ticket.hz==c.heard && s.guard.snapshot().grants==1,"lost good return");
+            s.step(c.repeat?Fault::gap:Fault::stop);
+            ++at;
+            s.step();
+            require(s.guard.mode()==Mode::Locked && !s.guard.calibrated() && s.sink.applied==audio::Block{},
+                    "failed stop");
+        }
+        s.stop();
+    }
+}
+
+// Distinguish the time to detect a change from the time to mute
+// once detected. Exercise both directions near a report boundary.
+void changed_carrier() {
+    for (double hz : {93.,100.}) {
+        scenario="active jump "+std::to_string(hz);
+        at=0;
+        System s;
+        s.frequency=hz;
+        require(s.scheduler.start(),"boot");
+        constexpr unsigned change=event+12;
+        unsigned locked=0;
+        for (;at<change+1250;++at) {
+            if (at==change) {
+                require(s.guard.mode()==Mode::Controlling && s.sink.applied!=audio::Block{} &&
+                        s.out.ticket.hz==hz,"no active carrier");
+                s.frequency=hz==93?100:93;
+            }
+            s.step();
+            if (at<change) continue;
+            if (!locked && s.guard.mode()==Mode::Locked) locked=at;
+            if (locked)
+                require(s.guard.mode()==Mode::Locked && !s.guard.calibrated() && !s.out.ticket.enable &&
+                        s.sink.applied==audio::Block{},"jump was not latched silent");
+        }
+        require(locked && locked-change<=15,"missed operating-band jump");
+        s.stop();
+    }
+}
+
 // Compare semantic fields and every TX sample against the ADV run. This
 // temporary stream never leaves the local build directory.
 struct Trace {
@@ -819,6 +931,8 @@ int main(int argc,char** argv) {
     stop_reports();
     withdrawal_exit();
     recurrence_boundary();
+    operating_band();
+    changed_carrier();
 #if ROOMTONE_cardputer_adv
     dark_exit();
 #endif

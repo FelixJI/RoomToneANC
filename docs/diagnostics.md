@@ -1,6 +1,6 @@
 # ADV 可选诊断与匿名摘要
 
-默认版只做内存自检。集成版在[保护决策后](../firmware/main/main.cpp)复制匿名快照。ADV 镜像保留[诊断接口](../firmware/diagnostics/diagnostics.h)，Atom 不编入这三个入口。两板共用[跟踪器](../dsp/tracker/tracker.cpp)，从已有 90–110 Hz 功率谱按最近的 2 Hz 中心频率分组，正中间的点归入较高一组。每组取最大值，按全谱峰值归一化成 11 个字节，不参与控制或判定。
+默认版只做内存自检。集成版在[保护决策后](../firmware/main/main.cpp)复制匿名快照。ADV 镜像保留[诊断接口](../firmware/diagnostics/diagnostics.h)，Atom 不编入这三个入口。两板共用[跟踪器](../dsp/tracker/tracker.cpp)，在 85–115 Hz 的搜索网格上只取 90–110 Hz 部分，按最近的 2 Hz 中心频率分组，正中间的点归入较高一组。每组取最大值，按全谱峰值归一化成 11 个字节。分组只供观察，不参与控制或判定。比如 93 Hz 网格点归入 94 Hz 组，精确频率要看单峰复核通过后的读数。
 
 ## 实际接线和限制
 

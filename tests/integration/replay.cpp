@@ -602,13 +602,15 @@ void noisy_return() {
     }
 }
 
-void competing_tones() {
+void competing_tones(double center) {
     // The previous calibration is genuine. Only change the external input.
     struct Trial { double spacing; unsigned phase; double ratio; bool cancel = false; };
     for (auto trial : {Trial{.01,1,.85}, Trial{.01,1,1}, Trial{.015,2,.85}, Trial{.015,2,1},
                        Trial{.005,0,.85}, Trial{.005,1,1}, Trial{0,1,0}, Trial{0,1,0,true}}) {
-        scenario="competing_"+std::to_string(trial.spacing)+"_"+std::to_string(trial.ratio);
+        scenario="competing_"+std::to_string(center)+"_"+std::to_string(trial.spacing)+"_"+
+                 std::to_string(trial.ratio);
         Pair p;
+        p.frequency=center;
         p.a.continuous=p.b.continuous=true;
         std::mt19937 noise(510+trial.phase);
         roomtone::Tracker observer;
@@ -620,8 +622,8 @@ void competing_tones() {
             audio::Block x{};
             for(unsigned i=0;i<block;++i) {
                 const double t=simulation::tau*((at-verified)*block+i)/audio::rate;
-                const double other=std::sin((tone-trial.spacing)*t+trial.phase*simulation::tau/8);
-                x[i]=float(.12*(std::sin(tone*t)+trial.ratio*other+
+                const double other=std::sin((center-trial.spacing)*t+trial.phase*simulation::tau/8);
+                x[i]=float(.12*(std::sin(center*t)+trial.ratio*other+
                                  std::sqrt(.15)*(2.*noise()/4294967296.-1)));
             }
             if(observer.push((at-verified)*block,x,estimate) && estimate.valid) {
@@ -747,8 +749,14 @@ void probe_withdrawal() {
 void frequency_cases() {
     using roomtone::Control;
     require(Control::matches(99.6, 99.65) && Control::matches(99.65, 99.6) &&
-            !Control::matches(99.6, 99.651) && !Control::matches(94.999, 95) &&
-            !Control::matches(105.001, 105) && !Control::matches(100, std::numeric_limits<double>::infinity()) &&
+            !Control::matches(99.6, 99.651) && Control::matches(94.999, 95) &&
+            Control::matches(105.001, 105) && Control::matches(90, 90.05) &&
+            Control::matches(90.05, 90) && Control::matches(93, 93.05) &&
+            Control::matches(109.95, 110) && Control::matches(93.05, 93) &&
+            !Control::matches(93, 93.051) && !Control::matches(93, 100) &&
+            !Control::matches(89.999, 90) && !Control::matches(90, 89.999) &&
+            !Control::matches(110.001, 110) && !Control::matches(110, 110.001) &&
+            !Control::matches(100, std::numeric_limits<double>::infinity()) &&
             !Control::matches(std::numeric_limits<double>::quiet_NaN(), 100), "frequency limits");
     for (const char* test : {"boundary", "offset"}) {
         scenario = test;
@@ -1283,7 +1291,8 @@ int main() {
         shifted_return();
         different_capture();
         withdrawal_phases();
-        competing_tones();
+        competing_tones(tone);
+        competing_tones(93);
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();
