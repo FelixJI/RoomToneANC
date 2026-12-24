@@ -7,6 +7,7 @@ from collections import Counter
 from sys import float_info
 
 from .attenuation import BAND_HZ, MissingField, attenuation, median
+from .bench import ADV, SIMULATED, UNMARKED_CALIBRATION, Refused, peak_label, plan_peak
 
 CONFIG = ("板型", "固件提交", "校准代号", "音量档")
 POSITION = "测点"
@@ -19,9 +20,6 @@ TARGET_MEDIAN_DB = 6.0
 TARGET_GROUP_DB = 3.0
 NEIGHBOR_MAX_RISE_DB = 3.0
 EPS = 1e-9
-SIMULATED = "SIMULATED"
-ADV = "cardputer_adv"
-UNMARKED_CALIBRATION = "<校准代号>"
 DEFAULT_TARGET = "P0"
 DEFAULT_NEIGHBORS = ("PL", "PR", "P1")
 # Template offsets only. A single lateral coordinate cannot locate the room control.
@@ -106,6 +104,36 @@ def _frequency_conflict(results):
                  off_peaks_hz=g["off_peaks_hz"]) for g in (low, high)]
 
 
+def _peak_check(results, peak_hz):
+    """Test a known target against each interval, independently of their common intersection."""
+    requested = peak_label(peak_hz) if peak_hz is not None else None
+    plan = issue = None
+    if results:
+        board, _, calibration, *_ = results[0]["key"]
+        try:
+            plan = plan_peak(board, calibration)
+        except Refused:
+            # A damaged plan must not suppress a stop from the measurement rows.
+            issue = "主频计划标记有误，请核对原始计划与板型"
+    if requested and plan and requested != plan:
+        issue = "指定主频与计划目标不同，请核对原表和计划"
+    target = float(requested or plan) if requested or plan else None
+    low = high = None
+    mismatched = 0
+    for group in results:
+        group["peak_mismatch"] = None
+        if not group["valid"]:
+            continue
+        start, end = sorted(group["off_peaks_hz"])
+        low = start if low is None else min(low, start)
+        high = end if high is None else max(high, end)
+        if target is not None:
+            group["peak_mismatch"] = max(start - target, target - end) > CAL_TOLERANCE_HZ
+            mismatched += group["peak_mismatch"]
+    return dict(requested_hz=requested, plan_hz=plan, plan_issue=issue, mismatched=mismatched,
+                off_range_hz=None if low is None else [low, high])
+
+
 def _worst(valid):
     return min(valid, key=lambda g: min(g["narrow_db"], g["wide_db"]))["key"] if valid else None
 
@@ -114,6 +142,8 @@ def _position_entry(name, groups, role, target, batch_missing):
     valid = [g for g in groups if g["valid"]]
     events = sorted({g["key"][5] for g in valid})
     missing = list(batch_missing)
+    if any(g["peak_mismatch"] for g in valid):
+        missing.append("关窗主峰与目标主频不相符")
     missing.extend(dict.fromkeys(issue for g in valid for issue in g["power_issues"]))
     if len(valid) < MIN_GROUPS:
         missing.append(f"有效组不足{MIN_GROUPS}")
@@ -144,7 +174,7 @@ def _position_entry(name, groups, role, target, batch_missing):
     entry = dict(
         role=role,
         groups=[{k: g[k] for k in ("key", "narrow_db", "wide_db", "valid", "reasons", "rise_bands",
-                                  "v3_group_failure", "power_issues")} for g in groups],
+                                  "v3_group_failure", "power_issues", "peak_mismatch")} for g in groups],
         valid_groups=len(valid), events=events,
         median_narrow_db=median(narrow), median_wide_db=median(wide),
         worst_group=_worst(valid),
@@ -161,7 +191,7 @@ def _missing_position(name, role):
                 verdict="EVIDENCE_MISSING")
 
 
-def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="linear"):
+def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="linear", *, peak_hz=None):
     """Summarize by position. Verdicts are simulated and never close a real goal."""
     results = evaluate_groups(rows, unit)
     # One configuration per batch. Legacy ADV examples lost their variant
@@ -170,9 +200,10 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     if results:
         board, _, calibration, *_ = results[0]["key"]
         unmarked_adv = board == ADV and calibration == UNMARKED_CALIBRATION
+    peak = _peak_check(results, peak_hz)
     conflict = _frequency_conflict(results)
     power_issues = any(g["power_issues"] for g in results)
-    batch_missing = []
+    batch_missing = [peak["plan_issue"]] if peak["plan_issue"] else []
     if unmarked_adv:
         batch_missing.append("旧 ADV 校准占位无法区分独立版与 Launcher")
     if conflict:
@@ -183,7 +214,8 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         result["v3_group_failure"] = (name == target and result["valid"] and
                                       result["narrow_db"] < TARGET_GROUP_DB - EPS)
         positions.setdefault(name, []).append(result)
-    report = dict(mode=SIMULATED, target=target, groups=results, positions={}, frequency_conflict=conflict)
+    report = dict(mode=SIMULATED, target=target, groups=results, positions={},
+                  frequency_conflict=conflict, peak_check=peak)
     for name, groups in positions.items():
         role = "target" if name == target else "neighbor"
         report["positions"][name] = _position_entry(name, groups, role, target, batch_missing)
@@ -201,7 +233,7 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         report["next_step"] = "停测并保持静音。核对失败或警告所在测点、保护记录和功率，排查原因后再申请复测。"
     elif report["verdict"] == "EVIDENCE_MISSING":
         report["action"] = "RECHECK"
-        report["next_step"] = ("证据不足。" if conflict or power_issues else
+        report["next_step"] = ("证据不足。" if conflict or power_issues or peak["mismatched"] or peak["plan_issue"] else
                                "证据不足，按测点补证。核对布局和无效原因，获授权后用相同配置补齐有效组和独立事件。")
     else:
         report["action"] = "POSSIBLE"
@@ -209,6 +241,11 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     if conflict:
         report["next_step"] += ("按关前和关后主峰估算，缺少共同适用的校准频率。核对校准代号，按频率分开复算，"
                                 "保留所有失败记录。获授权后再补齐各测点和独立事件。")
+    if peak["plan_issue"]:
+        report["next_step"] += peak["plan_issue"] + "。保留原始记录和全部失败。"
+    if peak["mismatched"]:
+        report["next_step"] += ("关窗主峰与目标主频不相符。按测点、事件和组号核对原始读数及校准，"
+                                "保留失败记录，另获授权后再补测。")
     if power_issues:
         report["next_step"] += ("核对标出的窗口、积分单位及共同参考。同一窗窄带功率不能大于宽带功率。"
                                 "保留失败记录，用精度充分的原始读数复算。")

@@ -10,14 +10,17 @@ import math
 import re
 
 from .attenuation import BAND_HZ, FIELDS
-from .groups import ADV, SIMULATED, UNMARKED_CALIBRATION
 
 RATE = 16000
 BLOCK = 128
 VERDICTS = ("FAIL", "EVIDENCE_MISSING", "SIMULATED_PASS")
 PENDING = "待实测"
 STATUS = (PENDING, "SIMULATED_PASS", "FAIL", "UNVERIFIED")
+SIMULATED = "SIMULATED"
+ADV = "cardputer_adv"
 ATOM = "atoms3r_v1b_a166"
+UNMARKED_CALIBRATION = "<校准代号>"
+LAUNCHER_PREFIX = "LNC-"
 ALLOWED = {"#7": (ATOM,), "#16": (ADV,), "#30": (ADV,), "#32": (ADV, ATOM)}
 FORBIDDEN_KEYS = ("绝对时间", "时间戳", "timestamp", "设备id", "serial", "mac", "ssid", "音频", "wav",
                   "经度", "纬度", "地址")
@@ -63,6 +66,21 @@ def peak_label(value):
     return label
 
 
+def plan_peak(board, calibration):
+    """Only reserved bench placeholders carry an expected peak. Other IDs are opaque."""
+    prefix, marker, suffix = calibration.partition(UNMARKED_CALIBRATION)
+    if not marker or not suffix:  # ordinary IDs and older templates without a peak
+        return None
+    boards = {cfg["prefix"]: name for name, cfg in BOARDS.items()}
+    boards[LAUNCHER_PREFIX] = ADV
+    if boards.get(prefix) != board:
+        raise Refused("主频计划中的板型与记录不符")
+    label = peak_label(suffix.removeprefix("-").removesuffix("Hz"))
+    if suffix != f"-{label}Hz":
+        raise Refused("主频计划标记不完整")
+    return label
+
+
 def _band_trials(peak):
     # Integer millihertz keep offsets, endpoints and coincidences exact.
     low, high = (int(hz * 1000) for hz in BAND_HZ)
@@ -92,7 +110,7 @@ def _precheck(board, issue, commit, *, legacy, peak_hz):
     target = ("cardputer_adv_launcher" if launcher else board) + "_integrated"
     scope = "planning-only，默认版仅做静音内存自检。集成版仅供离线核对，禁止上板。实测须另行授权。"
     if launcher:
-        cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin", prefix="LNC-",
+        cfg = dict(cfg, firmware="RoomToneANC-Cardputer-ADV-Launcher-Integrated.bin", prefix=LAUNCHER_PREFIX,
                    keys="等待或控制中按 Esc 急停并锁止。正常取消等待可用网页取消")
         scope += "Launcher 禁止自刷。"
     calibration = UNMARKED_CALIBRATION if legacy else cfg["prefix"] + UNMARKED_CALIBRATION
