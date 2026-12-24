@@ -65,7 +65,9 @@ jobs:
       - name: 验证合成信号的锁频、拒识和撤出
         run: python3 tests/tracker/run.py
       - name: 验证虚拟通道辨识、闭环衰减与失配退出
-        run: python3 tests/control/run.py
+        run: |
+          python3 tests/control/run.py
+          python3 tests/control/test_matrix.py -v
       - name: 验证合成关-开-关功率复算、分组拒绝与匿名台架预检
         run: python3 tests/evaluate/run.py -v
       - name: 验证三种模式、跨界复现、匿名摘要与禁用对照、故障静音、ADV 诊断隔离、三形态调度 30 分钟回放与 TX 逐样本一致性

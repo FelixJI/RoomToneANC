@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -16,6 +17,23 @@ constexpr int duration = 22 * rate;
 
 void check(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+// Seek directly to the scored interval using the declared seed. The main
+// simulation must have consumed one draw per sample, including warm-up.
+void check_stimulus(const std::string& name, unsigned seed, double hz) {
+    std::ifstream saved(name + ".bin", std::ios::binary);
+    saved.exceptions(std::ios::badbit | std::ios::failbit);
+    std::mt19937 reference(seed);
+    reference.discard(duration - 4 * rate);
+    for (int n = duration - 4 * rate; n < duration; ++n) {
+        float pair[2];
+        saved.read(reinterpret_cast<char*>(pair), sizeof(pair));
+        const double tone = 0.12 * std::cos(tau * hz * n / rate + 0.7);
+        const double noise = 0.012 * (double(reference()) / 4294967296.0 - 0.5);
+        if (!(std::abs(pair[0] - tone - noise) <= 1e-8))
+            throw std::runtime_error(name + " wrong stimulus at " + std::to_string(n));
+    }
 }
 
 void run(std::ofstream& trace, std::ofstream& summary, const std::string& name,
@@ -113,6 +131,10 @@ void run(std::ofstream& trace, std::ofstream& summary, const std::string& name,
         }
         trace << '\n';
     }
+    if (steady) {
+        pairs.close();
+        check_stimulus(name, seed, hz);
+    }
     const std::string reason = control.fault() ? control.fault() : "none";
     summary << name << ',' << seed << ',' << hz << ',' << gain << ',' << angle << ',' << delay
             << ',' << model.hz << ',' << error << ',' << peak << ',' << max_step << ','
@@ -137,7 +159,7 @@ void run(std::ofstream& trace, std::ofstream& summary, const std::string& name,
 }
 }
 
-int main() {
+int main() try {
     std::ofstream trace("windows.csv"), summary("cases.csv");
     trace.exceptions(std::ios::badbit | std::ios::failbit);
     summary.exceptions(std::ios::badbit | std::ios::failbit);
@@ -149,8 +171,13 @@ int main() {
     unsigned seed = 5100;
     for (int delay : {37, 1557}) {
         for (int q = 0; q < 4; ++q) {
-            run(trace, summary, "steady" + std::to_string(seed), seed, q % 2 ? 99.6 : 101.2,
-                0.8 + 0.2 * q, 45 + 90 * q, delay);
+            const auto id = std::to_string(seed);
+            const double gain = 0.8 + 0.2 * q;
+            const int angle = 45 + 90 * q;
+            run(trace, summary, "steady" + id, seed, q % 2 ? 99.6 : 101.2, gain, angle, delay);
+            // Match the original noise, phase and delay at each new frequency.
+            for (int hz : {90, 93, 110})
+                run(trace, summary, "steady" + std::to_string(hz) + "_" + id, seed, hz, gain, angle, delay);
             ++seed;
         }
     }
@@ -163,4 +190,7 @@ int main() {
     run(trace, summary, "swap_cal", 5200, 99.6, 1.2, 135, 1557);
     run(trace, summary, "stale_path", 5200, 99.6, 0.8, 45, 37);
     run(trace, summary, "stale_cal", 5200, 99.6, 1.2, 135, 1557);
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }
