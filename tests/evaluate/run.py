@@ -540,6 +540,72 @@ class Bench(unittest.TestCase):
         self.assertTrue(bench.assert_anonymous(dict(mode="SIMULATED", sample=1600)))
 
 
+class Rehearsal(unittest.TestCase):
+    def test_first_run_compares_decisions_with_independent_csv(self):
+        p = cli("demo")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertLessEqual(len(p.stdout.splitlines()), 20)
+        for word in ("合成", "实测", "上板", "发声", "补证", "可能有效", "先停测",
+                     "P0", "PL", "PR", "P1", "+6.02 dB", "-6.02 dB", "急停", "触底", "疑似增噪"):
+            self.assertIn(word, p.stdout)
+        raw = cli("demo", "--json")
+        self.assertEqual((raw.returncode, raw.stderr), (0, ""))
+        demo = json.loads(raw.stdout)
+        self.assertEqual(demo["mode"], "SIMULATED")
+        self.assertIn("实测", demo["scope"])
+        self.assertTrue(bench.assert_anonymous(demo))
+
+        # Prepare the control batches by hand, through the original CSV path.
+        full = []
+        for point in ("P0", "PL", "PR", "P1"):
+            for n, event in enumerate(("E1", "E1", "E2"), 1):
+                powers = (0.25, 0.5) if point == "P0" else (1, 1)
+                full.append(qualified(event, n, point, *powers))
+        same = [dict(r, 事件代号="E1") for r in full]
+        risk = qualified("E2", 4, "PR", 1, 4)
+        typo = dict(risk, 宽带衰减_dB="6.02")
+        fault = dict(full[0], 组号="4", 保护原因="急停", 开启窄带功率="触底")
+        batches = [full[:1], same, full, full+[risk], full+[typo], full+[fault]]
+        self.assertEqual(len(demo["cases"]), len(batches))
+        for case, rows in zip(demo["cases"], batches):
+            with self.subTest(change=case["change"]):
+                original = cli("recompute", "-", "--json", stdin=to_csv(rows))
+                self.assertEqual(original.returncode, 0, original.stderr)
+                report = json.loads(original.stdout)
+                for key in ("verdict", "action", "next_step"):
+                    self.assertEqual(case[key], report[key])
+                counts = {k: v["valid_groups"] for k, v in report["positions"].items()}
+                self.assertEqual(case["valid_groups"], counts)
+                self.assertEqual(case["target_events"], len(report["positions"]["P0"]["events"]))
+                self.assertAlmostEqual(case["target_db"], EXPECTED_NARROW)
+        single, one, two, rise, conflict, trip = demo["cases"]
+        self.assertEqual([s["target_events"] for s in (single, one, two)], [1, 1, 2])
+        self.assertEqual([s["action"] for s in demo["cases"]],
+                         ["RECHECK", "RECHECK", "POSSIBLE", "STOP", "STOP", "STOP"])
+        self.assertEqual([s["verdict"] for s in (rise, conflict, trip)], ["FAIL", "EVIDENCE_MISSING", "FAIL"])
+        for row, valid in ((rise, True), (conflict, False)):
+            self.assertAlmostEqual(row["added"]["wide_db"], -EXPECTED_NARROW)
+            self.assertEqual(row["added"]["valid"], valid)
+        self.assertEqual(conflict["valid_groups"]["PR"], 3)
+        self.assertFalse(trip["added"]["valid"])
+
+    def test_demo_no_sources_or_overwrites(self):
+        for extra in (("PRIVATE.csv",), ("-",), ("--retest", "PRIVATE.json"), ("--board", "PRIVATE")):
+            refused = cli("demo", *extra)
+            self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+            self.assertNotIn("PRIVATE", refused.stderr)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            result = cli("--output", str(path), "--json", "demo", stdin="PRIVATE")
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+            saved = path.read_text(encoding="utf-8")
+            self.assertEqual(json.loads(saved), json.loads(cli("demo", "--json").stdout))
+            refused = cli("demo", "--output", str(path))
+            self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+            self.assertNotIn("PRIVATE", refused.stderr + saved)
+            self.assertEqual(path.read_text(encoding="utf-8"), saved)
+
+
 class CommandLine(unittest.TestCase):
     def test_recompute_exit_codes_and_output(self):
         result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set()))

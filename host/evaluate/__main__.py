@@ -1,4 +1,4 @@
-"""Command line: python3 -m host.evaluate recompute records.csv | bench --board B --issue N
+"""Command line: python3 -m host.evaluate demo | recompute records.csv | bench --board B --issue N
 
 Output goes to stdout, or with --output to a new file created exclusively inside the
 system temporary directory. Existing files, docs/ and measurements.csv are never written.
@@ -22,6 +22,7 @@ from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
 from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record
 from .report import generate, review_batch, review_bench
 from .groups import MixedConfiguration, summarize
+from .demo import rehearsal, render as render_demo
 
 # Any of these from one input refuses the whole command; no usable subset is reported.
 REJECTED = (InvalidHeader, MissingField, MixedConfiguration, Refused, ValueError, csv.Error,
@@ -247,6 +248,8 @@ def main(argv=None):
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument("--output", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("demo", parents=[common], help="静默演练补证、可能有效与停测",
+                   description="只用内置合成数据，无需接设备或提供输入。可加 --json 或 --output。")
     cmd = sub.add_parser("recompute", parents=[common], help="按表头复算关-开-关功率并按 V3/V4 汇总")
     cmd.add_argument("source", help="CSV 路径或 - (stdin)")
     cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
@@ -265,6 +268,10 @@ def main(argv=None):
                        help="adv、atom 或 launcher 及其绑定提交的台架 JSON，可重复")
     args = parser.parse_args(argv)
     try:
+        if args.command == "demo":
+            demo = rehearsal()
+            text = json.dumps(demo, ensure_ascii=False, indent=2) if args.json else render_demo(demo)
+            return emit(args, text, demo["scope"])
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
             notice = report["next_step"] if report["action"] == "STOP" else None
