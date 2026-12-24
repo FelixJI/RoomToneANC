@@ -216,10 +216,11 @@ function showState(s) {
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
   show('cal',oldLock?'已有，待核对':calibrationText(s));
-  show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
+  // Keep the station's reported thousandths. Preserve two places for whole and hundredth Hz.
+  show('hz',s.valid?s.hz.toFixed(3).replace(/0$/,'')+' Hz':'—');
   show('source',oldLock || ended?'上段读数未沿用':sourceText(s,waiting));
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
-  show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
+  show('confidence',s.valid?(s.confidence*100).toFixed(1).replace(/\.0$/,'')+'%':'—');
   show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');
   for (const id of ['duration','current','candidateOnly']) show(id,seconds(s[id]));
   show('limit',(s.limit*100).toFixed(1)+'%');
