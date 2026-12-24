@@ -57,7 +57,7 @@ struct System : Fixture {
     }
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
-    double frequency=tone, noise_level=.0002;
+    double frequency=tone, noise_level=.0002, modulation=0;
     bool missing{}, gap{}, joined{}, faint{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
@@ -177,7 +177,8 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=(faint?.005:.12)*std::cos(simulation::tau*frequency*n/audio::rate+.7)
+            const double x=(faint?.005:.12)*(1+((at%2)?modulation:-modulation))
+                *std::cos(simulation::tau*frequency*n/audio::rate+.7)
                 +(double(noise())/4294967296.0-.5)*(faint?0.:noise_level);
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
         }
@@ -506,10 +507,15 @@ void waiting_evidence() {
     // Even with a level trigger, a noisy prefix can only finish its
     // spectrum silently. A clean one can still pass the recheck.
     constexpr unsigned end=6741, start=end-recurrence/block;
-    struct Return { unsigned early; bool faint, noisy; };
+    // Mild alternating amplitude leaves the prefix intact but can
+    // keep the peak unresolved through the last permitted block.
+    struct Return { unsigned early; bool faint, noisy, modulated=false; };
     for (auto c : {Return{200,false,false},Return{200,true,false},
-                   Return{500,false,false},Return{500,false,true}}) {
-        const bool eligible=!c.faint && !c.noisy;
+                   Return{500,false,false},Return{500,false,true},
+                   Return{750,false,false},Return{751,false,false,true},Return{800,false,false,true}}) {
+        const bool matched=!c.faint && !c.noisy;
+        const bool late=c.early>=751, last=c.early==750;
+        const bool eligible=matched && !late;
         scenario="screen at expiry"; at=0;
         System s; s.frequency=93;
         require(s.scheduler.start(),"boot");
@@ -518,28 +524,37 @@ void waiting_evidence() {
             if (at==end-c.early) {
                 s.faint=c.faint;
                 if (c.noisy) s.noise_level=.12*std::sqrt(.6);
+                if (last || c.modulated) s.noise_level=0;
+                if (c.modulated) s.modulation=.005;
             }
             s.missing=at>=start && at<end-c.early;
             s.step();
             if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
-            if (at>=start+250) require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early restart");
+            if (at>=start+250 && (!last || at<=end))
+                require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early restart");
+            if (at==end+1) {
+                require(s.out.ticket.enable==last,"lost final restart or enabled too late");
+                if (late) require(s.guard.mode()==Mode::Listening,"late check survived");
+            }
             if (at!=end) continue;
             web::Report report{};
             require(s.out.draw && web::port.copy(at*block,report) && report.at==at*block,"expiry not drawn");
             const auto& r=report.state;
-            require(r.mode==Mode::Recur && !r.remaining && r.candidate && !r.valid &&
+            require(r.mode==Mode::Recur && !r.remaining && r.candidate && r.valid==last &&
                     bool(s.guard.snapshot().candidate)==!c.faint,"wrong expiry fixture");
-            require(std::string_view(r.reason)==(c.faint?"low_check":"recheck") &&
+            require(std::string_view(r.reason)==(c.faint?"low_check":c.modulated?"peak_check":"recheck") &&
                     bool(std::strstr(ui::render(s.out.frame).lines,"Below trigger"))==c.faint,
                     "wrong deadline eligibility");
             require(std::strstr(ui::render(s.out.frame).lines,eligible?"May auto-resume":"No auto-resume"),
                     "misleading recurrence hint");
             web::Response reply{};
             s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
-            require(reply.code==200 && std::strstr(reply.body,eligible?R"("prefixMatch":true)":R"("prefixMatch":false)"),
-                    "missing deadline evidence");
+            const char* check=late?R"("deadlineCheck":"late")":eligible?R"("deadlineCheck":"checking")":
+                                   R"("deadlineCheck":"unmatched")";
+            require(reply.code==200 && std::strstr(reply.body,check),"missing deadline evidence");
         }
-        require(s.guard.mode()==(c.faint?Mode::Listening:Mode::Recur),"wrong expiry decision");
+        require(s.guard.mode()==(last?Mode::Controlling:c.faint||late?Mode::Listening:Mode::Recur),
+                "wrong expiry decision");
         s.stop();
     }
 }

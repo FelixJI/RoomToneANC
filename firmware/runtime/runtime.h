@@ -312,6 +312,8 @@ class Guard {
     }
     bool compatible() const { return compatible(estimate_.hz); }
 
+    static constexpr unsigned last_recheck_block = warmup_blocks + steady_blocks + 1;
+
     // A single event gets one uninterrupted silent check across the
     // deadline. Later samples can only veto the pre-deadline evidence.
     bool within_window(Sample now, const Result& result) {
@@ -329,7 +331,7 @@ class Guard {
         }
         if (window_match_ && !result.continues) return false;
         if (run_ <= warmup_blocks) return true;
-        return run_ <= warmup_blocks + steady_blocks + 1 &&
+        return run_ <= last_recheck_block &&
                roomtone::qualified(estimate_) && compatible() &&
                (window_match_ || !estimate_.confirmed());
     }
@@ -641,9 +643,14 @@ public:
         status.external = previous == Mode::Controlling;
         if (mode_ == Mode::Recur && now - missing_ < recurrence)
             status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
-        // At zero, the tracker may finish a pending spectrum even when
-        // no permitted restart is left. Only report this run's prefix.
-        status.prefix_match = mode_ == Mode::Recur && !status.remaining && run_ && window_match_;
+        // Enable cannot occur on the boundary itself. A matching
+        // prefix still needs at least one more block and enough time
+        // to finish the uninterrupted count before the guard expires.
+        if (mode_ == Mode::Recur && !status.remaining && run_ && window_match_) {
+            const bool late = run_ >= last_recheck_block ||
+                              steady_blocks - steady_ > last_recheck_block - run_;
+            status.deadline_check = late ? ui::DeadlineCheck::Late : ui::DeadlineCheck::Checking;
+        }
         if constexpr (collect) {
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
             if (clear) trends_.clear(now, drops_);

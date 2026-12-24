@@ -117,9 +117,11 @@ function explain(s) {
       return '单次复现窗口还剩 '+s.remaining+' 秒。同频复核通过后可能自动渐入，可随时取消。';
     if (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur'))
       return '单次复现窗口已到期，不再接受新候选。可随时取消。';
-    if (s.prefixMatch===false)
+    if (s.deadlineCheck==='late')
+      return '截止前同频检查通过，但已来不及完成静音复核。本次不会恢复控制，可随时取消。';
+    if (s.deadlineCheck==='unmatched')
       return '复现窗口已到期，截止前同频证据不足。仅继续静音复核，本次不会恢复控制，可随时取消。';
-    if (s.prefixMatch===true)
+    if (s.deadlineCheck==='checking')
       return '复现窗口已到期，截止前同频检查通过。静音复核通过后可能自动渐入，可随时取消。';
     return '复现窗口已到期，仅截止前的候选可继续静音复核。能否恢复还要看截止前同频证据，可随时取消。';
   }
@@ -183,7 +185,7 @@ function showState(s) {
   // At the deadline older firmware could still report the spectrum
   // preceding a fresh trigger. Preserve cancellation and the mode,
   // never attribute that old lock or mismatch to the new candidate.
-  const oldLock=s.mode==='recur' && !s.remaining && s.prefixMatch===undefined &&
+  const oldLock=s.mode==='recur' && !s.remaining && s.deadlineCheck===undefined &&
     s.valid && ['frequency','recur'].includes(s.reason);
   if (oldLock) s={...s,valid:false,current:null};
   const atom=s.board==='AtomS3R V1B + A166';
@@ -252,13 +254,18 @@ function possibleRecurrenceTime(s) {
 
 function validDeadline(s) {
   // Older firmware did not report the pre-deadline decision.
-  if (s.prefixMatch===undefined) return true;
-  if (s.mode!=='recur' || s.remaining!==0 || typeof s.prefixMatch!=='boolean') return false;
-  if (belowTrigger.includes(s.reason) || (s.reason==='recur' && !s.candidate)) return !s.prefixMatch;
-  // After one second the guard revokes a rejected spectrum, so a
-  // long-window rejection or retry cannot coexist with this decision.
-  return s.candidate && (!s.valid || s.prefixMatch) &&
-    ['warmup','weak_tone','peak_check','recheck'].includes(s.reason);
+  const check=s.deadlineCheck;
+  if (check===undefined) return true;
+  if (s.mode!=='recur' || s.remaining!==0) return false;
+  if (belowTrigger.includes(s.reason) || (s.reason==='recur' && !s.candidate)) return check==='unmatched';
+  if (!s.candidate) return false;
+  // After one second the guard revokes a rejected spectrum. A weak
+  // report clears the tracker and cannot finish a fresh check in time.
+  if (check==='unmatched') return !s.valid && ['warmup','weak_tone','peak_check','recheck'].includes(s.reason);
+  if (check==='late') return ['peak_check','recheck'].includes(s.reason);
+  // A run with time left has at most 749 tracked blocks. Even the
+  // earliest possible lock (block 625) covers at most one second.
+  return check==='checking' && s.current<=1 && ['warmup','peak_check','recheck'].includes(s.reason);
 }
 
 function validWaiting(s) {

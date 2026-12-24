@@ -37,12 +37,15 @@ void guidance(Board& board, bool atom) {
                               [](unsigned,const auto*,unsigned){return true;}));
             if (mode==ui::Mode::Recur && single) {
                 frame.status.remaining=0;
-                for (bool eligible : {false,true}) {
-                    frame.status.prefix_match=eligible;
+                using Check=ui::DeadlineCheck;
+                for (Check check : {Check::Unmatched,Check::Checking,Check::Late}) {
+                    frame.status.deadline_check=check;
+                    const bool eligible=check==Check::Checking;
                     auto expired=ui::render(frame);
                     web::show_pin(frame,expired,10000001);
                     assert(std::strstr(expired.lines,eligible?"May auto-resume":"No auto-resume"));
                     assert(std::strstr(expired.lines,"Recur 0s once") && std::strstr(expired.lines,cue));
+                    assert(bool(std::strstr(expired.lines,"Recheck too late"))==(check==Check::Late));
                     assert(std::strstr(expired.lines,"Pair 10000000"));
                     assert(ui::raster(expired.lines,atom?128:240,atom?128:135,
                                       [](unsigned,const auto*,unsigned){return true;}));

@@ -78,7 +78,9 @@ bool Service::encode(Response& out, Clock now) {
     const bool pending = port_.pending();
     const char* prefix = "";
     if (s.mode == ui::Mode::Recur && !s.remaining)
-        prefix = s.prefix_match ? R"("prefixMatch":true,)" : R"("prefixMatch":false,)";
+        prefix = s.deadline_check == ui::DeadlineCheck::Checking ? R"("deadlineCheck":"checking",)" :
+                 s.deadline_check == ui::DeadlineCheck::Late ? R"("deadlineCheck":"late",)" :
+                 R"("deadlineCheck":"unmatched",)";
     const char* modes[] = {"muted","listen","calibrate","control","locked","wait","withdraw","recur"};
     int used = std::snprintf(out.body, sizeof out.body,
         R"({"board":"%s","variant":"%s","version":"%s","mode":"%s","single":%s,"output":%s,)"
