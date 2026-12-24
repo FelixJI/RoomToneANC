@@ -118,6 +118,9 @@ struct System : Fixture {
     }
     void connect() {
         require(site.configure("fixture","simulated") && site.online(origin,true,200000),"station");
+        pair();
+    }
+    void pair() {
         const auto pin=site.pair(at*block);
         require(pin,"pairing");
         ui::Frame frame{};
@@ -322,6 +325,13 @@ void operating_band() {
                     require(state.mode==Mode::Listening && std::string_view(state.reason)=="frequency",
                             "missing frequency mismatch");
                 else require(state.grants==1 && state.single!=c.repeat,"no confirmation");
+            }
+            if (at==event-1 && mismatch) {
+                web::Response reply{};
+                s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+                const auto key=c.calibrated==93 ? R"("calibrationHz":93.000)" : R"("calibrationHz":100.000)";
+                require(reply.code==200 && std::strstr(reply.body,key) && !std::strstr(reply.body,"previousHz"),
+                        "lost comparison after denied confirmation");
             }
             if (at==event-1 && !mismatch) {
                 require(tx && state.mode==Mode::Controlling && s.out.ticket.hz==c.heard,"no first run");
@@ -532,6 +542,27 @@ void waiting_evidence() {
         s.site.handle({"GET","/state","",s.token,"","",true},(at-1)*block,reply);
         require(reply.code==200 && std::string_view(reply.body).find(
                 std::string("\"reason\":\"")+c.reason+"\"")!=std::string_view::npos,"wrong phone reason");
+        const bool prior=std::string_view(c.reason)=="event_frequency" || std::string_view(c.reason)=="low_event";
+        if (prior) {
+            const auto number=c.first==92.96 ? R"("previousHz":92.960)" : R"("previousHz":93.040)";
+            require(std::strstr(reply.body,number) && !std::strstr(reply.body,"calibrationHz") &&
+                    panel.find(c.first==92.96?"Prior 92.96 Hz":"Prior 93.04 Hz")!=std::string::npos,
+                    "wrong prior reference");
+            // Pair after the prior carrier has left the 16-point ring.
+            // No intervening draw. Pairing clears action hints, not this comparison.
+            require(r.summary.count==16,"history not filled");
+            for (const auto& point : report.history)
+                require(!point.valid || std::abs(point.hz-c.first)>.0005,"prior carrier still in history");
+            s.pair();
+            s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+            require(reply.code==200 && std::strstr(reply.body,number) &&
+                    !std::strstr(reply.body,"calibrationHz") && !std::strstr(reply.body,"outcome") &&
+                    s.guard.snapshot().grants==1,"previous frequency missing after late pairing");
+        } else if (c.heard==100) {
+            require(std::strstr(reply.body,R"("calibrationHz":93.000)") && !std::strstr(reply.body,"previousHz") &&
+                    panel.find("Cal 93.00 Hz")!=std::string::npos,"wrong calibration reference");
+        } else require(!std::strstr(reply.body,"previousHz") && !std::strstr(reply.body,"calibrationHz"),
+                       "comparison on unrelated report");
         if (c.heard==100 && !c.faint) {
             // Align a short break and a 93 Hz return with the next LCD
             // refresh. The tracker is still reporting the previous 100 Hz.
@@ -546,10 +577,10 @@ void waiting_evidence() {
             require(s.out.draw && s.guard.snapshot().candidate==(draw-1)*block &&
                     s.guard.estimate().confirmed() && s.guard.estimate().hz==100,"missed stale peak fixture");
             require(!fresh.valid && fresh.candidate && !fresh.summary.current &&
-                    !fresh.hz && !fresh.prominence_db && !fresh.confidence &&
+                    !fresh.hz && !fresh.reference_hz && !fresh.prominence_db && !fresh.confidence &&
                     std::strstr(ui::render(s.out.frame).lines,"Sampling again"),"old lock on new candidate");
             require(web::port.copy(draw*block,report) && !report.state.valid && !report.state.hz &&
-                    report.state.summary.total==s.guard.summary().total &&
+                    !report.state.reference_hz && report.state.summary.total==s.guard.summary().total &&
                     std::string_view(report.state.reason)=="retry_level","old lock in published state");
         }
         if (c.heard==88 || c.heard==112) {

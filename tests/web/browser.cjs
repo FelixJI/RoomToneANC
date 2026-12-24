@@ -466,6 +466,32 @@ async function delayedReplies(browser) {
   await recent(/校准未启动.*原校准仍有效/);
   Object.assign(s,{outcome:'continuous_frequency',reason:'frequency'});
   await recent(/持续未启动.*主频与校准不符/);
+  assert.match(await page.textContent('#explain'),/未报告校准频率/);
+  Object.assign(s,{hz:93.051,calibrationHz:93,outcome:'continuous_no_cal'});
+  await recent(/确认时校准尚未完成.*当前主频与校准不符/);
+  assert.doesNotMatch(await outcome.textContent(),/已就绪|重新选择/);
+  assert.equal(await page.textContent('#hz'),'93.051 Hz');
+  assert.match(await page.textContent('#reason'),/校准不匹配.*93\.00 Hz/);
+  assert.match(await page.textContent('#explain'),/保持仅监听.*0\.05 Hz/);
+  assert.match(await page.textContent('#confirm'),/暂不确认.*取消/);
+  const referenceSnapshot={...s};
+  for (const bad of [{current:0},{duration:0},{remaining:1},{events:0},{current:.009},
+                     {calibrationHz:93.001},{calibrationHz:89.999},{calibrationHz:110.001},
+                     {calibrationHz:null},{calibrationHz:'93'},{calibrationHz:92.9999},{hz:93.0511},
+                     {previousHz:92.96},{cal:false},{reason:'ok'},{external:true},{valid:false},
+                     {candidate:false},{verifying:true},{prominence:9.9},{confidence:.84}]) {
+    assert(!await page.evaluate(snapshot=>validState(snapshot),{...s,next,...bad}));
+  }
+  s.calibrationHz=93.001; // the reported 0.050 Hz cannot explain this denial
+  await page.waitForSelector('#stale');
+  assert.doesNotMatch(await page.textContent('#reason'),/93/);
+  assert(await button('single').isDisabled() && await page.isDisabled('#export'));
+  await visibleStop();
+  Object.assign(s,referenceSnapshot,{calibrationHz:110});
+  await page.locator('#reason').filter({hasText:'110.00 Hz'}).waitFor();
+  await visibleStop();
+  delete s.calibrationHz;
+  s.hz=100;
   Object.assign(s,{outcome:'expired',reason:'expired',valid:true});
   await page.locator('#reason').filter({hasText:'单次复现窗口已结束'}).waitFor();
   await recent(/单次已结束.*不会自动/);
@@ -675,10 +701,12 @@ async function delayedReplies(browser) {
   assert.equal(await page.textContent('#hz'),'93.00 Hz');
   assert.equal(await page.textContent('#current'),'0.01 秒');
   assert.equal(await page.textContent('#cal'),'已有，当前不适用');
-  s.reason='low_cal';
+  Object.assign(s,{reason:'low_cal',calibrationHz:90,verifying:false});
   await page.locator('#reason').filter({hasText:'初筛，主峰与校准不符'}).waitFor();
   assert.match(await page.textContent('#source'),/最近锁定/);
   assert.match(await page.textContent('#cal'),/与最近主峰不符/);
+  assert.match(await page.textContent('#reason'),/90\.00 Hz/);
+  delete s.calibrationHz;
   assert.match(await paused.textContent(),/自动渐入.*取消/);
   await visibleStop();
   Object.assign(s,{reason:'wait',candidate:false,valid:false,current:0,hz:0});
@@ -729,9 +757,17 @@ async function delayedReplies(browser) {
     assert(await button('cancel').isEnabled());
     await visibleStop();
   }
-  s.reason='low_event';
+  Object.assign(s,{reason:'low_event',previousHz:92.96,verifying:false});
   await page.locator('#reason').filter({hasText:'初筛，主峰与上次控制频率不符'}).waitFor();
   assert.match(await page.textContent('#cal'),/与最近主峰相符/);
+  assert.match(await page.textContent('#reason'),/上次控制频率不符.*92\.96 Hz/);
+  for (const bad of [{previousHz:92.939},{previousHz:92.99},{reason:'frequency'},
+                     {reason:'cal_frequency'},{reason:'low_cal'},{calibrationHz:100}]) {
+    assert(!await page.evaluate(snapshot=>validState(snapshot),{...s,next,...bad}));
+  }
+  Object.assign(s,{reason:'event_frequency',previousHz:92.94});
+  await page.locator('#reason').filter({hasText:'92.94 Hz'}).waitFor();
+  delete s.previousHz;
   assert.match(await page.textContent('#explain'),/17 秒.*自动渐入.*取消/);
   await visibleStop();
   s.reason='event_frequency';

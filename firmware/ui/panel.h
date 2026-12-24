@@ -31,8 +31,37 @@ struct Status {
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
+    float reference_hz{};  // This mismatch only. Never a control input.
     const char* notice{};
 };
+
+enum class Reference { None, Calibration, Previous };
+
+inline Reference comparison(const Status& s) {
+    if (!s.valid || !s.candidate || !s.calibrated || s.external || s.verifying ||
+        s.output_fraction != 0 || !s.reason) return Reference::None;
+    const std::string_view why = s.reason;
+    if ((s.mode == Mode::Listening || s.mode == Mode::Waiting) && why == "frequency")
+        return Reference::Calibration;
+    if ((s.mode == Mode::Waiting || s.mode == Mode::Recur) && why == "low_cal")
+        return Reference::Calibration;
+    if (s.mode == Mode::Recur) {
+        if (why == "cal_frequency") return Reference::Calibration;
+        if (why == "event_frequency" || why == "low_event") return Reference::Previous;
+    }
+    return Reference::None;
+}
+
+// The tracker reports whole mHz. Reject contradictory display data, never
+// re-evaluate the guard. Two peaks compatible with one calibration can
+// differ by at most 100 mHz.
+inline Reference reference(const Status& s) {
+    if (!roomtone::in_band(s.reference_hz) || !roomtone::in_band(s.hz)) return Reference::None;
+    const auto source = comparison(s);
+    const auto gap = std::abs(std::lround(1000.0 * s.hz) - std::lround(1000.0 * s.reference_hz));
+    if (gap <= 50 || (source == Reference::Previous && gap > 100)) return Reference::None;
+    return source;
+}
 
 // The last action is a display hint, never a command or a live detector result.
 enum class Feedback : std::uint8_t { None, NoPeak, NoCal, Frequency, Cancelled, Expired };
@@ -87,7 +116,15 @@ struct DisplayReading {
     }
 };
 
-inline const char* outcome(const Frame& f) {
+inline const char* outcome(const Frame& f, bool comparing) {
+    // Keep the rejection, but do not suggest retrying against a live mismatch.
+    if (comparing) {
+        if (f.feedback == Feedback::NoPeak) return "Cal blocked\nNo lock at confirm";
+        if (f.feedback == Feedback::NoCal)
+            return f.repeat ? "Repeat blocked\nWas verifying" : "Single blocked\nWas verifying";
+        if (f.feedback == Feedback::Frequency)
+            return f.repeat ? "Repeat blocked\nHz changed" : "Single blocked\nHz changed";
+    }
     switch (f.feedback) {
     case Feedback::NoPeak: return f.status.valid ? "Cal blocked\nNo lock at confirm\nCheck peak, retry"
                                                 : "Cal blocked\nWait for stable peak";
@@ -213,20 +250,25 @@ inline Text render(const Frame& frame) {
                       DisplaySeconds(a.candidate_only).text, drops.text, faults.text);
         return text;
     }
-    // Reserve space for the exit key and pairing line. The four readings
-    // fit within 20 bytes each, including the line break or terminator.
+    // Leave room for the exit key and pairing line even with a reference.
+    const auto source = reference(s);
     char data[80];
     int used = 0;
     if (s.valid) {
         const DisplayReading hz(s.hz), confidence(s.confidence);
+        char compare[20]{};
+        if (source != Reference::None)
+            std::snprintf(compare, sizeof compare, "\n%s %s Hz",
+                          source == Reference::Calibration ? "Cal" : "Prior", DisplayReading(s.reference_hz).text);
         if (hz.text[0] && confidence.text[0])
-            used = std::snprintf(data, sizeof data, "%s Hz %s\nMic %.1f dBFS\nPeak %.1f dB\nConf %s",
-                                 hz.text, s.external ? "Ext" : "Mic", s.relative_db, s.prominence_db, confidence.text);
+            used = std::snprintf(data, sizeof data, "%s Hz %s%s\nMic %.1f dBFS\nPeak %.1f dB\nConf %s",
+                                 hz.text, s.external ? "Ext" : "Mic", compare,
+                                 s.relative_db, s.prominence_db, confidence.text);
     }
     const bool shown = used > 0 && unsigned(used) < sizeof data;
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
-    const char* message = outcome(frame);
+    const char* message = outcome(frame, shown && source != Reference::None);
     if (frame.choice == Choice::Status) {
         if (s.after_quiet) message = "Control paused\nSignal was low\nMay auto-resume";
         else if (!message && s.mode == Mode::Waiting) message = "May auto-start";

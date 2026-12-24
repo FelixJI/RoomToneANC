@@ -41,8 +41,8 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | No lock、Peak not clear、Peak unstable 或 Peak out of band | 本轮主峰证据不够。没有锁定频率时按占位符处理 |
 | 其他 Sampling again | 上一轮没有确认，当前正在重新取样。Peak was unclear 表示上轮峰不突出，Was out of band 表示上轮越界，Was unstable 表示上轮频率不稳，Was ambiguous 表示上轮无法确认单峰 |
 | Checking lock、Candidate only | 仍在检查候选，须等主峰稳定和单峰复核完成。检查中也可以退出 |
-| Cal Hz mismatch | 已有校准，当前主频不匹配。若仍在等待，先取消，回到监听核对配置与声源 |
-| Prior Hz differ | 通过了校准频差条件，但与上次控制频率不符。单次按 Recur 剩余秒数继续等待，仍可取消 |
+| Cal Hz mismatch | 当前主频不匹配。看 Mic 下一行 `Cal … Hz` 核对本次校准频率。若仍在等待，先退出等待再核对配置与声源 |
+| Prior Hz differ | 通过了校准频差条件，但与 `Prior … Hz` 所示的上次控制频率不符。单次按 Recur 剩余秒数继续等待，仍可取消 |
 | Recur 0s once | 截止点已到。Still checking、May auto-resume 表示截止前同频检查通过，仍须完成静音复核。Window ended 表示没有可继续的同频证据。Recheck too late 表示同频检查通过，但来不及完成复核。后两者都显示 No auto-resume，本次不会恢复控制，仍可能看到主峰分析。随时可以退出 |
 | Unclear peak | 可能有竞争峰或背景不稳。继续监听，不能凭这一帧断定有几个声源。若已锁止，先排查原因 |
 | Cal blocked、Wait for stable peak | 本次没开始校准。等主峰稳定后重新选择。确认校准可能产生探测输出，未获实测许可不要确认 |
@@ -52,6 +52,10 @@ ADV 键盘自检配置 TCA8418 七行八列，清中断状态，写配置寄存�
 | Wait once 或 Wait repeat、Recur | 已有授权。May auto-start 表示首次等待，May auto-resume 表示撤出后仍可能恢复。只有重新锁定并复核通过才会启动。即使当前频率不匹配，授权也没有取消。ADV 独立版按 Esc 或 Atom 按屏幕键取消，返回监听。Launcher 按 Esc 会急停锁止、清除校准。Wait cancelled 或 Single expired 表示已退出等待 |
 | Calibrating、Control once 或 Control repeat、Withdraw | 分别为校准、单次或持续控制、撤出核验。需要停止时，ADV 按 Esc，Atom 按屏幕键。撤出时按停也会锁止 |
 | Lockout | Launcher 退出须松开 Esc 后按 9 进入确认页。复位前先看[保护原因](runtime.md)，保持停止并排查。ADV 按 4 或 Atom 短按只选择复位，确认后还须重新自检。Stale 表示旧画面，不可据此确认 |
+
+先读 `93.051 Hz Mic`，再读下面的基准。`Cal 93.00 Hz` 表示与本轮校准相差 0.051 Hz，刚超过 0.05 Hz。`Cal 100.00 Hz` 则应先核对声源和配置。只有 `Cal set` 而没有基准时不要猜数值。若顶部是 `Was verifying` 或 `No lock at confirm`，它只说明上一次确认时发生了什么，不能据此重试。
+
+单次撤出前若以 92.96 Hz 控制，校准为 93.00 Hz，回来时锁定 93.04 Hz。它与校准只差 0.04 Hz，与上次却差 0.08 Hz，所以看见 `Prior 92.96 Hz`。两者都不符时先显示校准基准。持续模式只比较校准。幅度未过初筛时，基准对应最近锁定的主峰。失锁、重新取样或撤权后不沿用旧基准，需等新读数。任何一项相符都不能单独证明可启动或真实降噪。
 
 网页提议经本机确认后也会提示频率不匹配。确认前断线或撤销的提议不会留下这条拒绝提示。本机拒绝、取消和到期提示从事件起保留 3 秒，随正常帧更新。新选择、模式切换、锁止、维护或熄屏优先。未看清结果时按当前模式和有效读数判断，不能把没看到拒绝当作操作成功。
 

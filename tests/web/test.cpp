@@ -118,6 +118,34 @@ void exercise(bool launcher) {
     assert(std::strstr(res.body,R"("candidateOnly":0.008,)"));
     assert(std::strstr(res.body,R"("afterQuiet":false)"));
     assert(std::count(res.body,res.body+std::strlen(res.body),'[')==17 && Str(res.body).back()=='}');
+    auto publish_sample=[&] {
+        for (int i=0;i<65;++i) tick(); // respect the station's 500 ms read interval
+        port.publish(now,History{},sample);
+    };
+    state.reason="low_cal";
+    state.remaining=0;
+    state.external=false;
+    state.calibrated=state.valid=true;
+    state.confidence=.99f;
+    state.hz=109.999f;
+    state.reference_hz=100.001f;
+    state.summary.faults=state.summary.events=state.summary.total=UINT64_MAX;
+    publish_sample();
+    assert(hit("GET","/state")==200 && std::strstr(res.body,R"("calibrationHz":100.001,)"));
+    assert(std::strstr(res.body,R"("deadlineCheck":"unmatched")") &&
+           std::count(res.body,res.body+std::strlen(res.body),'[')==17 && Str(res.body).back()=='}');
+    for (const float invalid : {109.949f,110.001f,89.999f}) {
+        state.reference_hz=invalid;
+        publish_sample();
+        assert(hit("GET","/state")==503);
+    }
+    state.reference_hz=100.001f;
+    state.reason="low_event"; // both must fit a common calibration
+    publish_sample();
+    assert(hit("GET","/state")==503);
+    state.reference_hz=109.899f;
+    publish_sample();
+    assert(hit("GET","/state")==200 && std::strstr(res.body,R"("previousHz":109.899,)"));
     assert(hit("POST","/command","single","1")==204);
     assert(hit("POST","/command","single","1")==409);
     assert(hit("POST","/command","continuous","2")==409);
@@ -154,6 +182,7 @@ void exercise(bool launcher) {
         const auto outcome=single ? R"("outcome":"single_frequency")" : R"("outcome":"continuous_frequency")";
         assert(bool(std::strstr(res.body,outcome))==!lost);
         assert(bool(std::strstr(res.body,"outcomeMs"))==!lost);
+        assert(!std::strstr(res.body,"calibrationHz") && !std::strstr(res.body,"previousHz"));
     }
     assert(hit("POST","/command","continuous","4")==204);
     port.lost(expired_connection);
