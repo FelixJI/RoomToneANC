@@ -546,6 +546,20 @@ class ExpectedPeak(unittest.TestCase):
 
     def test_plan_conflict_keeps_stop_and_power_findings(self):
         rows = [peaks(row, 100) for row in self.sample(bench.ADV, "#30")]
+        # The controller's matching margin must not merge different plans.
+        near = summarize(self.sample(bench.ADV, "#30"), peak_hz="93.001")
+        self.assertEqual(near["action"], "RECHECK")
+        self.assertTrue(near["peak_check"]["plan_issue"])
+        self.assertEqual(near["peak_check"]["mismatched"], 0)
+        # A wrong frequency cannot make an actual harmful reading disappear.
+        hazard = dict(rows[-1], 开启宽带功率="4", 宽带衰减_dB="-6.02")
+        stop = summarize([*rows[:-1], hazard], peak_hz="93")
+        self.assertEqual(stop["action"], "STOP")
+        self.assertFalse(stop["peak_check"]["plan_issue"])
+        affected = stop["groups"][-1]
+        self.assertTrue(affected["valid"] and affected["peak_mismatch"])
+        self.assertAlmostEqual(affected["wide_db"], -EXPECTED_NARROW)
+        self.assertIn("wide", affected["rise_bands"])
         conflict = summarize(rows, peak_hz="100")
         self.assertEqual(conflict["action"], "RECHECK")
         self.assertTrue(conflict["peak_check"]["plan_issue"])
