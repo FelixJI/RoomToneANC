@@ -685,7 +685,10 @@ async function delayedReplies(browser) {
                      {remaining:30,current:1},{remaining:23,current:8},{prefixMatch:true},
                      {remaining:0,reason:'low_level',prefixMatch:true},
                      {remaining:0,reason:'recheck',prefixMatch:false},
-                     {remaining:0,reason:'warmup',valid:false,current:0,prefixMatch:1}]) {
+                     {remaining:0,reason:'warmup',valid:false,current:0,prefixMatch:1},
+                     {remaining:0,reason:'retry_peak',valid:false,current:0,prefixMatch:true},
+                     {remaining:0,reason:'ambiguous',valid:false,current:0,prefixMatch:false},
+                     {remaining:0,reason:'recheck',current:40,duration:41,prefixMatch:true}]) {
     Object.assign(s,bad,{hz:97});
     await page.waitForSelector('#stale');
     assert.equal(await page.textContent('#cal'),'未知');
@@ -719,6 +722,7 @@ async function delayedReplies(browser) {
   Object.assign(s,{prefixMatch:false,reason:'peak_check'});
   await page.locator('#explain').filter({hasText:'本次不会恢复'}).waitFor();
   assert.match(await page.textContent('#explain'),/同频证据不足.*静音复核.*取消/);
+  assert.equal(await page.textContent('#cal'),'已有，待锁定');
   assert.match(await page.textContent('#reason'),/双音/);
   await visibleStop();
   s.prefixMatch=true;

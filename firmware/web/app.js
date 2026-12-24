@@ -167,10 +167,11 @@ function sourceText(s,waiting) {
 
 function calibrationText(s) {
   if (!s.cal) return checkingCalibration(s)?'复核中':'无效';
+  if (!s.valid && ['wait','recur'].includes(s.mode)) return '已有，待锁定';
   if (s.reason==='low_level' || s.reason==='low_event') return '与最近主峰相符';
   if (s.reason==='low_cal') return '已有，与最近主峰不符';
   if (s.reason==='event_frequency') return '与当前主频相符';
-  if (['cancel','expired','listen','low_check','low_peaks'].includes(s.reason) ||
+  if (['cancel','expired','listen'].includes(s.reason) ||
       (s.valid && ['wait','recur'].includes(s.reason))) return '已有，待核对';
   if (s.reason==='frequency' && s.mode==='recur') return '已有，待核对';
   if (s.reason==='frequency' || s.reason==='cal_frequency') return '已有，当前不适用';
@@ -227,18 +228,26 @@ function consistentLocks(s,priorControl) {
   return ended>0 && elapsed>=(ended+(priorControl?1:0))*8;
 }
 
+function validDeadline(s) {
+  // Older firmware did not report the pre-deadline decision.
+  if (s.prefixMatch===undefined) return true;
+  if (s.mode!=='recur' || s.remaining!==0 || typeof s.prefixMatch!=='boolean') return false;
+  if (belowTrigger.includes(s.reason) || (s.reason==='recur' && !s.candidate)) return !s.prefixMatch;
+  // After one second the guard revokes a rejected spectrum, so a
+  // long-window rejection or retry cannot coexist with this decision.
+  return s.candidate && (!s.valid || s.prefixMatch) &&
+    ['warmup','weak_tone','peak_check','recheck'].includes(s.reason);
+}
+
 function validWaiting(s) {
   // Never infer a withdrawal from a previous connection or the lock count.
   if (s.afterQuiet!==undefined && typeof s.afterQuiet!=='boolean') return false;
   const recur=s.mode==='recur';
   if (s.afterQuiet && (s.mode!=='wait' || s.single)) return false;
-  // Withdrawal ended the previous lock. Remaining seconds round up.
-  if (recur && s.remaining>0 && s.current>=31-s.remaining) return false;
-  if (s.prefixMatch!==undefined) {
-    if (!recur || s.remaining!==0 || typeof s.prefixMatch!=='boolean') return false;
-    if (s.prefixMatch && (!s.candidate || belowTrigger.includes(s.reason) || s.reason==='recur')) return false;
-    if (!s.prefixMatch && s.valid && !belowTrigger.includes(s.reason)) return false;
-  }
+  // Withdrawal ended the previous lock. The counter rounds up. Past
+  // zero only a short, freshly triggered check can still be running.
+  if (recur && s.current>=Math.min(30,31-s.remaining)) return false;
+  if (!validDeadline(s)) return false;
   if (!recur && s.mode!=='wait')
     return !s.reason.startsWith('retry_') && !belowTrigger.includes(s.reason) &&
       !['event_frequency','cal_frequency'].includes(s.reason);
