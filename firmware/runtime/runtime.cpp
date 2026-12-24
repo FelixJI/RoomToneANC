@@ -44,21 +44,24 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     // Each block independently fits x[i-d]+x[i+d] = 2 cos(w*d) x[i].
     // Keep both moments: opposite detunings can have zero mean error.
     constexpr unsigned d = audio::rate / (4 * 100);
-    double cross = 0, energy = 0, side_power = 0;
-    for (unsigned i = d; i < block - d; ++i) {
-        const double sides = double(x[i-d]) + x[i+d];
-        cross += double(x[i]) * sides;
-        side_power += sides * sides;
-        energy += 2 * double(x[i]) * x[i];
+    // The same recurrence holds on sums of equal subwindows. Average
+    // 1 ms at a time to reduce high-frequency leakage before fitting.
+    constexpr unsigned width = audio::rate / 1000;
+    static_assert((block - 2 * d) % width == 0);
+    double cross = 0, energy = 0;
+    for (unsigned i = d; i < block - d; i += width) {
+        double center = 0, sides = 0;
+        for (unsigned j = i; j < i + width; ++j) {
+            center += x[j];
+            sides += double(x[j-d]) + x[j+d];
+        }
+        cross += center * sides;
+        energy += 2 * center * center;
     }
     if (energy > 0 && std::abs(cross) <= energy) {
         const double cosine = cross / energy;
         sum += cosine;
         squares += cosine * cosine;
-        // Regression residual estimates how much of the variation
-        // between blocks can be explained by within-block noise.
-        constexpr unsigned freedom = block - 2 * d - 1;
-        noise += std::max(0.0, side_power - 2 * cosine * cross) / (2 * energy * freedom);
     } else invalid = true;
 
     if (!t.closing) return;
@@ -76,16 +79,21 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
         return;
     }
 
-    // Independent noise contributes variance, not a signed offset.
-    // Keep the remaining scatter in both frequency comparisons.
-    const double variance = std::max(0.0, (squares - sum * mean) / steps - noise / blocks);
-    const double margin = std::sqrt(error * error + variance * cosine_scale * cosine_scale / (1 - mean * mean));
+    // A mean error d and observed variance v give mean-square error
+    // d*d + v. Reserve enough of the 50 mHz tolerance for the full
+    // variance, without assuming the residual is independent noise.
+    const double variance = std::max(0.0, (squares - sum * mean) / steps)
+                          * cosine_scale * cosine_scale / (1 - mean * mean);
+    constexpr double tolerance = roomtone::Control::tolerance_hz;
+    if (variance > tolerance * tolerance) return;
+    const double reserve = tolerance - std::sqrt(tolerance * tolerance - variance);
     const double local = std::acos(mean) * cosine_scale;
     const double rotation = blocks == 1 ? local : t.hz + std::asin(turns / steps) * phase_scale;
     // Repeated phase resets can hide consistent within-block detuning.
-    // Require both estimates to agree with calibration and the last lock.
-    out.prefix_low_hz = std::min(local, rotation - margin);
-    out.prefix_high_hz = std::max(local, rotation + margin);
+    // Require the local RMS error and the cross-block estimate with
+    // its short-window allowance to meet both frequency comparisons.
+    out.prefix_low_hz = std::min(local - reserve, rotation - error);
+    out.prefix_high_hz = std::max(local + reserve, rotation + error);
 }
 
 Result Worker::process(const Ticket& t, const Input& in) {

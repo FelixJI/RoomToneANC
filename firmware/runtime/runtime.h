@@ -196,7 +196,7 @@ private:
         unsigned blocks{};
         bool last_low{}, invalid{}, closed{};
         IQ previous{};
-        double power{}, residual{}, sum{}, squares{}, noise{}, turns{}, turn_squares{};
+        double power{}, residual{}, sum{}, squares{}, turns{}, turn_squares{};
         void observe(const Ticket&, const audio::Block&, IQ, double, Result&);
     } prefix_;
 };

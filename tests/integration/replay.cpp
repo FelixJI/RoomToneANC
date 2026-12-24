@@ -305,11 +305,23 @@ void changing_conditions() {
 // continuous phase. Also try a partial block and a phase step at equal Hz.
 void boundary_evidence() {
     constexpr unsigned end=event+recurrence/block;
-    struct Case { unsigned early; double hz, jump; unsigned skip; bool resume, reset=false; };
+    struct Case {
+        unsigned early;
+        double hz, jump;
+        unsigned skip;
+        bool resume, reset=false;
+        double background=0;
+        bool reverse=false;
+    };
     for(auto c : {Case{12,100.1,0,0,false},Case{2,103,0,0,false},
                   Case{2,100.051,0,0,false},Case{12,100.04,0,0,true},
                   // A phase reset of 0.005 rad per block hides the detuning.
                   Case{2,100.1,0,0,false,true},Case{12,100.1,0,0,false,true},
+                  // A periodic background is correlated across the 40-sample
+                  // lag. It cannot be subtracted as independent noise.
+                  Case{20,100.1,0,0,false,true,.0012,true},
+                  Case{30,100.1,0,0,false,true,.0033},
+                  Case{30,100,0,0,true,true,.0012},
                   Case{1,100,.25,0,false},Case{1,100,0,48,false},
                   // The final confirmation and expiry can share a tick.
                   Case{warmup_blocks+steady_blocks,100,0,48,false},
@@ -325,8 +337,9 @@ void boundary_evidence() {
                 audio::Block x{};
                 for(unsigned j=at==end-c.early?c.skip:0;j<block;++j) {
                     double dt=(double(at)*block+j-end*block)/audio::rate;
-                    double turns=c.reset ? tone*dt+(c.hz-tone)*(j-63.5)/audio::rate : c.hz*dt+c.jump;
-                    x[j]=float(.12*std::cos(.7+simulation::tau*turns));
+                    const double delta=(c.reverse && at>=end-c.early/2 ? -1 : 1)*(c.hz-tone);
+                    const double turns=c.reset ? tone*dt+delta*(j-63.5)/audio::rate : c.hz*dt+c.jump;
+                    x[j]=float(.12*std::cos(.7+simulation::tau*turns)+(j%2?-c.background:c.background));
                 }
                 p.step(Fault::none,true,&x);
             } else p.step();
