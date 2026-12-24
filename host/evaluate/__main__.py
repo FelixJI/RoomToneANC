@@ -5,12 +5,13 @@ system temporary directory. Existing files, docs/ and measurements.csv are never
 Exit 0 means the calculation finished. Check the simulated verdict separately.
 Exit 1 means rejected input, including duplicate --commit or --recovery in report.
 Exit 2 means a usage error or a refused output path. In bench, specifying --board,
---issue or --commit more than once is a usage error.
+--issue, --peak-hz or --commit more than once is a usage error.
 Rejections never echo cell values, configuration values or file system paths.
 A rejected --retest record is located by its input index only.
 """
 import argparse
 import csv
+from decimal import Decimal, InvalidOperation
 from functools import partial
 import io
 import json
@@ -19,8 +20,8 @@ import sys
 import tempfile
 
 from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
-from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record
-from .report import generate, review_batch, review_bench
+from .bench import BOARDS, ISSUES, Refused, assert_anonymous, peak_label, precheck, record
+from .report import calibration_target, generate, review_batch, review_bench
 from .groups import MixedConfiguration, summarize
 from .demo import rehearsal, render as render_demo
 
@@ -65,7 +66,7 @@ class AnonymousParser(argparse.ArgumentParser):
 
 
 class Once(argparse.Action):
-    """--board, --issue and --commit bind one target; a repeat is a usage error, never last-wins."""
+    """Target options bind to one value. Repeating a binding is a usage error."""
 
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest, None) is not None:
@@ -206,7 +207,18 @@ def render_bench(data, issue, board):
     lines.append("时间线（相对样本，16 kHz）:")
     for row in pre["timeline"]:
         lines.append(f"  {row['check']} {row['step']} @ {row['sample']} ({row['seconds']} s) | {row['expected']} | 模拟: {row['simulated']} | 实测: {row['real']}")
-    for section in ("calibration", "resources", "stops"):
+    if "peak_hz" in pre["config"]:
+        points = list(dict.fromkeys(r["hz"] for r in pre["calibration"]))
+        lines.extend([
+            f"目标 {pre['config']['peak_hz']} Hz，共 {len(points)} 个频点，每点 3 次，共 {len(pre['calibration'])} 次。",
+            "计划频点（Hz） " + "、".join(points),
+            "仅作离线演练。使用 --json 获取空白读数位，按频点和次数填入合成读数，再用 --retest 复检。",
+            "每次突出度至少 10 dB，每点幅值极差至多 2 dB、最短相位包络弧至多 20°。不提高音量补信噪比。",
+        ])
+    else:
+        lines.append("单点演练未注明频率，不证明全频带覆盖。可加 --peak-hz 93 生成逐点计划。")
+        lines.append("calibration (SIMULATED): " + json.dumps(pre["calibration"]))
+    for section in ("resources", "stops"):
         lines.append(section + " (SIMULATED): " + json.dumps(pre[section]))
     lines.append("缺项: " + "; ".join(pre["missing"]))
     lines.append("重测判定: " + pre["retest_rule"])
@@ -231,19 +243,28 @@ def reject_constant(_):
 
 
 def read_object(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"),
-                      object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    try:
+        # Keep the written digits. A just-failing reading can round to a passing float.
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"), parse_float=Decimal,
+                          object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    except InvalidOperation:
+        raise Refused("记录数值超出范围") from None
     if not isinstance(data, dict):
         raise Refused("需要 JSON 对象")
     return data
 
 
-def review_retests(paths, board, issue, commit):
+def review_retests(paths, board, issue, commit, peak=None):
     """Review every record with the full single-record rules before anything is emitted."""
     results = []
     for index, path in enumerate(paths, 1):
         try:
-            results.append(review_bench(read_object(path), board, issue, commit))
+            result = review_bench(read_object(path), board, issue, commit)
+            if index == 1 and peak is None:
+                peak = calibration_target(result)
+            if peak != calibration_target(result):
+                raise Refused("校准计划与目标不符，请分开复检")
+            results.append(result)
         except REJECTED as error:
             raise Refused(f"--retest {index}: {refusal(error)}") from None
     return results
@@ -269,6 +290,8 @@ def main(argv=None):
     cmd.add_argument("--retest", action="append", metavar="FILE",
                      help="每份 JSON 台架记录各用一个 --retest，按序号保留，批次取最差")
     cmd.add_argument("--commit", action=Once, help="绑定完整固件提交号")
+    cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
+                     help="按 90–110 Hz 内主峰生成逐点校准计划或核对复检目标，最多三位小数")
     cmd = sub.add_parser("report", parents=[common], help="逐板逐形态输出 V1–V17 离线 JSON")
     cmd.add_argument("--commit", required=True, action="append", help="预期完整固件提交号")
     cmd.add_argument("--recovery", action="append", help="tests/integration 生成的联合故障 JSON")
@@ -301,16 +324,17 @@ def main(argv=None):
                 for stop in report["stop_sources"]:
                     write_line(sys.stderr, "  " + stop["source"] + "　" + "，".join(stop["failures"]))
             return emit(args, json.dumps(report, ensure_ascii=False, indent=2), notice)
+        peak = peak_label(args.peak_hz) if args.peak_hz is not None else None
         if args.retest:
-            results = review_retests(args.retest, args.board, args.issue, args.commit)
+            results = review_retests(args.retest, args.board, args.issue, args.commit, peak)
             result = review_batch(results) if len(results) > 1 else results[0]
-            notice = None
             if result["verdict"] == "FAIL":
                 failed = "、".join(f"--retest {i}" for i, r in enumerate(results, 1) if r["verdict"] == "FAIL")
-                notice = f"请停测。{failed} 判 FAIL。{result['retest_rule']}"
-            return emit(args, json.dumps(result, ensure_ascii=False, indent=2), notice)
-        data = dict(precheck=precheck(args.board, args.issue, args.commit),
-                    record=record(args.board, args.issue, commit=args.commit))
+                # A long point-by-point report may be redirected or truncated.
+                write_line(sys.stderr, f"请停测。{failed} 判 FAIL。{result['retest_rule']}")
+            return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
+        data = dict(precheck=precheck(args.board, args.issue, args.commit, peak_hz=peak),
+                    record=record(args.board, args.issue, commit=args.commit, peak_hz=peak))
         assert_anonymous(data)
         data["precheck"]["verdict"] = review_bench(data, args.board, args.issue, args.commit)["verdict"]
         if args.json:

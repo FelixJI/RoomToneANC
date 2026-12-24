@@ -116,9 +116,43 @@ python3 -m host.evaluate report --commit "$rev" --bench launcher "$work/launcher
 
 在生成的 JSON 中修改以下合成读数即可演练复检。预检与时间线的 real 保持待实测，只有 simulated 列可填 SIMULATED_PASS。全项模拟通过仍不证明实机通过。输出 failures 与 missing 分别保留失败和缺项，失败优先。
 
-- calibration 按[标定规则](implementation.md)演练单频点三次探测。每次 prominence_db ≥10，amplitude_db 极差 ≤2，phase_deg 按圆周最短包络弧 ≤20°。
+- 默认 calibration 按[标定规则](implementation.md)演练单频点三次探测。每次 prominence_db ≥10，amplitude_db 极差 ≤2，phase_deg 按圆周最短包络弧 ≤20°。
 - resources 要求覆盖至少 225000 块，内部内存低水位和栈余量均大于零，CPU 负载在 0–100%，队列峰值非负，最大块耗时为正且严格小于 8000 µs（与[调度器](../firmware/runtime/scheduler.h)一致），分配失败、丢块、溢出与截止期违约均为零。短时覆盖单列缺项。
 - stops 分别核对撤源 source、急停 emergency 和硬故障 fault。每次演练可用独立的 16 kHz 相对时钟。同一次演练四个点必须来自同一条数字输出记录，使用非负整数样本号。撤源最多 32000 样本，另两项最多 1600 样本。
+
+### 为 93 Hz 列出首次校准计划
+
+在根目录运行 `python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --peak-hz 93`。只做主机记录演练，不控制设备，也不生成探测音。按[实施方案](implementation.md)先列出 90–110 Hz 的 21 个整点，加上指定峰和两侧各 0.2 Hz。自动去重，跳过带外点。93 Hz 有 23 点，含 92.8、93、93.2，每点三次。两端各有 22 点。93.051 Hz 有 24 点。目标请输入普通十进制，最多三位小数，与[跟踪报告](tracker.md)的步长相同。真实频率精度仍待核对。
+
+以下示例先对空白计划查缺，再用合成值模拟第三次突出度不足和相邻点缺一次。示例不会接入设备。用上表对应的板型和任务分别执行，保留每份原始记录。
+
+```sh
+rev=$(git rev-parse HEAD)
+work=$(mktemp -d)
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --peak-hz 93 --json --output "$work/plan.json"
+python3 - "$work" <<'PY'
+import json, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+data = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
+for row in data["precheck"]["calibration"]:
+    if row["hz"] == "92.800" and row["trial"] == 2:
+        continue
+    weak = row["hz"] == "93.000" and row["trial"] == 3
+    row.update(prominence_db=9 if weak else 12, amplitude_db=-3,
+               phase_deg=(179, -179, 180)[row["trial"] - 1])
+with (folder / "retry.json").open("x", encoding="utf-8") as output:
+    json.dump(data, output)
+PY
+python3 -m host.evaluate bench --board cardputer_adv --issue "#16" --commit "$rev" --peak-hz 93 --retest "$work/plan.json" --retest "$work/retry.json"
+python3 -m host.evaluate report --commit "$rev" --bench adv "$work/plan.json" --bench adv "$work/retry.json"
+```
+
+先看整批行动和每份 `verdict`。这里应停测，保留两份记录。再看第二份的 `failures` 和 `missing`。预期 93 Hz 第 3 次未达 10 dB，92.8 Hz 第 2 次缺读数，其他未填的台架项也仍需补证。每份的 `calibration_band.points` 按频率给出结论，只说明这一点三次读数的质量。亮出 SIMULATED_PASS 的点不能抵消其他缺项或失败。频带校准结果计入 V5 和依赖它的 V10，不能推断 V6 或 V9。
+
+- `config.peak_hz` 和每行 `hz` 都保留三位小数的字符串，`trial` 是 1、2、3。只填三项模拟数值，勿改标签。每次突出度至少 10 dB，同一点幅值极差至多 2 dB，按圆周最短包络弧核对三次相位，至多 20°。跨过 ±180° 仍按短弧算。按 JSON 中的十进制读数复检，等号合格，越界不另加容差。非零读数的量级须能用有限且非零的双精度浮点数表示。频点之间不比较极差。读数为 null 或未提供某次，按缺项处理。重复同一次按失败处理。不得猜填缺失值、把一次抄三遍或用另一份补足。
+- 复检时建议明确 `--peak-hz` 核对期望目标。省略时沿用第一份的计划。旧单点、不同峰值不得混作同一批，同一报告的同一形态也不能混用。原单点记录仍可单独复检，多份单点不能证明工作带覆盖。生成的功率样例按目标频率填写，校准占位代号也带频率，防止分离后误拼。软件不能独立核实标签来源、探测次数或读数真实性。
+- 另获实测授权后，先隔离输出，核对板型、供电、按键急停、增益、插线、固定位置和独立观测链路。再由现场人员按核准方案分别记录各点背景、响应、幅相和停声。失败、过弱、深陷、相位突跳或配置改变都先停止并排查，不增大音量。实测原始证据另行保管，不能用此模板签发实机通过。
 
 ### 确认停机前有输出
 

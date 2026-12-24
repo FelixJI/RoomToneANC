@@ -4,10 +4,12 @@ Everything produced here is SIMULATED. The generator never emits a real-device p
 every record carries mode=SIMULATED, real items stay 待实测 until measured outside this
 tool, and verdicts are limited to FAIL / EVIDENCE_MISSING / SIMULATED_PASS.
 """
+from decimal import Decimal
+from fractions import Fraction
 import math
 import re
 
-from .attenuation import FIELDS
+from .attenuation import BAND_HZ, FIELDS
 from .groups import ADV, SIMULATED, UNMARKED_CALIBRATION
 
 RATE = 16000
@@ -50,12 +52,34 @@ def check_commit(commit):
         raise Refused("需要完整提交号")
 
 
-def precheck(board, issue, commit=None):
+def peak_label(value):
+    """Exact Hz labels on the tracker's 0.001 Hz grid. Never round an input into the band."""
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{1,2}(?:\.[0-9]{1,3})?", value):
+        raise Refused("目标主频应为十进制 Hz，最多三位小数")
+    whole, _, fraction = value.partition(".")
+    label = whole + "." + fraction.ljust(3, "0")
+    if not BAND_HZ[0] <= float(label) <= BAND_HZ[1]:
+        raise Refused("目标主频须在 90–110 Hz 内")
+    return label
+
+
+def _band_trials(peak):
+    # Integer millihertz keep offsets, endpoints and coincidences exact.
+    low, high = (int(hz * 1000) for hz in BAND_HZ)
+    center = int(peak.replace(".", ""))
+    grid = set(range(low, high + 1, 1000))
+    grid.update(p for p in (center - 200, center, center + 200) if low <= p <= high)
+    return [dict(hz=f"{p // 1000}.{p % 1000:03d}", trial=i,
+                 prominence_db=None, amplitude_db=None, phase_deg=None)
+            for p in sorted(grid) for i in (1, 2, 3)]
+
+
+def precheck(board, issue, commit=None, *, peak_hz=None):
     """Anonymous pre-check list. Real column is always 待实测; only the simulated column is filled."""
-    return _precheck(board, issue, commit, legacy=False)
+    return _precheck(board, issue, commit, legacy=False, peak_hz=peak_hz)
 
 
-def _precheck(board, issue, commit, *, legacy):
+def _precheck(board, issue, commit, *, legacy, peak_hz):
     if not isinstance(issue, str) or board not in ALLOWED.get(issue, ()):
         raise Refused("未知板型或 Issue")
     if commit is not None:
@@ -72,6 +96,12 @@ def _precheck(board, issue, commit, *, legacy):
                    keys="等待或控制中按 Esc 急停并锁止。正常取消等待可用网页取消")
         scope += "Launcher 禁止自刷。"
     calibration = UNMARKED_CALIBRATION if legacy else cfg["prefix"] + UNMARKED_CALIBRATION
+    if peak_hz is not None:
+        if legacy:
+            raise Refused("旧版样例没有频带校准计划")
+        peak = peak_label(peak_hz)
+        # Preserve the selected plan even when the sample CSV row is copied alone.
+        calibration += f"-{peak}Hz"
     items = [
         _item("C1", "核对板型、集成目标、固件名、版本前缀、提交与编解码器配置",
               f"{board} / {target} / {cfg['firmware']} / {cfg['prefix']} / {revision}",
@@ -99,7 +129,7 @@ def _precheck(board, issue, commit, *, legacy):
     ]
     rows = [dict(check=c, step=s, sample=n, seconds=None if n is None else n / RATE, expected=e, simulated=st,
                  real=PENDING) for c, s, n, e, st in timeline]
-    return dict(
+    plan = dict(
         mode=SIMULATED, issue=issue, purpose=ISSUES[issue], board=board, firmware=cfg["firmware"],
         config=dict(firmware_commit=revision, build_target=target, version_prefix=cfg["prefix"],
                     variant="launcher" if launcher else "standalone", calibration=calibration, volume="<音量档>",
@@ -122,16 +152,21 @@ def _precheck(board, issue, commit, *, legacy):
                      "缺项为 EVIDENCE_MISSING，不得以主机或模拟结果替代；全部仅有模拟证据时最多为 SIMULATED_PASS"),
         verdict="EVIDENCE_MISSING",
     )
+    if peak_hz is not None:
+        plan["config"]["peak_hz"] = peak
+        plan["calibration"] = _band_trials(peak)
+    return plan
 
 
-def record(board, issue, event="SIM-E1", group=1, point="P0", commit=None):
+def record(board, issue, event="SIM-E1", group=1, point="P0", commit=None, *, peak_hz=None):
     """Synthetic measurement record using the formal header, clearly marked as simulated."""
-    config = precheck(board, issue, commit)["config"]
+    config = precheck(board, issue, commit, peak_hz=peak_hz)["config"]
+    hz = config.get("peak_hz", "99.6")
     row = {name: "" for name in FIELDS}
     row.update(事件代号=event, 组号=str(group), 测点=point,
                相对横移_cm=str(dict((p, o) for p, o, _ in LAYOUT)[point] or 0), 板型=board,
                固件提交=config["firmware_commit"], 校准代号=config["calibration"], 音量档=config["volume"], 增益固定="是",
-               关前主峰_Hz="99.6", 关后主峰_Hz="99.6", 中心_Hz="99.6",
+               关前主峰_Hz=hz, 关后主峰_Hz=hz, 中心_Hz=hz,
                关前窄带功率="1", 开启窄带功率="0.25", 关后窄带功率="1", 窄带衰减_dB="6.02",
                关前宽带功率="1", 开启宽带功率="0.5", 关后宽带功率="1", 宽带衰减_dB="3.01",
                关前突出度_dB="15", 关后突出度_dB="15", 有效时长每段_s="20", 掉块数="0", 保护原因="",
@@ -148,6 +183,45 @@ def _subset(node, allowed):
             raise Refused("匿名记录结构或字段不符")
 
 
+def _calibration_groups(trials, template, failures, missing):
+    """Yield one point at a time. Even identical repeat values need their own attempt."""
+    if not isinstance(trials, list):
+        raise Refused("校准记录结构不符")
+    expected = template["calibration"]
+    for trial in trials:
+        _subset(trial, expected[0])
+    if "peak_hz" not in template["config"]:
+        if len(trials) != 3:
+            (missing if len(trials) < 3 else failures).append("校准须恰好三次")
+        yield None, [(f"calibration[{i}]", row) for i, row in enumerate(trials)]
+        return
+
+    # Both the labels we print and the required slots come from the plan,
+    # never from the length, order or unverified identifiers of the input.
+    groups = {}
+    for row in expected:
+        groups.setdefault(row["hz"], {})[row["trial"]] = []
+    for row in trials:
+        hz, i = row.get("hz"), row.get("trial")
+        if not isinstance(hz, str) or hz not in groups or type(i) is not int or i not in groups[hz]:
+            raise Refused("校准频点或次数与计划不符")
+        groups[hz][i].append(row)
+    for hz, attempts in groups.items():
+        readings = []
+        for i, rows in attempts.items():
+            name = f"{hz} Hz 第 {i} 次"
+            if len(rows) > 1:
+                failures.append(name + " 重复")
+            if not rows:
+                missing.append(name + " 缺项")
+            for row in rows:
+                if all(row.get(field) is None for field in ("prominence_db", "amplitude_db", "phase_deg")):
+                    missing.append(name + " 缺读数")
+                else:
+                    readings.append((name, row))
+        yield hz, readings
+
+
 def assess(data, commit=None):
     """Recompute synthetic evidence. Only fixed labels may reach the report."""
     assert_anonymous(data)
@@ -157,7 +231,8 @@ def assess(data, commit=None):
     config = data.get("config")
     # Only the calibration placeholder and its C2 description used to differ.
     legacy = isinstance(config, dict) and config.get("calibration") == UNMARKED_CALIBRATION
-    template = _precheck(board, issue, commit, legacy=legacy)
+    peak = config.get("peak_hz") if isinstance(config, dict) else None
+    template = _precheck(board, issue, commit, legacy=legacy, peak_hz=peak)
     _subset(data, template)
     if data.get("firmware") != template["firmware"] or data.get("config") != template["config"]:
         raise Refused("固件或配置不符，勿改名套用")
@@ -245,40 +320,45 @@ def assess(data, commit=None):
         name = prefix + "." + key
         if value is None:
             missing.append(name + " 缺项")
-        elif ((type(value) is int and abs(value) <= 2**53 - 1)
-              or (not integer and type(value) is float and math.isfinite(value))):
+        elif type(value) is int and abs(value) <= 2**53 - 1:
             return value
+        elif not integer and type(value) in (float, Decimal) and math.isfinite(value):
+            # Use exact decimal differences and circular gaps. Check magnitude
+            # before expanding an exponent, including zeros such as 0e-999999.
+            if not value:
+                return 0
+            if float(value):
+                return Fraction(value) if type(value) is Decimal else Fraction(str(value))
+            failures.append(name + " 数值超出范围")
         else:
             failures.append(name + " 数值无效")
 
-    trials = data.get("calibration", [])
-    if not isinstance(trials, list):
-        raise Refused("校准记录结构不符")
-    if len(trials) != 3:
-        (missing if len(trials) < 3 else failures).append("校准须恰好三次")
-    amplitudes, phases = [], []
-    for index, trial in enumerate(trials):
-        _subset(trial, template["calibration"][0])
-        prefix = f"calibration[{index}]"
-        prominence = number(trial, "prominence_db", prefix)
-        amplitude = number(trial, "amplitude_db", prefix)
-        phase = number(trial, "phase_deg", prefix)
-        if prominence is not None and prominence < 10:
-            failures.append(prefix + " 突出度不足 10 dB")
-        if amplitude is not None:
-            amplitudes.append(amplitude)
-        if phase is not None:
-            phases.append(phase % 360)
-    if amplitudes and max(amplitudes) - min(amplitudes) > 2 + 1e-9:
-        failures.append("校准幅值极差超过 2 dB")
-    if phases:
-        phases.sort()
-        # Complement of the largest gap includes all readings, even across ±180°.
-        gaps = [b - a for a, b in zip(phases, phases[1:] + [phases[0] + 360])]
-        if 360 - max(gaps) > 20 + 1e-9:
-            failures.append("校准相位跨度超过 20°")
+    points = {}
+    for hz, readings in _calibration_groups(data.get("calibration", []), template, failures, missing):
+        label = hz + " Hz " if hz else ""
+        amplitudes, phases = [], []
+        for prefix, trial in readings:
+            prominence = number(trial, "prominence_db", prefix)
+            amplitude = number(trial, "amplitude_db", prefix)
+            phase = number(trial, "phase_deg", prefix)
+            if prominence is not None and prominence < 10:
+                failures.append(prefix + " 突出度不足 10 dB")
+            if amplitude is not None:
+                amplitudes.append(amplitude)
+            if phase is not None:
+                phases.append(phase % 360)
+        if amplitudes and max(amplitudes) - min(amplitudes) > 2:
+            failures.append(label + "校准幅值极差超过 2 dB")
+        if phases:
+            phases.sort()
+            # Complement of the largest gap includes all readings, even across ±180°.
+            gaps = [b - a for a, b in zip(phases, phases[1:] + [phases[0] + 360])]
+            if 360 - max(gaps) > 20:
+                failures.append(label + "校准相位跨度超过 20°")
+        status = checkpoint("V5")
+        if hz:
+            points[hz] = status
 
-    checkpoint("V5")
     resources = data.get("resources", {})
     _subset(resources, template["resources"])
     for key in template["resources"]:
@@ -350,9 +430,15 @@ def assess(data, commit=None):
     # V10 requires V5 even when the independent fault checks succeeded.
     gates["V10"] = min(gates["V5"], gates["V10"], key=VERDICTS.index)
     verdict = "FAIL" if failures else "EVIDENCE_MISSING" if missing else "SIMULATED_PASS"
-    return dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
-                failures=failures, missing=missing, gates=gates, stop_checks=stop_checks,
-                retest_rule=template["retest_rule"])
+    result = dict(mode=SIMULATED, board=board, issue=issue, verdict=verdict,
+                  failures=failures, missing=missing, gates=gates, stop_checks=stop_checks,
+                  retest_rule=template["retest_rule"])
+    if points:
+        result["calibration_band"] = dict(peak_hz=peak, points=points,
+                                          verdict=min(points.values(), key=VERDICTS.index))
+    else:
+        result["retest_rule"] += " 单点演练未注明频率，重复复检不证明全频带覆盖。"
+    return result
 
 
 def retest(record_in):
