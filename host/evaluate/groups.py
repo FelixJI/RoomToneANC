@@ -4,8 +4,9 @@ Verdicts are simulated only: FAIL, EVIDENCE_MISSING or SIMULATED_PASS. They neve
 close a real field goal. Invalid groups are retained in the report, never dropped.
 """
 from collections import Counter
+from sys import float_info
 
-from .attenuation import MissingField, attenuation, median
+from .attenuation import BAND_HZ, MissingField, attenuation, median
 
 CONFIG = ("板型", "固件提交", "校准代号", "音量档")
 POSITION = "测点"
@@ -13,6 +14,7 @@ EVENT = "事件代号"
 GROUP_KEY = (*CONFIG, POSITION, EVENT, "组号")
 MIN_GROUPS = 3
 MIN_EVENTS = 2
+CAL_TOLERANCE_HZ = 0.05 + BAND_HZ[1] * float_info.epsilon  # Binary64 rounding in Control::matches
 TARGET_MEDIAN_DB = 6.0
 TARGET_GROUP_DB = 3.0
 NEIGHBOR_MAX_RISE_DB = 3.0
@@ -81,16 +83,36 @@ def evaluate_groups(rows, unit="linear"):
     return results
 
 
+def _frequency_conflict(results):
+    """Find two groups that cannot share one calibration under the off-window drift model."""
+    valid = [g for g in results if g["valid"]]
+    if not valid:
+        return []
+    # Allow any frequency between the before and after readings, plus the
+    # controller's tolerance on either side. The two tightest bounds decide
+    # the full intersection. Break ties by group key, independent of CSV order.
+    low = min(valid, key=lambda g: (max(g["off_peaks_hz"]), g["key"]))
+    high = max(valid, key=lambda g: (min(g["off_peaks_hz"]), g["key"]))
+    left, right = max(low["off_peaks_hz"]), min(high["off_peaks_hz"])
+    if left >= right:
+        return []
+    # For disjoint ranges the nearest binary64 midpoint minimizes the larger
+    # distance. Test both offsets, since they need not round symmetrically.
+    midpoint = (left + right) / 2
+    if max(midpoint - left, right - midpoint) <= CAL_TOLERANCE_HZ:
+        return []
+    return [dict(point=g["key"][4], event=g["key"][5], group=g["key"][6],
+                 off_peaks_hz=g["off_peaks_hz"]) for g in (low, high)]
+
+
 def _worst(valid):
     return min(valid, key=lambda g: min(g["narrow_db"], g["wide_db"]))["key"] if valid else None
 
 
-def _position_entry(name, groups, role, target, unmarked_adv):
+def _position_entry(name, groups, role, target, batch_missing):
     valid = [g for g in groups if g["valid"]]
     events = sorted({g["key"][5] for g in valid})
-    missing = []
-    if unmarked_adv:
-        missing.append("旧 ADV 校准占位无法区分独立版与 Launcher")
+    missing = list(batch_missing)
     if len(valid) < MIN_GROUPS:
         missing.append(f"有效组不足{MIN_GROUPS}")
     if name == target and len(events) < MIN_EVENTS:
@@ -146,16 +168,22 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
     if results:
         board, _, calibration, *_ = results[0]["key"]
         unmarked_adv = board == ADV and calibration == UNMARKED_CALIBRATION
+    conflict = _frequency_conflict(results)
+    batch_missing = []
+    if unmarked_adv:
+        batch_missing.append("旧 ADV 校准占位无法区分独立版与 Launcher")
+    if conflict:
+        batch_missing.append("本批有效组缺少共同的校准频率依据")
     positions = {}
     for result in results:
         name = result["key"][4]
         result["v3_group_failure"] = (name == target and result["valid"] and
                                       result["narrow_db"] < TARGET_GROUP_DB - EPS)
         positions.setdefault(name, []).append(result)
-    report = dict(mode=SIMULATED, target=target, groups=results, positions={})
+    report = dict(mode=SIMULATED, target=target, groups=results, positions={}, frequency_conflict=conflict)
     for name, groups in positions.items():
         role = "target" if name == target else "neighbor"
-        report["positions"][name] = _position_entry(name, groups, role, target, unmarked_adv)
+        report["positions"][name] = _position_entry(name, groups, role, target, batch_missing)
     for name in (target, *neighbors):
         if name not in report["positions"]:
             report["positions"][name] = _missing_position(name, "target" if name == target else "neighbor")
@@ -170,10 +198,14 @@ def summarize(rows, target=DEFAULT_TARGET, neighbors=DEFAULT_NEIGHBORS, unit="li
         report["next_step"] = "停测并保持静音。核对失败或警告所在测点、保护记录和功率，排查原因后再申请复测。"
     elif report["verdict"] == "EVIDENCE_MISSING":
         report["action"] = "RECHECK"
-        report["next_step"] = "证据不足，按测点补证。核对布局和无效原因，获授权后用相同配置补齐有效组和独立事件。"
+        report["next_step"] = ("证据不足。" if conflict else
+                               "证据不足，按测点补证。核对布局和无效原因，获授权后用相同配置补齐有效组和独立事件。")
     else:
         report["action"] = "POSSIBLE"
         report["next_step"] = "合成对照显示可能有效。实测仍缺证据，须另行核对本板台架准入和现场授权。"
+    if conflict:
+        report["next_step"] += ("按关前和关后主峰估算，缺少共同适用的校准频率。核对校准代号，按频率分开复算，"
+                                "保留所有失败记录。获授权后再补齐各测点和独立事件。")
     if unmarked_adv:
         report["next_step"] += "旧占位缺少 ADV 形态，核对原记录，分形态重新演练。"
     return report

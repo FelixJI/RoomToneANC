@@ -182,6 +182,7 @@ def attenuation(row, unit="linear", min_segment_s=MIN_VALID_SEGMENT_S):
     if recorded_valid in ("有效", "valid") and reasons:
         reasons.append("有效性记录不符")
     out["valid"] = not reasons
+    out["off_peaks_hz"] = (pre_hz, post_hz) if out["valid"] else None
     return out
 
 

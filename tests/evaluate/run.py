@@ -59,6 +59,12 @@ def qualified(event, group, point, narrow_on=0.25, wide_on=0.5):
                     开启窄带功率=str(narrow_on), 开启宽带功率=str(wide_on))
 
 
+def peaks(row, before, after=None, center=None):
+    after = before if after is None else after
+    return dict(row, 关前主峰_Hz=str(before), 关后主峰_Hz=str(after),
+                中心_Hz=str((before + after) / 2 if center is None else center))
+
+
 def qualified_set():
     rows = []
     for point in ("P0", "PL", "PR", "P1"):
@@ -194,6 +200,64 @@ class Groups(unittest.TestCase):
             self.assertAlmostEqual(entry["median_narrow_db"], EXPECTED_NARROW, places=9)
             self.assertEqual(len(entry["groups"]), 3, "有效与无效组都保留")
         self.assertEqual(report["worst_position"], "P0")
+
+    def test_same_calibration_requires_one_frequency_in_common(self):
+        for hz in (90, 93, 100, 110):
+            rows = [peaks(r, hz) for r in qualified_set()]
+            self.assertEqual(summarize(rows)["action"], "POSSIBLE")
+        for first, last, wanted in (
+            # The two widened ranges meet even if the recorded centers round apart.
+            ((93.05, 93.05, 93), (93.15, 93.15, 93.2), "POSSIBLE"),
+            # Both readings can drift. Neither off-window direction is privileged.
+            ((93.2, 93), (93.3, 93.5), "POSSIBLE"),
+            # The centers round toward each other but the off peaks rule out a match.
+            ((93.001, 93.001, 93.05), (93.102, 93.102, 93.10), "RECHECK"),
+            ((93, 93.2), (93.501, 93.301), "RECHECK"),
+        ):
+            rows = [peaks(r, *(first if r["事件代号"] == "E1" else last)) for r in qualified_set()]
+            for batch in (rows, reversed(rows)):
+                result = summarize(batch)
+                self.assertEqual(result["action"], wanted, (first, last))
+                self.assertTrue(all(g["valid"] for g in result["groups"]))
+
+        # Each successive pair could agree. There is no witness for all three.
+        chain = [peaks(r, (93, 93.08, 93.16)[i // 4]) for i, r in enumerate(qualified_set())]
+        self.assertEqual(summarize(chain)["verdict"], "EVIDENCE_MISSING")
+
+    def test_shared_frequency_matches_controller_rounding_at_both_ends(self):
+        # At the nearest representable midpoint, the two offsets can differ.
+        # Rounding the total separation alone misses the second rejection.
+        for hz, action in ((93.1, "POSSIBLE"), (93.10000000000002, "POSSIBLE"),
+                           (93.1000000005, "RECHECK"), (93.10000000000004, "RECHECK")):
+            with self.subTest(hz=hz):
+                rows = [peaks(r, 93 if r["测点"] == "P0" else hz) for r in qualified_set()]
+                self.assertEqual(summarize(rows)["action"], action)
+
+    def test_right_neighbor_alone_can_break_frequency_agreement(self):
+        rows = [peaks(r, 93) for r in qualified_set()]
+        right = [peaks(r, 100) if r["测点"] == "PR" else r for r in rows]
+        last = rows + [peaks(qualified("E3", 1, "PR"), 100)]
+        for batch in (right, reversed(right), last, reversed(last)):
+            result = summarize(batch)
+            self.assertEqual((result["action"], result["verdict"]), ("RECHECK", "EVIDENCE_MISSING"))
+            self.assertEqual(result["frequency_conflict"][1]["point"], "PR")
+
+    def test_cross_frequency_keeps_adverse_and_invalid_evidence(self):
+        rows = [peaks(r, 93) for r in qualified_set()]
+        extra = peaks(qualified("E3", 1, "PR"), 100)
+        for invalid in ([dict(extra, 掉块数="1")], [extra, extra]):
+            result = summarize(rows + invalid)
+            self.assertEqual(result["action"], "POSSIBLE")
+            self.assertEqual(len(result["groups"]), 12 + len(invalid))
+        for fault, verdict in ((dict(保护原因="PRIVATE_STOP", 开启窄带功率="0"), "FAIL"),
+                               (dict(开启宽带功率="4"), "FAIL"),
+                               (dict(开启宽带功率="4", 掉块数="1"), "EVIDENCE_MISSING")):
+            batch = [dict(qualified("E4", 1, "PL"), **fault), *rows, extra]
+            result = summarize(batch)
+            self.assertEqual((result["action"], result["verdict"]), ("STOP", verdict))
+            self.assertIn("停测", result["next_step"])
+            self.assertIn("频率", result["next_step"])
+            self.assertNotIn("PRIVATE_STOP", str(result))
 
     def test_neighbor_increase_fails_v4(self):
         rows = qualified_set()
@@ -617,6 +681,28 @@ class Rehearsal(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
+    def test_cross_frequency_witnesses_in_both_formats(self):
+        rows = [peaks(r, 93 if r["测点"] == "P0" else 100) for r in qualified_set()]
+        witnesses = []
+        for ordered in (rows, list(reversed(rows))):
+            sample = to_csv(ordered)
+            plain = cli("recompute", "-", stdin=sample)
+            machine = cli("recompute", "-", "--json", stdin=sample)
+            self.assertEqual((plain.returncode, machine.returncode), (0, 0))
+            result = json.loads(machine.stdout)
+            self.assertEqual((result["verdict"], result["action"]), ("EVIDENCE_MISSING", "RECHECK"))
+            self.assertIn("校准频率", result["next_step"])
+            self.assertIn(result["next_step"], plain.stdout)
+            self.assertEqual([p["valid_groups"] for p in result["positions"].values()], [3] * 4)
+            self.assertTrue(all(p["verdict"] == "EVIDENCE_MISSING" for p in result["positions"].values()))
+            pair = result["frequency_conflict"]
+            self.assertEqual([g["off_peaks_hz"] for g in pair], [[93, 93], [100, 100]])
+            for g in pair:
+                before, after = g["off_peaks_hz"]
+                self.assertIn(f"{g['point']}/{g['event']}/{g['group']} 关前 {before} Hz，关后 {after} Hz", plain.stdout)
+            witnesses.append(pair)
+        self.assertEqual(*witnesses)
+
     def test_recompute_exit_codes_and_output(self):
         result = cli("recompute", "-", "--json", stdin=to_csv(qualified_set()))
         self.assertEqual(result.returncode, 0, result.stderr)
