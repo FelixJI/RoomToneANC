@@ -342,6 +342,53 @@ void stop_reports() {
     }
 }
 
+#if ROOMTONE_cardputer_adv
+void dark_exit() {
+    // ADV can go dark after arming. Exercise the normal keypad, disconnect,
+    // guard, sink and screen paths, including the Launcher Esc override.
+    struct Case { Mode from; unsigned loss; };
+    for (auto c : {Case{Mode::Calibrating,0}, Case{Mode::Controlling,0},
+                   Case{Mode::Withdraw,event}, Case{Mode::Waiting,verified}, Case{Mode::Recur,event-300}}) {
+        scenario="local exit in the dark";
+        at=0;
+        System s;
+        s.continuous=c.from==Mode::Waiting;
+        require(s.scheduler.start(),"boot");
+        const unsigned earliest=c.from==Mode::Calibrating?calibration+150:event;
+        const unsigned dark=earliest-116;
+        bool off=false;
+        for (;;++at) {
+            if (at==80) s.connect();
+            if (at==earliest-10) s.disconnect();
+            s.missing=c.loss && at>=c.loss;
+            if (at>=earliest && s.guard.mode()==c.from) break;
+            require(at<earliest+16,"exit state never reached");
+            s.step(Fault::none,true,at==dark?128+25:at==dark+1?25:0);
+            if (s.out.draw) off=!s.out.frame.lit;
+        }
+        require(off && !web::port.enabled,"expected a dark screen without a phone");
+        if (ui::active(c.from)) require(s.sink.applied!=audio::Block{},"no active block");
+        const bool cancel=!model.launcher && (c.from==Mode::Waiting || c.from==Mode::Recur);
+        const auto grants=s.guard.snapshot().grants;
+        const unsigned keydown=at;
+        for (;at<keydown+80;++at) {
+            s.step(Fault::none,true,at==keydown?129:0);
+            require(s.guard.mode()==(cancel?Mode::Listening:Mode::Locked) && s.sink.applied==audio::Block{} &&
+                    s.guard.snapshot().grants==grants && !s.out.ticket.enable,"key must win before drawing");
+            if (!s.out.draw) continue;
+            const std::string text=ui::render(s.out.frame).lines;
+            require(s.out.frame.lit && s.out.frame.choice==ui::Choice::Status &&
+                    text.find(cancel?"Wait cancelled":"Lockout")!=std::string::npos &&
+                    text.find(cancel?"Listening":"stop")!=std::string::npos &&
+                    text.find(cancel?"2 Cal":"Check cause first")!=std::string::npos,"missing exit result");
+            break;
+        }
+        require(at<keydown+80,"exit frame not drawn");
+        s.stop();
+    }
+}
+#endif
+
 void reboot_pending() {
     scenario="reset";
     at=0;
@@ -682,6 +729,9 @@ int main(int argc,char** argv) {
     Trace trace(argv[1],argc==3);
     startup_failures();
     stop_reports();
+#if ROOMTONE_cardputer_adv
+    dark_exit();
+#endif
     reboot_pending();
     exercise(trace,Fault::none,true);
     exercise(trace,Fault::none,false);

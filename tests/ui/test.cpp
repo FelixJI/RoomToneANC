@@ -199,12 +199,17 @@ void blocked(Mode mode) {
     constexpr Sample trigger = 48000;
     Adv a;
     assert(a.key(0, mode, 0x99).request == Request::None); // 5, held
-    assert(!draw(a, 100, mode, false).lit);
+    auto dark = draw(a, 100, mode, false);
+    assert(!dark.lit);
     auto esc = a.key(trigger, mode, 0x81);
     assert(esc.request == Request::Stop && esc.sample == trigger);
     assert(a.key(trigger + 1, lockout, 25).request == Request::None);
     assert(a.key(trigger + 2, lockout, 0x81).request == Request::None);
     assert(a.key(trigger + 3, lockout, 1).request == Request::None);
+    a.displayed(dark.revision);  // late completion must not confirm another action
+    assert(!a.current_selection(dark.revision));
+    auto result = draw(a, trigger + 4, lockout, false);
+    assert(result.lit && result.choice == Choice::Status);
 
     Button b;
     b.ticks(true, 5);
@@ -341,6 +346,14 @@ int main() {
     adv();
     atom();
     for (Mode wait : {Mode::Waiting, Mode::Recur, Mode::Withdraw}) {
+        // Without a local exit key, expiration or a remote command
+        // changes the mode but cannot light the display.
+        for (Mode next : {listen, lockout}) {
+            Adv asleep;
+            assert(asleep.key(0, wait, 128 + 25).request == Request::None);
+            assert(!draw(asleep, 100, wait, false).lit);
+            assert(!draw(asleep, 8100, next, false).lit);
+        }
         Adv a;
         assert(a.key(0, wait, 129).request == Request::Cancel);
         assert(a.key(1, wait, 1).request == Request::None);
