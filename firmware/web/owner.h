@@ -80,7 +80,7 @@ class Owner {
     Port& port;
     Input input{};
     Local config{};
-    Clock until{};
+    Clock input_deadline{};
     StationView closed{StationView::Off};
     enum Phase { Off, Reading, Online, Closing } phase{Off};
 public:
@@ -111,7 +111,8 @@ public:
             return;
         }
         if(phase==Online) {
-            if(now>=until) hw.display(0);
+            // Joining can take seconds. Use the service's actual issue time.
+            if(!port.inviting(now)) hw.display(0);
             return;
         }
         if(phase==Off) {
@@ -120,9 +121,9 @@ public:
             if(!hw.begin()) return cancel(StationView::Unavailable);
             phase=Reading;
             port.station=StationView::Reading;
-            until=now+60*second;
+            input_deadline=now+60*second;
         }
-        if(now>=until) return cancel();
+        if(now>=input_deadline) return cancel();
         for(unsigned i=0;i<128 && input.field<3;++i) {
             int c=hw.read();
             if(c==-1) return;
@@ -146,7 +147,6 @@ public:
             digits=10*digits+unsigned(pin[i]-'0');
         }
         hw.display(digits+1);
-        until=now+pair_window;
         phase=Online;
         port.station=StationView::Online;
     }

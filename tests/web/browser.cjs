@@ -62,6 +62,9 @@ async function replay(browser,width,failedUpload=false) {
     }
     if (url.pathname==='/state') {
       if (s.reboot) return route.fulfill({status:403});
+      // An in-flight normal read can observe pending=false just as the
+      // local owner grants exclusive maintenance. Lose the following poll.
+      if (loseMaintenance && calls.includes('maintain')) s.reboot=true;
       const json=s.maintenance?{maintenance:true}:s.expired?{expired:true}:{...s,next:calls.length+1};
       if (delay) {
         delay=false;
@@ -73,9 +76,9 @@ async function replay(browser,width,failedUpload=false) {
     assert.equal(url.pathname,'/command');
     calls.push(req.postData());
     assert.equal(Number(req.headers()['x-sequence']),calls.length);
-    if (loseMaintenance && req.postData()==='maintain') {
+    if (loseMaintenance && failedUpload && req.postData()==='maintain') {
       s.reboot=true;
-      if (failedUpload) return route.abort();
+      return route.abort();
     }
     s.pending=req.postData()==='single';
     if (req.postData()==='stop') Object.assign(s,{mode:'locked',valid:false,candidate:false,cal:false,current:0,reason:'stop'});
@@ -989,6 +992,7 @@ async function delayedReplies(browser) {
     }
     await failedRead;
     assert(await page.isVisible('#stale'));
+    assert.match(await page.innerText('#guard'),/可能自动开始/);
     dropped=false;
     const finalStop=heldStop=gate();
     await stop.click();
@@ -1014,10 +1018,12 @@ async function delayedReplies(browser) {
   await slowStop.started;
   await page.waitForSelector('#stale');
   assert.match(await page.textContent('#notice'),/正在请求停止/);
+  assert.match(await page.innerText('#guard'),/可能自动开始/);
   assert.match(await page.textContent('#explain'),/请勿确认/);
   slowStop.release();
   oldRead.release();
   await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
+  assert.match(await page.innerText('#guard'),/可能自动开始/);
   // The stop receipt is not proof of silence. Expiry must not replace the
   // uncertainty with a generic prompt or clear it on a failed new pairing.
   const previousCount=commands.length;

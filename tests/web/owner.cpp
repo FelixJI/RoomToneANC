@@ -105,7 +105,9 @@ int main(){
         hw.now=Clock(sec)*second;
         owner.step(hw.now,start,stop);
     };
-    step(200,true);
+    // A slow startup enters at 192 s and issues the invitation at 200 s.
+    hw.now=200*second;
+    owner.step(192*second,true,false);
     const auto invitation=readout();
     assert(invitation.find("\nPair ")==0 && invitation.size()==14);
     step(259);
@@ -129,7 +131,7 @@ int main(){
     hw.service.handle({"POST","/pair","https://127.0.0.1","","",fresh.substr(6),true},hw.now,response);
     assert(response.code==200 && hw.pin && readout()=="\nWeb: no code");
     step(267,true);
-    assert(hw.opens==4 && readout()=="\nWeb: no code");
+    assert(hw.opens==4 && !hw.pin && readout()=="\nWeb: no code");
     step(567,true);
     assert(hw.opens==4 && port.enabled && readout()=="\nWeb: no code");
     port.shutdown();

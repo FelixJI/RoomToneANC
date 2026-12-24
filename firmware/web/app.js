@@ -378,6 +378,10 @@ function controls() {
   el('upload').disabled=!(c?.fresh && c.exclusive==='maintenance' && !c.uploading && el('image').files.length);
 }
 
+// A normal response may straddle local confirmation: the service checks
+// exclusive before reading the pending flag. A second ordinary poll requires
+// the protection clock to advance, after that tick has published its result.
+const maintenanceReads=2;
 const maintenanceWarning='请核对本机维护状态。请勿断电、重启、清网或重复上传。';
 const mayStart='已授权时仍可能自动开始。';
 
@@ -434,7 +438,8 @@ function stale(c) {
   show('candidateOnly','—');
   show('mode','状态未知');
   show('source','上次读数 · 已过期');
-  show('exit',localKeys);
+  // The notice may change as an outstanding stop succeeds or times out.
+  show('exit',localKeys+'。'+mayStart);
   show('output','未知');
   show('cal','未知');
   show('reason','无法确认当前状态');
@@ -445,7 +450,7 @@ function stale(c) {
   if (c.exclusive) {
     show('explain',maintenanceWarning);
     notice('读数失效，输出未知。'+maintenanceWarning,true);
-  } else if (!stopping) notice(c.stopNotice || '读数失效，输出未知。'+mayStart+'请优先用本机键停止。',true);
+  } else if (!stopping) notice(c.stopNotice || '读数失效，输出未知。请优先用本机键停止。',true);
   controls();
 }
 
@@ -487,7 +492,8 @@ function receive(c,s,requested) {
       show('reason',conflict);
       return;
     }
-    if (!s.pending && !c.superseded) c.checkMaintenance=false;
+    if (c.checkMaintenance)
+      c.checkMaintenance=s.pending || c.superseded?maintenanceReads:c.checkMaintenance-1;
     c.report=s;
     showState(s);
     showOutcome(c,s,requested);
@@ -585,7 +591,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     const current=()=>c===session && revision===c.revision;
     clearOutcome(c);
     c.command=cmd;
-    if (cmd==='maintain') c.checkMaintenance=true;
+    if (cmd==='maintain') c.checkMaintenance=maintenanceReads;
     c.maintenanceRequested=false;
     show('progress','');
     c.stopNotice='';
