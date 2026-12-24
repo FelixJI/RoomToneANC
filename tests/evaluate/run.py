@@ -1054,6 +1054,31 @@ class OfflineReport(unittest.TestCase):
                     for forbidden in ("无法判定", "无法复算", "PRIVATE", "Traceback", "Exception ignored"):
                         self.assertNotIn(forbidden, run.stderr)
 
+    def test_missing_or_broken_stderr_cannot_mix_into_json_or_block_a_report(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PRIVATE.json"
+            self.recovery["results"][0]["muted"] = False
+            path.write_text(json.dumps(self.recovery), encoding="utf-8")
+            args = ["report", "--commit", self.commit, "--templates", "--recovery", str(path)]
+            for absent in (True, False):
+                for save in (False, True):
+                    with self.subTest(absent=absent, save=save):
+                        dest = Path(tmp) / f"out-{absent}.json"
+                        command = (["-c", "import sys; sys.stderr=None; from host.evaluate.__main__ import main; "
+                                          "sys.exit(main())"] if absent else ["-m", "host.evaluate"])
+                        extra = ["--output", str(dest)] if save else []
+                        reader, writer = os.pipe()
+                        os.close(reader)
+                        with os.fdopen(writer, "wb") as pipe:
+                            run = subprocess.run([sys.executable, *command, *args, *extra], stderr=pipe,
+                                                 stdout=subprocess.PIPE, text=True, encoding="utf-8", env=ENV, cwd=ROOT)
+                        self.assertEqual(run.returncode, 0)
+                        if save:
+                            self.assertEqual(run.stdout, "")
+                        data = json.loads(dest.read_text(encoding="utf-8") if save else run.stdout)
+                        self.assertEqual(data["action"], "STOP")
+                        self.assertEqual(data["stop_sources"][0]["source"], "--recovery atom")
+
     def test_report_cli(self):
         with TemporaryDirectory() as tmp:
             recovery = Path(tmp) / "recovery.json"

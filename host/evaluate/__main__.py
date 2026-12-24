@@ -121,31 +121,32 @@ def render(report):
     return "\n".join(lines)
 
 
-def write_stdout(text):
-    if sys.stdout is None:
+def write_line(stream, text):
+    # print(file=None) silently falls back to stdout, corrupting a JSON report.
+    if stream is None:
         return False
     try:
-        print(text, flush=True)
+        print(text, file=stream, flush=True)
         return True
     except (OSError, ValueError):
         # Keep the CLI's write-error exit code. Python otherwise retries a
         # failed flush at shutdown, potentially replacing the code with 120.
-        if __name__ == "__main__" and sys.stdout is sys.__stdout__:
+        if __name__ == "__main__" and (stream is sys.__stdout__ or stream is sys.__stderr__):
             try:
                 with open(os.devnull, "wb") as sink:
-                    os.dup2(sink.fileno(), sys.stdout.fileno())
+                    os.dup2(sink.fileno(), stream.fileno())
             except (OSError, ValueError):
                 pass
         return False
 
 
 def emit(args, text, notice=None):
-    if args.output is None and write_stdout(text):
+    if args.output is None and write_line(sys.stdout, text):
         return 0
     if notice:
-        print(notice, file=sys.stderr)
+        write_line(sys.stderr, notice)
     if args.output is None:
-        print("拒绝写入: 标准输出不可用", file=sys.stderr)
+        write_line(sys.stderr, "拒绝写入: 标准输出不可用")
         return 2
     try:
         reason = refuse_output(args.output)
@@ -158,7 +159,7 @@ def emit(args, text, notice=None):
     except (OSError, RuntimeError, ValueError):
         # Path resolution (including symlink loops) is an output error too.
         reason = "无法新建文件"
-    print("拒绝写入: " + reason, file=sys.stderr)
+    write_line(sys.stderr, "拒绝写入: " + reason)
     return 2
 
 
@@ -262,10 +263,10 @@ def main(argv=None):
             # Preserve the decision even when the JSON is redirected or refused.
             notice = report["next_step"]
             if report["action"] == "STOP":
-                print(notice, file=sys.stderr)
+                write_line(sys.stderr, notice)
                 notice = None
                 for stop in report["stop_sources"]:
-                    print("  " + stop["source"] + "　" + "，".join(stop["failures"]), file=sys.stderr)
+                    write_line(sys.stderr, "  " + stop["source"] + "　" + "，".join(stop["failures"]))
             return emit(args, json.dumps(report, ensure_ascii=False, indent=2), notice)
         if args.retest:
             results = review_retests(args.retest, args.board, args.issue, args.commit)
@@ -284,14 +285,14 @@ def main(argv=None):
         return emit(args, render_bench(data, args.issue, args.board))
     except REJECTED as error:
         message = refusal(error)
-    print("拒绝: " + message, file=sys.stderr)
+    write_line(sys.stderr, "拒绝: " + message)
     if args.command == "report" or (args.command == "bench" and args.retest):
         check = "板型、形态与同提交集成版的目标、文件和配置"
         if args.command == "report" and args.recovery:
             check = check + "，并复核联合回放" if args.bench else "联合回放的提交、工作区及各形态记录"
-        print(f"本批无法判定，请先停测并保持静音。保留原记录和失败原因，核对{check}后再复检。", file=sys.stderr)
+        write_line(sys.stderr, f"本批无法判定，请先停测并保持静音。保留原记录和失败原因，核对{check}后再复检。")
     elif args.command == "recompute":
-        print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
+        write_line(sys.stderr, "无法复算，请先停测并保持静音，核对保护记录、配置和表格。")
     return 1
 
 

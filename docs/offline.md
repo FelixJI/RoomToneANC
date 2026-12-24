@@ -46,7 +46,7 @@ python3 -m host.evaluate report --commit "$(git rev-parse HEAD)" --recovery buil
 
 用[两次预检的命令示例](evaluate.md#复检同一目标的多份记录)复走失败路径。第一个 ADV 急停超限，第二个达到边界，报告仍为 STOP，定位到 `--bench 1 adv #16` 的 `emergency`。序号从 1 开始，按命令行全部 `--bench` 的顺序计数，不在板内重排。`--recovery launcher` 等标签指联合回放里的形态。核对 `muted` 是否静音、`old_token_rejected` 是否拒绝旧令牌、`active_slot` 是否为预期槽位。Launcher 应为 null，不能自刷。
 
-标准输出仅含 JSON。指定 `--output` 时在系统临时目录排他新建文件，行动提示写到标准错误。STOP 及失败位置总会在写出前提示，包括重定向、拒绝覆盖和新建失败。输入拒绝返回 1，参数错误或拒写返回 2。管道已断、写满或标准输出刷新失败时也按拒写处理，保留已判定的行动。不要使用残缺输出。
+标准输出仅含 JSON。指定 `--output` 时在系统临时目录排他新建文件，行动提示写到标准错误。STOP 及失败位置总会在写出前提示，包括重定向、拒绝覆盖和新建失败。输入拒绝返回 1，参数错误或拒写返回 2。管道已断、写满或标准输出刷新失败时也按拒写处理，保留已判定的行动。不要使用残缺输出。若标准错误已关闭或无法写入，终端可能没有提示。可写的正文仍会生成，务必核对开头的行动和失败来源。不要把没有提示当作通过。
 
 输出为匿名 JSON。variants 下的 adv、atom、launcher 分别记录板型、固件、配置和 V1–V17。每项 simulated 只评价 sources 指向的合成片段，missing 列出仍需补齐的证据。not_applicable 只排除明确列出的子项，例如 Launcher 无独立版写槽步骤，仍须验证禁止自刷。real 恒为 EVIDENCE_MISSING。形态内及整份报告按 FAIL、EVIDENCE_MISSING、SIMULATED_PASS 从差到好取最差，保留各条失败和缺项。退出码 0 仅表示计算完成。
 
