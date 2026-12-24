@@ -983,7 +983,7 @@ class BenchRetestBatch(unittest.TestCase):
     @staticmethod
     def retests(base, paths, output=None):
         args = [*base, *[part for path in paths for part in ("--retest", str(path))]]
-        return cli(*args, *(["--output", str(output)] if output else []))
+        return cli(*args, *(["--output", str(output)] if output is not None else []))
 
     @staticmethod
     def bench_report(name, paths):
@@ -1086,12 +1086,19 @@ class BenchRetestBatch(unittest.TestCase):
             forged["items"][0]["real"] = "PASS"
             sensitive = json.loads(json.dumps(good))
             sensitive["resources"]["device_id"] = "PRIVATE_VALUE"
+            nested = dict(good, resources=dict(good["resources"], cpu_pct={"device_id": "PRIVATE_VALUE"}))
+            hidden = json.loads(json.dumps(good))
+            hidden["items"][0]["evidence"] = [{"location": "PRIVATE_VALUE"}]
+            invalid = dict(good, resources=dict(good["resources"], cpu_pct=math.nan))
             bad = {
                 "board": other,
                 "issue": self.write(tmp, "b2", dict(good, issue="#32")),
                 "commit": self.write(tmp, "b3", dict(good, config=dict(good["config"], firmware_commit="d" * 40))),
                 "real-pass": self.write(tmp, "b4", forged),
                 "sensitive": self.write(tmp, "b5", sensitive),
+                "nested": self.write(tmp, "nested", nested),
+                "hidden": self.write(tmp, "hidden", hidden),
+                "invalid-number": self.write(tmp, "invalid", invalid),
                 "duplicate-key": self.write(tmp, "b6", '{"mode":"SIMULATED","mode":"SIMULATED"}'),
                 "corrupt": self.write(tmp, "b7", '{"PRIVATE_CONTENT": '),
                 "unreadable": Path(tmp) / "PRIVATE_missing.json",
@@ -1147,6 +1154,18 @@ class BenchRetestBatch(unittest.TestCase):
             self.assertIn("阻止该板进入现场", run.stderr)
             self.assertNotIn(tmp, run.stderr)
             first = target.read_bytes()
+            destinations = [""]
+            if os.name == "posix":
+                loop = Path(tmp) / "PRIVATE_loop"
+                loop.symlink_to(loop.name)
+                destinations.append(loop)
+            for destination in destinations:
+                with self.subTest(destination=destination):
+                    run = self.retests(base, [paths["fail"], paths["ok"]], output=destination)
+                    self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                    self.assertIn("请停测。--retest 1 判 FAIL", run.stderr)
+                    self.assertNotIn("PRIVATE", run.stderr)
+                    self.assertNotIn(tmp, run.stderr)
             run = self.retests(base, [paths["ok"], paths["fail"]], output=target)
             self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
             self.assertIn("拒绝写入: 不覆盖已有文件", run.stderr)

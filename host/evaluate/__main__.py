@@ -77,8 +77,14 @@ def load_rows(source):
 
 
 def refuse_output(path):
-    resolved = Path(path).resolve()
-    temp = Path(tempfile.gettempdir()).resolve()
+    if not path:
+        return "需提供输出文件名"
+    try:
+        resolved = Path(path).resolve()
+        temp = Path(tempfile.gettempdir()).resolve()
+    except (OSError, RuntimeError, ValueError):
+        # Older Python versions include the path in a symlink loop error.
+        return "无法解析输出路径"
     if temp not in resolved.parents:
         return "仅允许系统临时目录"
     if resolved.name == "measurements.csv" or "docs" in resolved.parts:
@@ -121,7 +127,7 @@ def render(report):
 
 
 def emit(args, text):
-    if not args.output:
+    if args.output is None:
         print(text)
         return 0
     reason = refuse_output(args.output)
@@ -170,8 +176,13 @@ def unique_fields(pairs):
     return data
 
 
+def reject_constant(_):
+    raise Refused("记录含非标准 JSON 数值")
+
+
 def read_object(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"),
+                      object_pairs_hook=unique_fields, parse_constant=reject_constant)
     if not isinstance(data, dict):
         raise Refused("需要 JSON 对象")
     return data
@@ -221,7 +232,7 @@ def main(argv=None):
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
             # The operator must see a stop even if the destination refuses the report.
-            if args.output and report["action"] == "STOP":
+            if args.output is not None and report["action"] == "STOP":
                 print(report["next_step"], file=sys.stderr)
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
@@ -236,7 +247,7 @@ def main(argv=None):
             results = review_retests(args.retest, args.board, args.issue, args.commit)
             result = review_batch(results) if len(results) > 1 else results[0]
             # The operator must see a stop even if the destination refuses the report.
-            if args.output and result["verdict"] == "FAIL":
+            if args.output is not None and result["verdict"] == "FAIL":
                 failed = "、".join(f"--retest {i}" for i, r in enumerate(results, 1) if r["verdict"] == "FAIL")
                 print(f"请停测。{failed} 判 FAIL。{result['retest_rule']}", file=sys.stderr)
             return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
