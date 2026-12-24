@@ -34,12 +34,16 @@ def review_bench(data, board, issue, commit):
         raise Refused("预检与指定板型或 Issue 不符")
     result = bench.assess(pre, commit)
     if "precheck" in data:
-        expected = bench.record(board, issue, commit=commit)
+        expected = bench.record(board, issue, commit=commit, peak_hz=pre["config"].get("peak_hz"))
         # assess verified the entire config against the current or legacy template.
         expected["rows"][0]["校准代号"] = pre["config"]["calibration"]
         if set(data) != {"precheck", "record"} or data["record"] != expected:
             raise Refused("合成样例与指定提交、板型或形态不符")
     return result
+
+
+def calibration_target(result):
+    return result.get("calibration_band", {}).get("peak_hz")
 
 
 def review_batch(results):
@@ -106,7 +110,8 @@ def worst(values):
 
 def matrix(name, commit, records, recovery, consistent):
     board, issue = VARIANTS[name]
-    template = bench.precheck(board, issue, commit)
+    peak = calibration_target(records[0]) if records else None
+    template = bench.precheck(board, issue, commit, peak_hz=peak)
     gates = {key: dict(simulated=MISSING, sources=[], missing=[need]) for key, need in NEEDED.items()}
     for key in BENCH_GATES:
         gates[key]["simulated"] = worst(r["gates"][key] for r in records)
@@ -154,6 +159,8 @@ def generate(commit, recovery=None, inputs=(), templates=False):
         if issue != default_issue and (issue != "#32" or name == "launcher"):
             raise Refused("台架任务与指定形态不匹配")
         result = review_bench(data, board, issue, commit)
+        if records[name] and calibration_target(records[name][0]) != calibration_target(result):
+            raise Refused("同一形态的校准计划不一致，请分开复检")
         records[name].append(dict(result, source=f"--bench {index} {name} {issue}"))
     variants = {name: matrix(name, commit, records[name], results[name], consistent) for name in VARIANTS}
     verdict = worst(v["verdict"] for v in variants.values())

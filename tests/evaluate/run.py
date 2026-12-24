@@ -1483,6 +1483,198 @@ class OfflineReport(unittest.TestCase):
             self.assertEqual(cli(*args).returncode, 1)
 
 
+class CalibrationBand(unittest.TestCase):
+    commit = "b" * 40
+    base = ("bench", "--board", bench.ADV, "--issue", "#16", "--commit", commit)
+
+    def template(self, peak="93", board=bench.ADV, issue="#16"):
+        data = bench.precheck(board, issue, self.commit, peak_hz=peak)
+        for item in data["items"] + data["timeline"]:
+            item["simulated"] = "SIMULATED_PASS"
+        return data
+
+    def complete(self, *args):
+        data = self.template(*args)
+        for row in data["calibration"]:
+            # Independent frequency groups may have very different gains and phases.
+            index = row["trial"] - 1
+            shifted = row["hz"] == "92.800"
+            row.update(prominence_db=10, amplitude_db=(-30 if shifted else -3) + index,
+                       phase_deg=((350, 0, 10) if shifted else (170, 180, -170))[index])
+        return data
+
+    def test_plan_covers_grid_and_local_offsets_without_extrapolation(self):
+        grid = {f"{hz}.000" for hz in range(90, 111)}
+        for peak, extra in [
+            ("93", {"92.800", "93.200"}), ("90", {"90.200"}), ("110", {"109.800"}),
+            ("93.2", {"93.200", "93.400"}), ("93.051", {"92.851", "93.051", "93.251"}),
+            ("90.001", {"90.001", "90.201"}), ("109.999", {"109.799", "109.999"})
+        ]:
+            with self.subTest(peak=peak):
+                data = self.template(peak)
+                labels = [(r["hz"], r["trial"]) for r in data["calibration"]]
+                self.assertEqual(labels, [(hz, i) for hz in sorted(grid | extra, key=float) for i in (1, 2, 3)])
+                result = bench.assess(data, self.commit)
+                self.assertEqual(result["verdict"], "EVIDENCE_MISSING")
+                self.assertEqual(set(result["calibration_band"]["points"].values()), {"EVIDENCE_MISSING"})
+
+    def test_points_are_not_pooled_and_have_explicit_attempts(self):
+        data = self.complete()
+        rows = data["calibration"]
+        rows.reverse()
+        checked = bench.assess(data, self.commit)
+        self.assertEqual(checked["verdict"], "SIMULATED_PASS")
+        self.assertEqual(checked["calibration_band"]["peak_hz"], "93.000")
+        self.assertEqual(len(checked["calibration_band"]["points"]), 23)
+        for r in rows:
+            if r["hz"] == "93.000" and r["trial"] == 3:
+                r.update(prominence_db=9.999, amplitude_db=0, phase_deg=-169.99)
+        rows[:] = [r for r in rows if not (r["hz"] == "92.800" and r["trial"] == 2)]
+        rows.append(dict(rows[-1]))
+        result = bench.assess(data, self.commit)
+        points = result["calibration_band"]["points"]
+        self.assertEqual((result["verdict"], result["gates"]["V5"], result["gates"]["V10"]), ("FAIL",) * 3)
+        self.assertEqual((points["90.000"], points["92.800"], points["93.000"], points["93.200"]),
+                         ("FAIL", "EVIDENCE_MISSING", "FAIL", "SIMULATED_PASS"))
+        self.assertEqual(len([r for r in result["failures"] if "93.000" in r]), 3)
+        self.assertTrue(any("92.800" in gap and "第 2 次" in gap for gap in result["missing"]))
+
+    def test_cli_preserves_each_plan_and_keeps_stop_first(self):
+        args = (*self.base, "--peak-hz", "93")
+        plan = cli(*args, "--json")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        bundle = json.loads(plan.stdout)
+        self.assertEqual(bundle["record"]["rows"][0]["关前主峰_Hz"], "93.000")
+        self.assertEqual(len(bundle["precheck"]["calibration"]), 69)
+        text = cli(*args)
+        for label in ("93.000 Hz", "23 个频点", "69 次", "92.800", "93.200", "待实测", "禁止上板"):
+            self.assertIn(label, text.stdout)
+        with TemporaryDirectory() as tmp:
+            paths = []
+            for name, hz in [("a", "93.000"), ("b", "93.200"), ("fail", None), ("good", None)]:
+                data = self.complete()
+                data["calibration"] = [r for r in data["calibration"] if r["hz"] != hz]
+                if name == "fail":
+                    data["calibration"][0]["phase_deg"] = 110
+                paths.append(Path(tmp) / (name + ".json"))
+                paths[-1].write_text(json.dumps(dict(bundle, precheck=data)), encoding="utf-8")
+            for k, verdict in [(2, "EVIDENCE_MISSING"), (4, "FAIL")]:
+                retests = cli(*args, *(x for path in paths[:k] for x in ("--retest", str(path))))
+                matrix = cli("report", "--commit", self.commit,
+                             *(x for path in paths[:k] for x in ("--bench", "adv", str(path))))
+                self.assertEqual((retests.returncode, matrix.returncode), (0, 0), retests.stderr + matrix.stderr)
+                result, report_data = json.loads(retests.stdout), json.loads(matrix.stdout)
+                self.assertEqual(result["verdict"], verdict)
+                self.assertEqual([r["calibration_band"] for r in result["records"]],
+                                 [r["calibration_band"] for r in report_data["variants"]["adv"]["bench"]])
+                self.assertEqual(report_data["variants"]["adv"]["config"], bundle["precheck"]["config"])
+                self.assertEqual(report_data["action"], "RECHECK" if k == 2 else "STOP")
+                self.assertEqual(report_data["real"], "EVIDENCE_MISSING")
+                if k == 4:
+                    self.assertIn("--retest 3", retests.stderr)
+                    self.assertIn("--bench 3 adv", matrix.stderr)
+            for wrong in [self.complete("100"), bench.precheck(bench.ADV, "#16", self.commit)]:
+                paths[1].write_text(json.dumps(wrong), encoding="utf-8")
+                run = cli(*args, "--retest", str(paths[1]))
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertIn("停测", run.stderr)
+
+    def test_each_variant_binds_its_own_plan_even_without_an_explicit_target(self):
+        with TemporaryDirectory() as tmp:
+            files = []
+            for name, board, issue in (("adv", bench.ADV, "#16"), ("atom", bench.ATOM, "#7"),
+                                       ("launcher", bench.ADV, "#30")):
+                paths = []
+                for hz in ("93", "100"):
+                    path = Path(tmp) / (name + hz + ".json")
+                    path.write_text(json.dumps(self.complete(hz, board, issue)), encoding="utf-8")
+                    paths.append(str(path))
+                files.extend(("--bench", name, paths[0]))
+                for args in [("report", "--commit", self.commit, "--bench", name, paths[0],
+                              "--bench", name, paths[1]),
+                             ("bench", "--commit", self.commit, "--board", board, "--issue", issue,
+                              "--retest", paths[1], "--retest", paths[0])]:
+                    rejected = cli(*args)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn("停测", rejected.stderr)
+            combined = cli("report", "--commit", self.commit, *files)
+            self.assertEqual(combined.returncode, 0, combined.stderr)
+            for entry in json.loads(combined.stdout)["variants"].values():
+                self.assertEqual(entry["config"]["peak_hz"], "93.000")
+                self.assertEqual(entry["bench"][0]["verdict"], "SIMULATED_PASS")
+                self.assertEqual(entry["real"], "EVIDENCE_MISSING")
+
+    def test_calibration_keeps_decimal_limits_without_a_tolerance_band(self):
+        data = self.complete()
+        readings = [r for r in data["calibration"] if r["hz"] == "93.000"]
+        for row, amp, phase in zip(readings, (0.3, 1, 2.3), (170.1, 180, -169.9)):
+            row.update(amplitude_db=amp, phase_deg=phase)
+        self.assertEqual(bench.assess(data, self.commit)["verdict"], "SIMULATED_PASS")
+        readings[-1].update(amplitude_db=2.3000000005, phase_deg=-169.8999999995)
+        self.assertEqual(len(bench.assess(data, self.commit)["failures"]), 2)
+        # These three literals round to the limits in binary64, hiding all failures.
+        readings[-1].update(prominence_db="weak", amplitude_db="spread", phase_deg="arc")
+        raw = (json.dumps(data).replace('"weak"', "9.99999999999999999")
+               .replace('"spread"', "2.30000000000000001").replace('"arc"', "-169.89999999999999999"))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            path.write_text(raw, encoding="utf-8")
+            result = cli(*self.base, "--retest", str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            verdict = json.loads(result.stdout)
+            self.assertEqual(verdict["calibration_band"]["points"]["93.000"], "FAIL")
+            self.assertEqual(len(verdict["failures"]), 3)
+            self.assertIn("停测", result.stderr)
+            # Finite nonzero readings must remain representable. Zero is
+            # always zero and must not require expanding a huge exponent.
+            for literal, expected in [("1e-900000", "FAIL"), ("1e725000", "FAIL"),
+                                      ("0e-900000", "SIMULATED_PASS")]:
+                raw = (json.dumps(data).replace('"weak"', "10")
+                       .replace('"spread"', literal).replace('"arc"', "-169.9"))
+                path.write_text(raw, encoding="utf-8")
+                result = cli(*self.base, "--retest", str(path))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["verdict"], expected, literal)
+
+    def test_point_failure_and_missing_stop_evidence_survive_together(self):
+        data = self.complete()
+        next(r for r in data["calibration"] if r["hz"] == "93.000")["prominence_db"] = True
+        data["timeline"][5]["simulated"] = "FAIL"
+        stop = data["stops"]["emergency"]
+        stop.update(last_before=None, last=stop["trigger"] + 10, zero=stop["trigger"] + 11)
+        result = bench.assess(data, self.commit)
+        self.assertEqual(result["gates"], dict(V5="FAIL", V10="FAIL", V6="SIMULATED_PASS", V9="SIMULATED_PASS"))
+        self.assertIn("timeline[5].simulated FAIL", result["failures"])
+        self.assertTrue(any("93.000" in item and "数值无效" in item for item in result["failures"]))
+        self.assertTrue(any("emergency.last_before" in item for item in result["missing"]))
+
+    def test_copied_rows_preserve_nearby_but_separate_plans(self):
+        rows = [bench.record(bench.ADV, "#16", event=f"E{i // 2}", group=i + 1, point=point,
+                             peak_hz="93" if i < 2 else "93.050")["rows"][0]
+                for point in ("P0", "PL", "PR", "P1") for i in range(3)]
+        with self.assertRaises(MixedConfiguration):
+            summarize(rows)
+        rejected = cli("recompute", "-", stdin=to_csv(rows))
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn("校准代号", rejected.stderr)
+
+    def test_unknown_labels_and_ambiguous_inputs_are_rejected(self):
+        for invalid in ["89.999", "110.001", "93.0004", "NaN", "PRIVATE", "93e0"]:
+            run = cli(*self.base, "--peak-hz", invalid, "--json")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(run.stdout, "")
+            self.assertNotIn("PRIVATE", run.stderr)
+        duplicate = cli(*self.base, "--peak-hz", "100", "--peak-hz", "93")
+        self.assertEqual((duplicate.returncode, duplicate.stdout), (2, ""))
+        for edit in [{"trial": True}, {"trial": 1.0}, {"trial": 4}, {"hz": "PRIVATE"},
+                     {"hz": "90.500"}, {"hz": 90}, {"extra": "PRIVATE"}]:
+            data = self.complete()
+            data["calibration"][0].update(edit)
+            with self.assertRaises(bench.Refused) as exc:
+                bench.assess(data, self.commit)
+            self.assertNotIn("PRIVATE", str(exc.exception))
+
+
 class BenchRetestBatch(unittest.TestCase):
     """#86: several --retest of one target. A later pass never hides an earlier fault or gap."""
     commit = "e" * 40
