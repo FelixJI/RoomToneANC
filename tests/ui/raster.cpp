@@ -47,7 +47,8 @@ void guidance(Board& board, bool atom) {
                 auto paused=ui::render(frame);
                 web::show_pin(frame,paused,10000001);
                 assert(std::strstr(paused.lines,"Wait repeat\nControl paused\nSignal was low\nMay auto-resume"));
-                assert(std::strstr(paused.lines,"frequency") && std::strstr(paused.lines,cue));
+                assert(std::strstr(paused.lines,"Cal Hz mismatch") && std::strstr(paused.lines,cue));
+                assert(std::strstr(paused.lines,"Cal set Peak locked"));
                 assert(std::strstr(paused.lines,"Pair 10000000"));
                 assert(ui::raster(paused.lines,atom?128:240,atom?128:135,
                                   [](unsigned,const auto*,unsigned){return true;}));
@@ -56,6 +57,17 @@ void guidance(Board& board, bool atom) {
                 const auto overflow=ui::render(frame);
                 assert(std::strstr(overflow.lines,"Check reading") && std::strstr(overflow.lines,cue));
                 assert(!std::strstr(overflow.lines,"110.00 Hz"));
+                frame.status.valid=false;
+                frame.status.candidate=true;
+                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_peak"}) {
+                    frame.status.reason=why;
+                    auto pending=ui::render(frame);
+                    web::show_pin(frame,pending,10000001);
+                    assert(std::strstr(pending.lines,"-- Hz") && std::strstr(pending.lines,"Pair 10000000"));
+                    assert(std::strstr(pending.lines,cue) && std::strstr(pending.lines,"May auto-resume"));
+                    assert(ui::raster(pending.lines,atom?128:240,atom?128:135,
+                                      [](unsigned,const auto*,unsigned){return true;}));
+                }
             }
         }
     }

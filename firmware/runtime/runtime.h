@@ -350,6 +350,44 @@ class Guard {
                 : steady_ ? "recheck" : mode_ == Mode::Recur ? "recur" : "wait";
     }
 
+    // Display only. A rejection can last 100 ms between two 500 ms
+    // frames. Remember why the current uninterrupted check is sampling
+    // again, only until the next spectrum or the end of this run.
+    const char* retry_{};
+    void explain_wait(ui::Status& status) {
+        const bool waiting = mode_ == Mode::Waiting || mode_ == Mode::Recur;
+        if (!waiting || run_ <= 1 || status.valid || !status.candidate) retry_ = nullptr;
+        if (!waiting || !reason_) return;
+        // The trigger discards the previous spectrum on the NEXT block.
+        // Count its last observation in history, but never attribute it
+        // to a new check if this block coincides with a display refresh.
+        if (run_ == 1) {
+            status.valid = false;
+            status.summary.current = 0;
+            status.hz = status.prominence_db = status.confidence = 0;
+            status.reason = "warmup";
+            return;
+        }
+        const std::string_view why = reason_;
+        if (mode_ == Mode::Recur && why == "frequency") {
+            status.reason = roomtone::Control::matches(hz_, estimate_.hz) ? "event_frequency" : "cal_frequency";
+            return;
+        }
+        if (status.valid || !status.candidate || !estimate_.reason) return;
+        if (why == "wait" || why == "recur")
+            status.reason = estimate_.peak_pending ? "peak_check" : estimate_.reason;
+        if (!run_) return;
+        const std::string_view cause = status.reason;
+        if (cause == "warmup") {
+            if (retry_) status.reason = retry_;
+        } else {
+            retry_ = cause == "low_prominence" ? "retry_peak" :
+                     cause == "out_of_band" ? "retry_range" :
+                     cause == "unstable" ? "retry_unstable" :
+                     cause == "ambiguous" ? "retry_ambiguous" : nullptr;
+        }
+    }
+
     void capture(Sample now, bool new_event) {
         pursuit_ = estimate_.hz;
         steady_ = run_ = quiet_ = 0;
@@ -610,6 +648,7 @@ public:
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);
         }
+        explain_wait(status);
         out.draw = panel_.frame(now, status, out.frame);
     }
 
