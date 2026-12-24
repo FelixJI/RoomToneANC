@@ -1051,6 +1051,22 @@ class BenchRetestBatch(unittest.TestCase):
                     self.assertIn("静音", invalid.stderr)
                     self.assertIn("集成版", invalid.stderr)
 
+    def test_report_rejects_a_whole_package_assigned_to_another_variant(self):
+        with TemporaryDirectory() as tmp:
+            def package(board, issue):
+                data = cli("bench", "--board", board, "--issue", issue, "--commit", self.commit, "--json")
+                self.assertEqual(data.returncode, 0, data.stderr)
+                return self.write(tmp, "PRIVATE" + issue[1:], data.stdout)
+
+            good = package(bench.ADV, "#16")
+            for other in (package(bench.ADV, "#30"), package(bench.ATOM, "#32")):
+                run = self.bench_report("adv", [good, other, good])
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertNotIn("PRIVATE", run.stderr)
+                self.assertNotIn(tmp, run.stderr)
+                for hint in ("停测", "静音", "保留", "核对"):
+                    self.assertIn(hint, run.stderr)
+
     def test_two_retests_in_both_orders_match_report_bench(self):
         for name, board, issue in self.variants:
             with self.subTest(variant=name), TemporaryDirectory() as tmp:

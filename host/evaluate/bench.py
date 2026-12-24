@@ -153,7 +153,7 @@ def assess(data, commit=None):
     template = precheck(board, issue, commit)
     _subset(data, template)
     if data.get("firmware") != template["firmware"] or data.get("config") != template["config"]:
-        raise Refused("固件或配置不符，请停测并保持静音。核对同提交集成版的目标、文件和配置，保留原记录，勿改名套用")
+        raise Refused("固件或配置不符，勿改名套用")
     for key in ("purpose", "layout", "retest_rule", "missing"):
         if data.get(key) != template[key]:
             raise Refused("预检配置与所选板型或形态不符")
