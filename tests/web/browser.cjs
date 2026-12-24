@@ -171,7 +171,8 @@ async function replay(browser,width,failedUpload=false) {
     finishUpload();
     if (failedUpload) {
       await page.locator('#notice').filter({hasText:'更新未确认'}).waitFor();
-      assert.doesNotMatch(await page.textContent('#desk'),/手动重启|启动槽已提交/);
+      assert.doesNotMatch(await page.innerText('#guard'),/手动重启|启动槽已提交|签名已通过/);
+      assert.match(await page.innerText('#guard'),/请勿断电/);
       assert(await page.isDisabled('#upload'));
     } else {
       await page.locator('#progress').filter({hasText:'启动槽已提交'}).waitFor();
@@ -196,7 +197,7 @@ async function delayedReplies(browser) {
     mode:'listen',single:false,cal:true,output:false,valid:true,hz:100,db:-22,confidence:.97,
     events:2,duration:31,current:8,drops:0,faults:0,limit:0,reason:'ok',history:[[100,-22,0]]};
   let session = 0, revoke = false, offline = false, holdState, holdCommand, conflict = false;
-  let upload=false, dropped=false, next=1, beforeArrival, heldStop;
+  let upload=false, dropped=false, unavailable=false, next=1, beforeArrival, heldStop;
   // Waiting for the next request proves the prior poll finished handling the response.
   async function consumePending() {
     const reply=await page.waitForResponse(r=>r.url().endsWith('/state') && r.status()===200);
@@ -227,6 +228,7 @@ async function delayedReplies(browser) {
     if(url.pathname==='/state') {
       if (revoke) return route.fulfill({status:403});
       if (offline) return route.abort();
+      if (unavailable) return route.fulfill({status:503});
       const json={...s,next};
       if (holdState) { const hold=holdState; holdState=null; await hold.wait(); }
       return route.fulfill({json});
@@ -418,7 +420,7 @@ async function delayedReplies(browser) {
   assert.match(await page.textContent('#explain'),/排除异常/);
   assert.equal(await page.textContent('#faults'),'1');
   assert.deepEqual(commands.filter(c=>c.session===2).map(c=>[c.cmd,c.seq]),
-    [['stop',1],['single',2],['stop',3],['stop',3],['stop',4],['stop',3]]);
+    [['stop',1],['single',2],['stop',3],['stop',3],['stop',3],['stop',3]]);
   // Delay delivery (not the response) of single#1 and lose stop#2.
   // The device is still advertising next:1. No new mode may reuse it.
   for (const arrivesFirst of [true,false]) {
@@ -457,6 +459,46 @@ async function delayedReplies(browser) {
     await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
     assert.deepEqual(commands.filter(c=>c.session===session).map(c=>[c.cmd,c.seq]),
       [['single',1],['stop',2],['stop',2]]);
+  }
+
+  // Commands can recover while state reads are still returning 503. A new
+  // click must be deliverable both with an earlier request and without it.
+  for (const inFlight of [true,false]) {
+    revoke=true;
+    await page.waitForSelector('#pair');
+    revoke=false;
+    Object.assign(s,{mode:inFlight?'listen':'control',output:!inFlight,reason:inFlight?'ok':'control',pending:false});
+    await pair();
+    await page.waitForSelector('#export:enabled');
+    let delayed;
+    if (inFlight) {
+      delayed=beforeArrival=gate();
+      await button('single').click();
+      await delayed.started;
+    }
+    dropped=unavailable=true;
+    const failedRead=page.waitForResponse(r=>r.url().endsWith('/state') && r.status()===503);
+    for (let i=0;i<2;++i) {
+      await stop.click();
+      await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
+    }
+    await failedRead;
+    assert(await page.isVisible('#stale'));
+    dropped=false;
+    const finalStop=heldStop=gate();
+    await stop.click();
+    await finalStop.started;
+    if (inFlight) {
+      const late=page.waitForResponse(r=>r.url().endsWith('/command') && r.request().postData()==='single');
+      delayed.release();
+      assert.equal((await late).status(),409);
+    }
+    finalStop.release();
+    await page.locator('#notice').filter({hasText:'停止请求已送达'}).waitFor();
+    assert.deepEqual(commands.filter(c=>c.session===session && c.cmd==='stop').map(c=>c.seq),
+      inFlight?[2,2,2]:[1,1,1]);
+    unavailable=false;
+    await page.waitForSelector('#stale',{state:'hidden'});
   }
 
   // Hold the next read and stop across the 2.5 s expiry of the last valid read.

@@ -200,6 +200,7 @@ function receive(c,s) {
     // A superseded command may still be on its way to the device. A stop
     // may skip that one sequence, but an ordinary command must never reuse it.
     c.seq=Math.max(s.next-1,c.superseded || 0);
+    c.retryStop=0;
     if (c.stopNotice && s.pending) throw Error();
     c.report=s;
     showState(s);
@@ -307,13 +308,18 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     }
     notice(stop?'正在请求停止，紧急时请按本机键。':'请求已发出，等待设备响应。',stop);
     try {
-      const res=await request('/command',cmd,{'X-Sequence':String(++c.seq)});
+      // A lost stop may not have consumed a sequence. Until a valid state
+      // or an acknowledgement arrives, repeat its number only on another click.
+      const seq=stop && c.retryStop ? c.retryStop : ++c.seq;
+      if (stop) c.retryStop=seq;
+      const res=await request('/command',cmd,{'X-Sequence':String(seq)});
       if (!current()) return;
       // A denied maintenance request can return 403 on a live session.
       // Only the state endpoint can invalidate the session here.
       if (res.status!==204) throw Error();
       c.maintenanceRequested=cmd==='maintain';
       if (stop) {
+        c.retryStop=0;
         c.stopUncertain=false;
         c.superseded=0;
         c.stopNotice='停止请求已送达，尚未确认静音。请查看本机。';
