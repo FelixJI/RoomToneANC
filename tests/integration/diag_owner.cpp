@@ -10,6 +10,7 @@ static void log_feedback() {
     HistoryDisplay screen;
     Peripherals p{};
     Snapshot snap{ui::Mode::Controlling,{},100};
+    snap.bands[5]=9;
     ui::Frame f{};
     f.lit=true;
     f.choice=ui::Choice::History;
@@ -21,7 +22,7 @@ static void log_feedback() {
         p.record=action;
         return owner.tick(f.sampled,snap,p).recording;
     };
-    auto expect=[&](const char* label) {
+    auto expect=[&](const char* label, bool preview=false) {
         auto text=ui::render(f);
         unsigned painted=0;
         assert(screen.draw(io,f,text,[&](const char* lines,bool lit){
@@ -29,20 +30,22 @@ static void log_feedback() {
             if (lit) assert(std::strstr(lines,"Esc to stop"));
             if (label) assert(std::strstr(lines,label));
             else assert(!std::strstr(lines,"SD "));
+            if (preview) assert(std::strstr(lines,"90-110 Hz\n.....9.....\nBattery unknown"));
             assert(ui::raster(lines,240,135,[](auto,auto,auto){return true;}));
             return true;
         }));
         assert(painted==1);
     };
-    assert(!step()); expect("SD unavailable");
+    assert(!step()); expect("SD unavailable",true);
+    snap.bands.fill(0);  // pending and confirmed draws must reuse the previous preview
     assert(!step(Record::Start)); expect("SD start denied");
     p.mounted=true;
     p.mount=disk.mounted;
     assert(!step(Record::Start) && !io.sd()); // still held
     assert(!step());
-    assert(step(Record::Start)); expect("SD pending");
-    assert(io.sd() && disk.writes==1); expect("SD pending");
-    assert(step()); expect("SD on, row written");
+    assert(step(Record::Start)); expect("SD pending",true);
+    assert(io.sd() && disk.writes==1); expect("SD pending",true);
+    assert(step()); expect("SD on, row written",true);
     f.lit=false;
     assert(step()); expect(nullptr);
     f.lit=true;
@@ -56,7 +59,10 @@ static void log_feedback() {
     // must not advertise the last good result.
     f.sampled+=audio::rate;
     disk.full=true;
-    assert(step() && io.sd() && !step()); expect("SD interrupted");
+    snap.bands[5]=9;
+    assert(step() && io.sd()); expect("SD on, row written",true);
+    snap.bands.fill(0);
+    assert(!step()); expect("SD interrupted",true);
     disk.full=false;
     assert(step(Record::Start)); expect("SD pending");
     p.mount=disk.mounted=2;
@@ -202,6 +208,10 @@ int main() {
     assert(tick(Record::Start));
     owner.revoke();
     assert(io.sd() && !tick() && disk.writes==1 && disk.files.at(1)=="sentinel");
+    // As in adv_diag::finish, acknowledge the cancelled display ticket
+    // before a second owner uses the shared diagnostic channels.
+    assert(io.display(now,false,[](auto&){return false;}));
+    assert(!tick());
     log_feedback();
     std::puts("SD exclusive create, removal, full, stalled, cancellation, reboot, exit OK");
 }
