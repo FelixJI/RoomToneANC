@@ -32,6 +32,7 @@ int main() {
     s.summary.low=100; s.summary.high=105; s.summary.drift=-10;
     s.summary.total=s.summary.current=s.summary.events=s.summary.faults=UINT64_MAX;
     s.summary.drops=UINT32_MAX;
+    s.summary.candidate_only=UINT64_MAX;
     s.age=15; s.summary.count=16;
     frame.revision=7;
     frame.sampled=now;
@@ -47,6 +48,8 @@ int main() {
                        std::strstr(lines,"4 selects reset"));
             else
                 assert(std::strstr(lines,s.single?"Control once":"Control repeat") && std::strstr(lines,"Esc to stop"));
+            assert(std::strstr(lines,"Cand only 9999999+s") && std::strstr(lines,"Lock runs 9999999+"));
+            assert(std::strstr(lines,"Drop 9999999+ Fault 9999999+"));
             assert(std::strstr(lines,"History -15/16") && std::strstr(lines,"Ext 105.00 Hz"));
             assert(ui::raster(lines,240,135,[](auto,auto,auto){return true;}));
             return success;

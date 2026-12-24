@@ -110,6 +110,9 @@ async function test(home) {
       assert.equal(await page.textContent('#mode'),'仅监听');
       assert.equal(await page.textContent('#board'),atom?'AtomS3R V1B + A166':'Cardputer ADV');
       assert.equal(await page.textContent('#variant'),launcher?'Launcher':'Standalone');
+      assert.equal(await page.textContent('#candidateOnly'),'0.01 秒');
+      assert.equal(await page.textContent('#events'),'0');
+      assert.match(await page.textContent('#explain'),/曾有候选音.*尚未锁定/);
       assert((await page.textContent('#version')).startsWith(prefix));
       assert.match(await page.textContent('#confirm'),atom?/长按屏幕键/:/Enter/);
       await command('single');

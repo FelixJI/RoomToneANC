@@ -105,10 +105,12 @@ void exercise(bool launcher) {
     state.prominence_db=12.5f;
     state.remaining=19;
     state.summary.count=16;
+    state.summary.candidate_only=block;
     for (int i=0;i<65;++i) tick();
     port.publish(now,History{},sample);
     assert(hit("GET","/state")==200);
     assert(std::strstr(res.body,R"("external":true,"candidate":true,"prominence":12.5,"remaining":19)"));
+    assert(std::strstr(res.body,R"("candidateOnly":0.008,)"));
     assert(std::count(res.body,res.body+std::strlen(res.body),'[')==17 && Str(res.body).back()=='}');
     assert(hit("POST","/command","single","1")==204);
     assert(hit("POST","/command","single","1")==409);

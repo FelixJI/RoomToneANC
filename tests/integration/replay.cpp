@@ -55,6 +55,64 @@ struct Pair {
     }
 };
 
+void candidate_history() {
+    // Wait long enough to lose every point in the ring, including the last burst.
+    for (auto name : {"silence", "background", "bursts", "unconfirmed"}) {
+        scenario = name;
+        Pair p;
+        const bool bursts = scenario == "bursts", calibrate = scenario == "unconfirmed";
+        p.noise = scenario == "background" ? .10 : 0;
+        unsigned seen = 0;
+        std::string atom, adv;
+        auto key = [&](unsigned press, unsigned code) {
+            if (at == press || at == press + 1)
+                require(p.b.panel.keys.push(code + (at == press ? 128 : 0),
+                                            ui::local::Stamp((at+68)*8000u)), "key");
+        };
+        for (at = 0; at < 3500; ++at) {
+            p.amplitude = calibrate || (bursts && at < 2250 && at % 750 < 375) ? .12 : 0;
+            // Leave the ADV dark for all three bursts, then wake it for the summary.
+            if (bursts) { key(20, 25); key(3000, 5); }
+            p.step(Fault::none, calibrate);
+            if (bursts && at == 630) require(p.b.out.draw && !p.b.out.frame.lit, "not dark");
+            const auto& e = p.a.guard.estimate();
+            if (p.a.guard.mode() == Mode::Listening && e.reason && !std::strcmp(e.reason, "stabilizing")) ++seen;
+            if (p.a.out.draw) atom = ui::render(p.a.out.frame).lines;
+            if (p.b.out.draw) adv = ui::render(p.b.out.frame).lines;
+            require(!p.a.guard.snapshot().grants && !p.b.guard.snapshot().grants, "unrequested control");
+        }
+        require(bool(seen) == (bursts || calibrate), "input did not exercise candidate state");
+        for (auto* port : {&p.a.slow_client, &p.b.slow_client}) {
+            web::Report r{};
+            require(port->copy((at - 1) * block, r), "no final report");
+            const auto& s = r.state.summary;
+            require(s.count == 16 && s.evicted && s.events == (calibrate ? 2u : 0u), "lock runs");
+            if (!calibrate) {
+                require(!p.a.last && !p.b.last && !r.state.candidate && !s.total, "false lock or output");
+                for (const auto& point : r.history) require(!point.valid, "invented history");
+            }
+            require(s.candidate_only == seen * block, "candidate samples across draws and gaps");
+        }
+        for (const auto& screen : {atom, adv}) {
+            require(screen.find(calibrate ? "Lock runs 2" : "Lock runs 0") != std::string::npos &&
+                    screen.find("Cand only ") != std::string::npos &&
+                    (screen.find("Cand only 0.00s") == std::string::npos) == bool(seen),
+                    "cannot review short tones");
+        }
+        if (bursts) {
+            for (; at < 3600; ++at) {
+                key(3500, 41); // Clear stats on ADV, wait for the selection to be painted
+                key(3570, 67);
+                p.step(Fault::none, false);
+            }
+            require(!p.b.guard.summary().candidate_only &&
+                    p.a.guard.summary().candidate_only == seen * block, "per-board clear");
+            p.step(Fault::reboot, false);
+            require(!p.a.guard.summary().candidate_only && !p.b.guard.summary().candidate_only, "reboot");
+        }
+    }
+}
+
 void confirm_while_verifying() {
     scenario="verify_confirm";
     for(bool repeat : {false,true}) {
@@ -259,10 +317,17 @@ void noisy_return() {
             if(at==event)
                 require(p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"missing first run");
             if(at==back) p.noise=.12*std::sqrt(.6);  // 10 dB single tone
+            const auto prev = p.a.guard.summary().candidate_only;
             p.step();
-            if(at<back) continue;
             auto& g=p.a.guard;
-            pending|=std::strcmp(g.reason(),"peak_check")==0 && g.mode()==(repeat?Mode::Waiting:Mode::Recur);
+            if (ui::active(g.mode()) || g.mode() == Mode::Withdraw)
+                require(g.summary().candidate_only == prev, "probe, control or withdrawal counted");
+            if(at<back) continue;
+            if (!std::strcmp(g.reason(),"peak_check") && g.mode()==(repeat?Mode::Waiting:Mode::Recur)) {
+                pending=true;
+                require(g.summary().candidate_only == prev + block &&
+                        p.b.guard.summary().candidate_only == prev + block, "missing pending recheck");
+            }
             if(!expired && std::strcmp(g.reason(),"expired")==0 && g.mode()==Mode::Listening) expired=at;
             // The detector has moved on. A phone reading once per second
             // must still learn that single mode ended, then lose the hint.
@@ -957,6 +1022,7 @@ void stress() {
 
 int main() {
     try {
+        candidate_history();
         action_feedback();
         cold_competition();
         changing_conditions();

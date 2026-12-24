@@ -86,6 +86,17 @@ function showOutcome(c,s,requested) {
   c.outcomeTimer=setTimeout(()=>{if (session===c) clearOutcome(c);},left);
 }
 
+// Durations are counts of 8 ms observation blocks, independent of polling.
+function knownDuration(value) {
+  if (!Number.isFinite(value) || value<0) return false;
+  const ms=Math.round(value*1000);
+  return Number.isSafeInteger(ms) && ms%8===0 && ms/1000===value;
+}
+
+function seconds(value) {
+  return knownDuration(value) ? value.toFixed(2)+' 秒' : '—';
+}
+
 function explain(s) {
   if (s.mode==='locked') return '保护已锁止。先核对本机原因并排除异常，再手动复位、自检和重新校准。';
   if (s.mode==='muted') return '静音自检中。等待本机完成检查，不能据此判断环境是否安静。';
@@ -108,13 +119,16 @@ function explain(s) {
     : '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
   if (s.reason==='ambiguous') return '可能存在竞争峰，也可能是噪声干扰。继续监听，等主峰稳定后再核对校准。';
   if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
+  if (s.reason==='silence' && !s.valid && !s.candidate && !s.events && !s.current && !s.duration &&
+      s.history.every(point=>point===null) && knownDuration(s.candidateOnly) && s.candidateOnly>0)
+    return '曾有候选音，尚未锁定主峰。证据不足以判断降噪效果，请继续静默监听。';
   if (!s.cal) return '保持仅监听。需稳定锁定并在本机单独确认校准，才可申请控制。';
   if (s.valid) return '保持仅监听。锁频只表示识别到主峰。';
   return '继续静默监听。没有稳定锁定的读数时，无法判断降噪效果。';
 }
 
 function clearReadings() {
-  for (const id of ['hz','db','output','cal','confidence','peak','events','current','duration','faults','drops','limit','raw'])
+  for (const id of ['hz','db','output','cal','confidence','peak','events','current','duration','candidateOnly','faults','drops','limit','raw'])
     show(id,'—');
   show('source','主频');
   for (const id of ['freq','level']) el(id).replaceChildren();
@@ -141,8 +155,7 @@ function showState(s) {
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
   show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');
-  show('duration',s.duration.toFixed(1)+' 秒');
-  show('current',Number.isFinite(s.current)?s.current.toFixed(1)+' 秒':'—');
+  for (const id of ['duration','current','candidateOnly']) show(id,seconds(s[id]));
   show('limit',(s.limit*100).toFixed(1)+'%');
   show('update',launcher?'返回 Launcher 的 SD 或 WebUI 换版':s.target?'需在本机确认':'未启用，请核对签名与 USB 布局');
   graph('freq',s.history,0,95,105);
@@ -250,6 +263,7 @@ function stale(c) {
   el('desk').setAttribute('data-stale','');
   el('link').removeAttribute('data-live');
   show('link','读数已过期');
+  show('candidateOnly','—');
   show('mode','状态未知');
   show('exit',localKeys);
   show('output','未知');

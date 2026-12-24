@@ -38,7 +38,7 @@ async function replay(browser,width,failedUpload=false) {
   const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
     single:false,current:4,pending:false,target:'',external:false,candidate:true,prominence:12.5,remaining:0,
     mode:'listen',cal:true,output:false,valid:true,hz:99.6,db:-26,confidence:.97,
-    events:3,duration:28,drops:0,faults:0,limit:0,reason:'ok',
+    events:3,duration:28,candidateOnly:8,drops:0,faults:0,limit:0,reason:'ok',
     history:Array.from({length:16},(_,i)=>i===3?null:[99+Math.cos(i),-28+i/2,0])};
   await page.route('**/*',route=>{
     const req=route.request();
@@ -84,6 +84,11 @@ async function replay(browser,width,failedUpload=false) {
   await page.waitForSelector('#freq path',{state:'attached'});
   assert.equal(await page.locator('#level path').count(),15);
   assert.equal(await page.textContent('#peak'),'12.5 dB');
+  assert.equal(await page.textContent('#candidateOnly'),'8.00 秒');
+  assert.equal(await page.textContent('#events'),'3');
+  const history=await page.textContent('[aria-label="监听趋势"]');
+  assert.match(history,/连续锁定段数/);
+  assert.match(history,/同一次嗡声可能有多段锁定/);
   const stop=page.locator('[data-cmd=stop]');
   const inView=async()=>{
     const rect=await stop.boundingBox();
@@ -119,8 +124,11 @@ async function replay(browser,width,failedUpload=false) {
   await page.locator('#mode').filter({hasText:'单次'}).waitFor();
   offline=true;
   await page.waitForSelector('#stale');
+  assert.equal(await page.textContent('#candidateOnly'),'—');
+  await inView();
   offline=false;
   await page.waitForSelector('#stale',{state:'hidden'});
+  assert.equal(await page.textContent('#candidateOnly'),'8.00 秒');
   await page.click('[data-cmd=stop]');
   await page.locator('#mode').filter({hasText:'锁止'}).waitFor();
   assert.deepEqual(calls,['single','stop','single','stop']);
@@ -299,6 +307,41 @@ async function delayedReplies(browser) {
   await pair();
   await page.locator('#hz').filter({hasText:'100.00'}).waitFor();
   await visibleStop();
+  // A short burst has rolled out of the ring. Only an observation duration remains.
+  const prior={...s};
+  const cand=page.locator('#candidateOnly');
+  assert.equal(await cand.textContent(),'—'); // older firmware
+  Object.assign(s,{cal:false,reason:'silence',events:0,current:0,duration:0,valid:false,
+                   candidate:false,candidateOnly:25.248,history:Array(16).fill(null)});
+  await cand.filter({hasText:'25.25 秒'}).waitFor();
+  assert.match(await page.textContent('#explain'),/曾有候选音.*尚未锁定.*证据不足/);
+  assert.equal(await page.textContent('#source'),'尚无锁定读数');
+  assert.equal(await page.textContent('#events'),'0');
+  assert.equal(await page.textContent('#hz'),'—');
+  assert.equal(await page.locator('#freq path').count(),0);
+  assert(await button('single').isDisabled());
+  await visibleStop();
+  for (const invalid of ['25.248',-1,.009,1e16]) {
+    s.candidateOnly=invalid;
+    await cand.filter({hasText:'—'}).waitFor();
+    assert.doesNotMatch(await page.textContent('#explain'),/曾有候选/);
+    await visibleStop();
+    s.candidateOnly=.008;
+    await cand.filter({hasText:'0.01 秒'}).waitFor();
+  }
+  // A surviving confirmed point contradicts an empty lock summary.
+  s.history=[[100,-22,0]];
+  await page.waitForSelector('#freq path',{state:'attached'});
+  assert.doesNotMatch(await page.textContent('#explain'),/尚未锁定/);
+  await visibleStop();
+  s.history=[];
+  s.candidateOnly=0;
+  await cand.filter({hasText:'0.00 秒'}).waitFor();
+  assert.doesNotMatch(await page.textContent('#explain'),/曾有候选/);
+  Object.assign(s,prior);
+  delete s.candidateOnly;
+  await page.locator('#hz').filter({hasText:'100.00'}).waitFor();
+  assert.equal(await cand.textContent(),'—');
   // A recent action is independent of what is being heard right now.
   const outcome=page.locator('#outcome');
   const recent=async text=>{
