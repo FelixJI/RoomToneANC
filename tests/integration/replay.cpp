@@ -11,7 +11,7 @@ struct Pair {
     double interferer{}, interference{};
     unsigned withdraw{}, silence_blocks = 250;
     unsigned withdraw2{}, silence2{}, flip{};
-    unsigned blip{}, blip_len{};
+    unsigned blip{}, blip_len{}, loud_at=enable;
 
     void step(Fault f = Fault::none, bool authorize = true, const audio::Block* source = nullptr) {
         a.clock(f, authorize);
@@ -47,7 +47,7 @@ struct Pair {
                 x = 0.12 * std::cos(simulation::tau * frequency * n / audio::rate + 0.7) +
                     (double(random()) / 4294967296.0 - 0.5) * noise;
             if (scenario == "no_lock" && at >= verified) x = 0;
-            if (scenario == "loud" && at >= enable) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
+            if (scenario == "loud" && at >= loud_at) x += 0.14 * std::sin(simulation::tau * 1000 * n / audio::rate);
             external[i] = source ? (*source)[i] : static_cast<float>(x);
         }
         a.sample(external, f);
@@ -501,15 +501,32 @@ void faults() {
         require(p.a.guard.estimate().valid && p.a.duplex.status().running && p.b.duplex.status().running,
                 "did not reacquire");
     }
+    // A 1 kHz onset straddling the last cycle of either report must
+    // leave the power protection in charge, as for an aligned onset.
+    scenario = "loud";
+    for (unsigned offset : {1u, 13u}) {
+        Pair p;
+        p.loud_at = enable + offset;
+        for (at = 0; at < p.loud_at + 50; ++at) p.step();
+        const auto& g = p.a.guard;
+        const auto expected = (p.loud_at + (offset == 1 ? 24 : 25)) * block;
+        require(g.mode() == Mode::Locked && std::strcmp(g.reason(), "amplification") == 0 &&
+                g.transition() == expected && p.a.last < expected && p.b.last < expected, "lost power protection");
+    }
     for (const char* test : {"self", "loud", "deferred", "uncalibrated", "unconfirmed", "no_lock"}) {
         scenario = test;
         Pair p;
         Sample quiet_start{}, last_self{};
+        const char* withdrawal_reason = nullptr;
         for (at = 0; at < 4100; ++at) {
             p.step(scenario == "deferred" && at == event ? Fault::stop : Fault::none);
             if (scenario == "self" && p.a.guard.mode() == Mode::Withdraw && !quiet_start) {
                 quiet_start = at * block;
                 last_self = p.a.last;
+                withdrawal_reason = p.a.guard.reason();
+                require(std::strcmp(withdrawal_reason, p.b.guard.reason()) == 0 &&
+                        (std::strcmp(withdrawal_reason, "source_lost") == 0 ||
+                         std::strcmp(withdrawal_reason, "lost_lock") == 0), "withdrawal reason");
                 require(p.a.guard.snapshot().missing == event * block, "self origin");
             }
         }
@@ -527,7 +544,7 @@ void faults() {
             require(g.transition() >= (event + 250 + warmup_blocks + steady_blocks) * block &&
                     g.transition() < (event + 250 + warmup_blocks + steady_blocks + 100) * block, "recheck length");
             log << "3," << scenario << ',' << trigger << ',' << last_self << ','
-                << quiet_start << ",source_lost" << '\n';
+                << quiet_start << ',' << withdrawal_reason << '\n';
         } else if (scenario == "loud") {
             const auto trigger = enable * block;
             require(g.mode() == Mode::Locked && g.transition() > trigger &&

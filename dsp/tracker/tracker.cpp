@@ -108,7 +108,7 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
     // A single off-band cycle may jump out and straight back. Only the
-    // sustained noise check can discount this one reversal. The spectrum,
+    // sustained noise check can discount one cycle. The spectrum,
     // trend, raw spread, power protection and initial checks keep all data.
     if (resolved)
         return sustained > relative_ceiling * window.mean() * window.mean();
@@ -290,6 +290,9 @@ void Tracker::analyze(Estimate& out) {
                 }
                 // Replacing a,b by their sum removes -2ab of energy.
                 reversal = std::max(reversal, -2 * prior_delta * delta);
+                // At either edge only one side of the jump is visible.
+                // A terminal source drop still invalidates the estimate below.
+                if (i == 1 || i == 499) reversal = std::max(reversal, delta * delta);
                 prior_delta = delta;
             }
             last = amplitude;
@@ -323,7 +326,7 @@ void Tracker::analyze(Estimate& out) {
     if (count >= 500 && (out.hz < 95 || out.hz > 105)) out.reason = "out_of_band";
     else if (out.prominence_db < 10) out.reason = "low_prominence";
     else if ((beating && !falling) || second > 0.25118864 * *peak || out.confidence < 0.85) out.reason = "ambiguous";
-    else if (beating || (stable && std::abs(previous - out.hz) > 0.1) ||
+    else if (falling || beating || (stable && std::abs(previous - out.hz) > 0.1) ||
              std::abs(recent / 10.0 - fitted / double(count)) > 0.45 * std::abs(fitted) / count)
         out.reason = "unstable";
     else {
