@@ -131,6 +131,10 @@ def record(board, issue, event="SIM-E1", group=1, point="P0", commit=None):
 def _subset(node, allowed):
     if not isinstance(node, dict) or node.keys() - set(allowed):
         raise Refused("匿名记录结构或字段不符")
+    # A numeric reading or a fixed label must not hide extra record fields.
+    for key, value in node.items():
+        if isinstance(value, (dict, list)) and not isinstance(allowed[key], type(value)):
+            raise Refused("匿名记录结构或字段不符")
 
 
 def assess(data, commit=None):

@@ -975,5 +975,226 @@ class OfflineReport(unittest.TestCase):
             self.assertEqual(cli(*args).returncode, 1)
 
 
+class BenchRetestBatch(unittest.TestCase):
+    """#86: several --retest of one target. A later pass never hides an earlier fault or gap."""
+    commit = "e" * 40
+    variants = (("adv", bench.ADV, "#16"), ("atom", bench.ATOM, "#7"), ("launcher", bench.ADV, "#30"))
+
+    @staticmethod
+    def retests(base, paths, output=None):
+        args = [*base, *[part for path in paths for part in ("--retest", str(path))]]
+        return cli(*args, *(["--output", str(output)] if output is not None else []))
+
+    @staticmethod
+    def bench_report(name, paths):
+        args = ["report", "--commit", BenchRetestBatch.commit,
+                *[part for path in paths for part in ("--bench", name, str(path))]]
+        return cli(*args)
+
+    def write(self, folder, name, data):
+        path = Path(folder) / (name + ".json")
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return path
+
+    def records(self, folder, board, issue):
+        """Bound templates from the real CLI: complete, emergency stop 1 sample late, 224999 blocks."""
+        generated = cli("bench", "--board", board, "--issue", issue, "--commit", self.commit, "--json")
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        good = json.loads(generated.stdout)["precheck"]
+        for row in good["items"] + good["timeline"]:
+            row["simulated"] = "SIMULATED_PASS"
+        late = json.loads(json.dumps(good))
+        late["stops"]["emergency"]["zero"] += 1601
+        short = json.loads(json.dumps(good))
+        short["resources"]["blocks"] = 224999
+        return {name: self.write(folder, name, data)
+                for name, data in (("ok", good), ("fail", late), ("short", short))}
+
+    def test_two_retests_in_both_orders_match_report_bench(self):
+        for name, board, issue in self.variants:
+            with self.subTest(variant=name), TemporaryDirectory() as tmp:
+                paths = self.records(tmp, board, issue)
+                base = ("bench", "--board", board, "--issue", issue, "--commit", self.commit)
+                for first, verdict, gates in (("fail", "FAIL", dict(V5="FAIL", V10="FAIL", V6="SIMULATED_PASS")),
+                                              ("short", "EVIDENCE_MISSING", dict(V6="EVIDENCE_MISSING",
+                                                                                  V5="SIMULATED_PASS"))):
+                    for order in ((first, "ok"), ("ok", first)):
+                        run = self.retests(base, [paths[k] for k in order])
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertNotIn(tmp, run.stdout + run.stderr, "输出不回显路径")
+                        batch = json.loads(run.stdout)
+                        self.assertEqual((batch["mode"], batch["board"], batch["issue"]), ("SIMULATED", board, issue))
+                        self.assertEqual(batch["verdict"], verdict, order)
+                        self.assertEqual([r["source"] for r in batch["records"]], ["--retest 1", "--retest 2"])
+                        self.assertEqual([r["verdict"] for r in batch["records"]],
+                                         [verdict if k == first else "SIMULATED_PASS" for k in order], order)
+                        for gate, expected in gates.items():
+                            self.assertEqual(batch["gates"][gate], expected, (order, gate))
+                        other = next(k for k in order if k != first)
+                        passed = batch["records"][order.index(other)]
+                        self.assertEqual((passed["failures"], passed["missing"]), ([], []))
+                        # Same judgement as report --bench given the same files in the same order.
+                        variant = json.loads(self.bench_report(name, [paths[k] for k in order]).stdout)["variants"][name]
+                        self.assertEqual([r["verdict"] for r in variant["bench"]],
+                                         [r["verdict"] for r in batch["records"]])
+                        self.assertEqual(report.worst(r["verdict"] for r in variant["bench"]), batch["verdict"])
+                        for gate in ("V5", "V6", "V9", "V10"):
+                            self.assertEqual(variant["gates"][gate]["simulated"], batch["gates"][gate], gate)
+                run = self.retests(base, [paths["fail"], paths["ok"]])
+                failed, passed = json.loads(run.stdout)["records"]
+                self.assertEqual(failed["failures"], ["emergency 归零不在触发后 0–1600 样本内"])
+                self.assertEqual(failed["missing"], [])
+                self.assertEqual(failed["stop_checks"]["emergency"]["delay_samples"], 1601)
+                self.assertEqual(failed["gates"], dict(V5="FAIL", V10="FAIL", V6="SIMULATED_PASS", V9="SIMULATED_PASS"))
+                self.assertEqual(passed["gates"], {gate: "SIMULATED_PASS" for gate in report.BENCH_GATES})
+                run = self.retests(base, [paths["short"], paths["ok"]])
+                short = json.loads(run.stdout)["records"][0]
+                self.assertEqual(short["missing"], ["V6 未覆盖 30 min"])
+                self.assertEqual(short["stop_checks"]["source"]["delay_samples"], 384)
+                self.assertEqual(short["gates"], dict(V6="EVIDENCE_MISSING", V9="EVIDENCE_MISSING",
+                                                    V5="SIMULATED_PASS", V10="SIMULATED_PASS"))
+
+    def test_three_retests_keep_a_middle_fault_and_both_defects(self):
+        for name, board, issue in self.variants:
+            with self.subTest(variant=name), TemporaryDirectory() as tmp:
+                paths = self.records(tmp, board, issue)
+                base = ("bench", "--board", board, "--issue", issue, "--commit", self.commit)
+                for order in (("ok", "fail", "short"), ("short", "ok", "fail")):
+                    batch = json.loads(self.retests(base, [paths[k] for k in order]).stdout)
+                    self.assertEqual(batch["verdict"], "FAIL", order)
+                    self.assertEqual(batch["gates"], dict(V5="FAIL", V10="FAIL", V6="EVIDENCE_MISSING",
+                                                          V9="EVIDENCE_MISSING"), order)
+                    by_source = {r["source"]: r for r in batch["records"]}
+                    self.assertEqual(list(by_source), ["--retest 1", "--retest 2", "--retest 3"])
+                    self.assertEqual(by_source[f"--retest {order.index('fail') + 1}"]["failures"],
+                                     ["emergency 归零不在触发后 0–1600 样本内"])
+                    self.assertEqual(by_source[f"--retest {order.index('short') + 1}"]["missing"], ["V6 未覆盖 30 min"])
+                    self.assertEqual(by_source[f"--retest {order.index('ok') + 1}"]["verdict"], "SIMULATED_PASS")
+                batch = json.loads(self.retests(base, [paths["ok"]] * 3).stdout)
+                self.assertEqual((batch["mode"], batch["verdict"]), ("SIMULATED", "SIMULATED_PASS"))
+                self.assertEqual(batch["gates"], {gate: "SIMULATED_PASS" for gate in report.BENCH_GATES})
+                self.assertTrue(all(r["verdict"] == "SIMULATED_PASS" and r["mode"] == "SIMULATED" for r in batch["records"]))
+                self.assertIn("最多为 SIMULATED_PASS", batch["retest_rule"], "多次复检不构成新的台架资格")
+
+    def test_one_bad_input_refuses_the_whole_batch(self):
+        _, board, issue = self.variants[0]
+        with TemporaryDirectory() as tmp:
+            paths = self.records(tmp, board, issue)
+            good = json.loads(paths["ok"].read_text(encoding="utf-8"))
+            other = self.write(tmp, "b1", bench.precheck(bench.ATOM, "#7", self.commit))
+            forged = json.loads(json.dumps(good))
+            forged["items"][0]["real"] = "PASS"
+            sensitive = json.loads(json.dumps(good))
+            sensitive["resources"]["device_id"] = "PRIVATE_VALUE"
+            nested = dict(good, resources=dict(good["resources"], cpu_pct={"device_id": "PRIVATE_VALUE"}))
+            hidden = json.loads(json.dumps(good))
+            hidden["items"][0]["evidence"] = [{"location": "PRIVATE_VALUE"}]
+            invalid = dict(good, resources=dict(good["resources"], cpu_pct=math.nan))
+            bad = {
+                "board": other,
+                "issue": self.write(tmp, "b2", dict(good, issue="#32")),
+                "commit": self.write(tmp, "b3", dict(good, config=dict(good["config"], firmware_commit="d" * 40))),
+                "real-pass": self.write(tmp, "b4", forged),
+                "sensitive": self.write(tmp, "b5", sensitive),
+                "nested": self.write(tmp, "nested", nested),
+                "hidden": self.write(tmp, "hidden", hidden),
+                "invalid-number": self.write(tmp, "invalid", invalid),
+                "duplicate-key": self.write(tmp, "b6", '{"mode":"SIMULATED","mode":"SIMULATED"}'),
+                "corrupt": self.write(tmp, "b7", '{"PRIVATE_CONTENT": '),
+                "unreadable": Path(tmp) / "PRIVATE_missing.json",
+                "deep": self.write(tmp, "PRIVATE_nested", '{"x":' + '[' * 4200 + ']' * 4200 + '}'),
+            }
+            base = ("bench", "--board", board, "--issue", issue, "--commit", self.commit)
+            for label, path in bad.items():
+                for order in ([paths["ok"], path], [path, paths["ok"]]):
+                    with self.subTest(bad=label, first=order[0] == path):
+                        target = Path(tmp) / "never.json"
+                        run = self.retests(base, order, output=target)
+                        self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+                        self.assertIn(f"拒绝: --retest {order.index(path) + 1}: ", run.stderr)
+                        self.assertIn("停测", run.stderr)
+                        self.assertNotIn("PRIVATE", run.stderr)
+                        self.assertNotIn(tmp, run.stderr)
+                        self.assertFalse(target.exists(), "拒绝时不写部分结果")
+                        run = self.retests(base, order)
+                        self.assertEqual(run.returncode, 1)
+                        self.assertEqual(run.stdout, "")
+
+    def test_parse_errors_never_print_extra_paths_or_values(self):
+        for board, extra in ((bench.ADV, ["PRIVATE_second.json"]), ("PRIVATE_ID", [])):
+            with self.subTest(board=board):
+                run = cli("bench", "--board", board, "--issue", "#16", "--retest", "first.json", *extra)
+                self.assertEqual((run.returncode, run.stdout), (2, ""))
+                self.assertNotIn("PRIVATE", run.stderr)
+
+    def test_repeated_identity_parameter_is_not_overridden(self):
+        with TemporaryDirectory() as tmp:
+            path = self.records(tmp, bench.ADV, "#16")["ok"]
+            for extra in (("--board", bench.ATOM), ("--issue", "#32"), ("--issue", "#16"),
+                          ("--commit", "d" * 40)):
+                with self.subTest(extra=extra):
+                    run = cli("bench", "--board", bench.ADV, "--issue", "#16", "--commit", self.commit,
+                              *extra, "--retest", str(path))
+                    self.assertEqual((run.returncode, run.stdout), (2, ""))
+                    self.assertIn(extra[0] + " 只能指定一次", run.stderr)
+            run = cli("bench", "--board", bench.ADV, "--issue", "#16", "--commit", self.commit, "--retest", str(path))
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_fail_hint_reaches_the_operator_with_output(self):
+        name, board, issue = self.variants[0]
+        with TemporaryDirectory() as tmp:
+            paths = self.records(tmp, board, issue)
+            base = ("bench", "--board", board, "--issue", issue, "--commit", self.commit)
+            target = Path(tmp) / "batch.json"
+            run = self.retests(base, [paths["fail"], paths["ok"]], output=target)
+            self.assertEqual((run.returncode, run.stdout), (0, ""), run.stderr)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["verdict"], "FAIL")
+            self.assertIn("请停测。--retest 1 判 FAIL", run.stderr)
+            self.assertNotIn("--retest 2", run.stderr)
+            self.assertIn("阻止该板进入现场", run.stderr)
+            self.assertNotIn(tmp, run.stderr)
+            first = target.read_bytes()
+            destinations = [""]
+            if os.name == "posix":
+                loop = Path(tmp) / "PRIVATE_loop"
+                loop.symlink_to(loop.name)
+                destinations.append(loop)
+            if sys.platform == "linux":
+                destinations.append(Path(tmp) / ("PRIVATE_" + "x" * 248))
+            for destination in destinations:
+                with self.subTest(destination=destination):
+                    run = self.retests(base, [paths["fail"], paths["ok"]], output=destination)
+                    self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                    self.assertIn("请停测。--retest 1 判 FAIL", run.stderr)
+                    self.assertIn("拒绝写入", run.stderr)
+                    self.assertNotIn("无法判定", run.stderr)
+                    self.assertNotIn("PRIVATE", run.stderr)
+                    self.assertNotIn(tmp, run.stderr)
+            run = self.retests(base, [paths["ok"], paths["fail"]], output=target)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+            self.assertIn("拒绝写入: 不覆盖已有文件", run.stderr)
+            self.assertIn("请停测。--retest 2 判 FAIL", run.stderr)
+            self.assertNotIn(tmp, run.stderr)
+            self.assertEqual(target.read_bytes(), first)
+            run = self.retests(base, [paths["ok"], paths["ok"]], output=Path(tmp) / "clean.json")
+            self.assertEqual((run.returncode, run.stderr), (0, ""), "无 FAIL 不提示停测")
+            run = self.retests(base, [paths["fail"]], output=Path(tmp) / "single.json")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("请停测。--retest 1 判 FAIL", run.stderr)
+
+    def test_single_retest_keeps_the_original_shape(self):
+        with TemporaryDirectory() as tmp:
+            for name, board, issue in self.variants:
+                path = self.records(tmp, board, issue)["ok"]
+                run = self.retests(("bench", "--board", board, "--issue", issue, "--commit", self.commit), [path])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                single = json.loads(run.stdout)
+                self.assertEqual(list(single), ["mode", "board", "issue", "verdict", "failures", "missing",
+                                               "gates", "stop_checks", "retest_rule"])
+                self.assertEqual(single, report.review_bench(json.loads(path.read_text(encoding="utf-8")),
+                                                            board, issue, self.commit))
+                self.assertEqual(single["verdict"], "SIMULATED_PASS")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -4,6 +4,8 @@ from .bench import Refused, SIMULATED, VERDICTS
 
 VARIANTS = {"adv": (bench.ADV, "#16"), "atom": (bench.ATOM, "#7"), "launcher": (bench.ADV, "#30")}
 FAIL, MISSING, PASS = VERDICTS
+# Gates a bench record can qualify; a batch takes the worst record for each.
+BENCH_GATES = ("V5", "V6", "V9", "V10")
 # Evidence still needed to close the gate, independent of any partial simulation.
 NEEDED = {
     "V1": "tests/tracker 识别与拒识",
@@ -34,6 +36,15 @@ def review_bench(data, board, issue, commit):
     if data.get("board") != board or data.get("issue") != issue:
         raise Refused("预检与指定板型或 Issue 不符")
     return bench.assess(data, commit)
+
+
+def review_batch(results):
+    """Every retest of one target in input order. A later pass never drops an earlier fault or gap."""
+    return dict(mode=SIMULATED, board=results[0]["board"], issue=results[0]["issue"],
+                verdict=worst(r["verdict"] for r in results),
+                gates={key: worst(r["gates"][key] for r in results) for key in BENCH_GATES},
+                records=[dict(r, source=f"--retest {index}") for index, r in enumerate(results, 1)],
+                retest_rule=results[0]["retest_rule"])
 
 
 def recovery_rows(data, commit):
@@ -93,7 +104,7 @@ def matrix(name, commit, records, recovery, consistent):
     board, issue = VARIANTS[name]
     template = bench.precheck(board, issue, commit)
     gates = {key: dict(simulated=MISSING, sources=[], missing=[need]) for key, need in NEEDED.items()}
-    for key in ("V5", "V6", "V9", "V10"):
+    for key in BENCH_GATES:
         gates[key]["simulated"] = worst(r["gates"][key] for r in records)
         gates[key]["sources"] = [r["source"] for r in records]
         if not records:

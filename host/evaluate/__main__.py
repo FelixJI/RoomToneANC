@@ -2,10 +2,12 @@
 
 Output goes to stdout, or with --output to a new file created exclusively inside the
 system temporary directory. Existing files, docs/ and measurements.csv are never written.
-Exit codes: 0 computed (verdict is printed, simulated only); 1 rejected input (missing,
-duplicate, unknown or sensitive column, ragged row, mixed configuration, unparsable record,
-real-pass claim, non-anonymous field); 2 usage error or refused output path.
+Exit 0 means the calculation finished. Check the simulated verdict separately.
+Exit 1 means rejected input, including duplicate --commit or --recovery in report.
+Exit 2 means a usage error or a refused output path. In bench, specifying --board,
+--issue or --commit more than once is a usage error.
 Rejections never echo cell values, configuration values or file system paths.
+A rejected --retest record is located by its input index only.
 """
 import argparse
 import csv
@@ -17,8 +19,38 @@ import tempfile
 
 from .attenuation import FIELDS, InvalidHeader, MissingField, header_problems
 from .bench import BOARDS, ISSUES, Refused, assert_anonymous, precheck, record
-from .report import generate, review_bench
+from .report import generate, review_batch, review_bench
 from .groups import MixedConfiguration, summarize
+
+# Any of these from one input refuses the whole command; no usable subset is reported.
+REJECTED = (InvalidHeader, MissingField, MixedConfiguration, Refused, ValueError, csv.Error,
+            KeyError, TypeError, AttributeError, OSError, RecursionError)
+
+
+def refusal(error):
+    """Static, content-free message for a rejected input."""
+    if isinstance(error, (InvalidHeader, MissingField, MixedConfiguration, Refused)):
+        return str(error)
+    if isinstance(error, (ValueError, csv.Error, RecursionError)):
+        return "记录无法解析、含禁止字段或声称实机通过"
+    if isinstance(error, (KeyError, TypeError, AttributeError)):
+        return "记录结构不符"
+    return "无法读取输入或新建输出"
+
+
+class AnonymousParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse embeds unknown arguments, paths and invalid values in message.
+        super().error("参数有误，请用 --help 核对命令和选项。")
+
+
+class Once(argparse.Action):
+    """--board, --issue and --commit bind one target; a repeat is a usage error, never last-wins."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            parser.exit(2, f"{self.option_strings[0]} 只能指定一次\n")
+        setattr(namespace, self.dest, values)
 
 
 def load_rows(source):
@@ -45,14 +77,14 @@ def load_rows(source):
 
 
 def refuse_output(path):
+    if not path:
+        return "需提供输出文件名"
     resolved = Path(path).resolve()
     temp = Path(tempfile.gettempdir()).resolve()
     if temp not in resolved.parents:
         return "仅允许系统临时目录"
     if resolved.name == "measurements.csv" or "docs" in resolved.parts:
         return "正式测量表或 docs/ 不写入"
-    if resolved.exists():
-        return "不覆盖已有文件"
     return None
 
 
@@ -89,20 +121,22 @@ def render(report):
 
 
 def emit(args, text):
-    if not args.output:
+    if args.output is None:
         print(text)
         return 0
-    reason = refuse_output(args.output)
-    if reason:
-        print("拒绝写入: " + reason, file=sys.stderr)
-        return 2
     try:
-        with open(args.output, "x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text + "\n")
-    except OSError:
-        print("拒绝写入: 无法新建文件", file=sys.stderr)
-        return 2
-    return 0
+        reason = refuse_output(args.output)
+        if not reason:
+            with open(args.output, "x", encoding="utf-8", newline="\n") as stream:
+                stream.write(text + "\n")
+            return 0
+    except FileExistsError:
+        reason = "不覆盖已有文件"
+    except (OSError, RuntimeError, ValueError):
+        # Path resolution (including symlink loops) is an output error too.
+        reason = "无法新建文件"
+    print("拒绝写入: " + reason, file=sys.stderr)
+    return 2
 
 
 def render_bench(data, issue, board):
@@ -138,19 +172,35 @@ def unique_fields(pairs):
     return data
 
 
+def reject_constant(_):
+    raise Refused("记录含非标准 JSON 数值")
+
+
 def read_object(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"),
+                      object_pairs_hook=unique_fields, parse_constant=reject_constant)
     if not isinstance(data, dict):
         raise Refused("需要 JSON 对象")
     return data
+
+
+def review_retests(paths, board, issue, commit):
+    """Review every record with the full single-record rules before anything is emitted."""
+    results = []
+    for index, path in enumerate(paths, 1):
+        try:
+            results.append(review_bench(read_object(path), board, issue, commit))
+        except REJECTED as error:
+            raise Refused(f"--retest {index}: {refusal(error)}") from None
+    return results
 
 
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(prog="host.evaluate", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = AnonymousParser(prog="host.evaluate", description=__doc__,
+                             formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--output", help="仅在系统临时目录排他新建文件；默认只输出到 stdout")
     common = argparse.ArgumentParser(add_help=False)
@@ -161,10 +211,11 @@ def main(argv=None):
     cmd.add_argument("source", help="CSV 路径或 - (stdin)")
     cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
     cmd = sub.add_parser("bench", parents=[common], help="生成匿名台架预检与合成记录样例")
-    cmd.add_argument("--board", choices=sorted(BOARDS), required=True)
-    cmd.add_argument("--issue", choices=sorted(ISSUES), required=True)
-    cmd.add_argument("--retest", help="JSON 台架记录路径，给出重测判定")
-    cmd.add_argument("--commit", help="绑定完整固件提交号")
+    cmd.add_argument("--board", choices=sorted(BOARDS), required=True, action=Once)
+    cmd.add_argument("--issue", choices=sorted(ISSUES), required=True, action=Once)
+    cmd.add_argument("--retest", action="append", metavar="FILE",
+                     help="每份 JSON 台架记录各用一个 --retest，按序号保留，批次取最差")
+    cmd.add_argument("--commit", action=Once, help="绑定完整固件提交号")
     cmd = sub.add_parser("report", parents=[common], help="逐板逐形态输出 V1–V17 离线 JSON")
     cmd.add_argument("--commit", required=True, action="append", help="预期完整固件提交号")
     cmd.add_argument("--recovery", action="append", help="tests/integration 生成的联合故障 JSON")
@@ -177,7 +228,7 @@ def main(argv=None):
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit)
             # The operator must see a stop even if the destination refuses the report.
-            if args.output and report["action"] == "STOP":
+            if args.output is not None and report["action"] == "STOP":
                 print(report["next_step"], file=sys.stderr)
             text = json.dumps(report, ensure_ascii=False, indent=2, default=str) if args.json else render(report)
             return emit(args, text)
@@ -189,7 +240,12 @@ def main(argv=None):
             report = generate(args.commit[0], recovery, inputs, args.templates)
             return emit(args, json.dumps(report, ensure_ascii=False, indent=2))
         if args.retest:
-            result = review_bench(read_object(args.retest), args.board, args.issue, args.commit)
+            results = review_retests(args.retest, args.board, args.issue, args.commit)
+            result = review_batch(results) if len(results) > 1 else results[0]
+            # The operator must see a stop even if the destination refuses the report.
+            if args.output is not None and result["verdict"] == "FAIL":
+                failed = "、".join(f"--retest {i}" for i, r in enumerate(results, 1) if r["verdict"] == "FAIL")
+                print(f"请停测。{failed} 判 FAIL。{result['retest_rule']}", file=sys.stderr)
             return emit(args, json.dumps(result, ensure_ascii=False, indent=2))
         data = dict(precheck=precheck(args.board, args.issue, args.commit),
                     record=record(args.board, args.issue, commit=args.commit))
@@ -198,15 +254,11 @@ def main(argv=None):
         if args.json:
             return emit(args, json.dumps(data, ensure_ascii=False, indent=2))
         return emit(args, render_bench(data, args.issue, args.board))
-    except (InvalidHeader, MissingField, MixedConfiguration, Refused) as error:
-        message = str(error)
-    except (ValueError, csv.Error):
-        message = "记录无法解析、含禁止字段或声称实机通过"
-    except (KeyError, TypeError, AttributeError):
-        message = "记录结构不符"
-    except OSError:
-        message = "无法读取输入或新建输出"
+    except REJECTED as error:
+        message = refusal(error)
     print("拒绝: " + message, file=sys.stderr)
+    if args.command == "bench" and args.retest:
+        print("本批无法判定，请先停测并保持静音，核对全部记录后再复检。", file=sys.stderr)
     if args.command == "recompute":
         print("无法复算，请先停测并保持静音，核对保护记录、配置和表格。", file=sys.stderr)
     return 1
