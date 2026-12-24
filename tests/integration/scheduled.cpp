@@ -287,7 +287,59 @@ void startup_failures() {
                 !s.guard.snapshot().grants,"failed open leaked");
     }
     require(s.opens==1 && s.resets && s.guard.mode()==Mode::Locked,"startup fault ignored");
+    require(s.guard.reason()==std::string("transport") && s.guard.summary().faults==1 &&
+            !s.guard.summary().drops,"failed open has no capture block");
     s.stop();
+}
+
+void stop_reports() {
+    // Same active synthetic signal, different reasons to revoke the live permit.
+    for (std::string test : {"manual", "web", "capture", "capture+path", "capture+permission",
+                             "missed", "path", "permission"}) {
+        scenario=test;
+        at=0;
+        System s;
+        require(s.scheduler.start(),"boot");
+        for (;at<event;++at) s.step();
+        require(s.guard.mode()==Mode::Controlling && s.sink.applied!=audio::Block{},"no live block");
+        const auto writes=s.sink.written;
+        const bool manual=test=="manual" || test=="web";
+        const bool missed=test=="missed";
+        const bool capture=test=="capture" || test=="capture+path" || test=="capture+permission";
+        const char* reason=manual?"stop":missed?"deadline":capture?"transport":"output";
+        const auto dropped=unsigned(missed || capture);
+        if (test=="web") web::port.revoke(true);
+        s.path=test!="path";
+        s.authorize_open=test!="permission";
+        if (missed) s.dispatch(Fault::none,true,0,false);
+        else s.step(test=="manual"?Fault::stop:capture?Fault::gap:Fault::none);
+        if (dropped) {
+            ++at;
+            s.path=test!="capture+path";
+            s.authorize_open=test!="capture+permission";
+            s.step();
+        }
+        require(s.guard.mode()==Mode::Locked && s.output_port.status().digital_clear &&
+                !s.guard.calibrated() && s.guard.reason()==std::string(reason),"initial stop evidence");
+        require(s.sink.applied==audio::Block{} && s.sink.written==writes,"late block");
+        if (missed) require(s.stale.permit.active && s.stale.output!=audio::Block{},"missing late job");
+        s.path=s.authorize_open=true;
+        s.command=Command::Stop; // Repeat before the next display. Do not replace the first fault.
+        for (++at;at<event+80;++at) {
+            // Hold the physical Atom stop through the next draw. Waiting for
+            // release must block reset without inventing a panel failure.
+            s.step(Fault::none,true,0,System::atom && test=="manual");
+            require(s.guard.mode()==Mode::Locked && !s.guard.calibrated() && !s.out.ticket.enable &&
+                    s.sink.applied==audio::Block{} && s.sink.written==writes,"rearmed");
+            if (s.out.draw) break;
+        }
+        const auto& status=s.out.frame.status;
+        require(s.out.draw && s.out.frame.lit && status.mode==Mode::Locked && !status.valid &&
+                status.reason==std::string(reason) && status.summary.faults==unsigned(!manual) &&
+                status.summary.drops==dropped,"drawn stop evidence");
+        require(std::strstr(ui::render(s.out.frame).lines,reason),"reason not visible");
+        s.stop();
+    }
 }
 
 void reboot_pending() {
@@ -366,6 +418,40 @@ void exercise(Trace& trace,Fault f,bool repeat) {
 }
 
 #if ROOMTONE_LAUNCHER
+void escape_during_start() {
+    // Between the muted request and the first listening block, both with
+    // the serial job still pending and with the port already open.
+    for (bool pending : {true,false}) for (std::string test : {"esc","esc+path","esc+proof"}) {
+        scenario=test;
+        at=0;
+        System s;
+        require(s.scheduler.start(),"boot");
+        s.step();
+        ++at;
+        if (pending) s.dispatch(Fault::none,false,0,false);
+        else s.step();
+        require(s.guard.mode()==Mode::Muted && s.output_port.status().running==!pending &&
+                s.life.view().accept_commands,"not in muted start");
+        s.path=test!="esc+path";
+        s.authorize_open=test!="esc+proof";
+        ++at;
+        s.step(Fault::none,false,ui::local::Keys::esc);
+        require(s.guard.mode()==Mode::Locked && !s.output_port.status().running &&
+                s.output_port.status().digital_clear && !s.sink.written && s.resets==1 &&
+                s.opens==unsigned(!pending),"startup Esc did not revoke");
+        for (++at;at<80;++at) {
+            s.step(Fault::none,false);
+            if (s.out.draw) break;
+        }
+        const auto& status=s.out.frame.status;
+        require(s.out.draw && s.out.frame.lit && status.mode==Mode::Locked &&
+                status.reason==std::string(test=="esc"?"stop":"output") &&
+                status.summary.faults==unsigned(test!="esc") && !status.summary.drops &&
+                !s.sink.written && s.opens==unsigned(!pending),"startup Esc classification");
+        s.stop();
+    }
+}
+
 void reboot_held_key() {
     scenario="reboot with held key";
     at=0;
@@ -590,6 +676,7 @@ int main(int argc,char** argv) {
     require(argc==2 || argc==3,"trace path");
     Trace trace(argv[1],argc==3);
     startup_failures();
+    stop_reports();
     reboot_pending();
     exercise(trace,Fault::none,true);
     exercise(trace,Fault::none,false);
@@ -597,6 +684,7 @@ int main(int argc,char** argv) {
     exercise(trace,Fault::stop,false);
     if(!trace.record) require(trace.file.peek()==std::char_traits<char>::eof(),"unread trace");
 #if ROOMTONE_LAUNCHER
+    escape_during_start();
     reboot_held_key();
 #endif
     lifecycle(false);

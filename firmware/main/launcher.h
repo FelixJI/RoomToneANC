@@ -91,7 +91,7 @@ public:
             }
             return;
         }
-        const bool esc = s.key == 129;
+        const bool esc = s.escape();
         if (s.reboot) phase_ = Phase::Release;
         if (phase_ == Phase::Release) {
             const bool idle = s.keys_released && !s.key && s.panel_ok && !s.reboot;
@@ -103,8 +103,8 @@ public:
         // Boot and path evidence are volatile. Losing either never arms sound.
         s.ready = s.ready && s.path_verified;
         if (!s.path_verified && guard.mode() != ui::Mode::Muted &&
-            guard.mode() != ui::Mode::Locked && !s.reboot) s.stop = true;
-        if (esc) s.stop = true;
+            guard.mode() != ui::Mode::Locked && !s.reboot) s.stop.trip(runtime::StopSignal::Output);
+        if (esc && !s.stop) s.stop = true;
         guard.tick(now, s, completed, out);
         if (out.draw) last_draw_ = now;
         if (out.exit_requested) phase_ = Phase::Stopping;

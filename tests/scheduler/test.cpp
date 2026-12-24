@@ -74,7 +74,12 @@ int main() {
     assert(queue.send({{}, 1, {}, {}}) && !queue.send({{}, 2, {}, {}}));
     assert(queue.receive(copy) && copy.deadline == 1 && !queue.receive(copy));
 
-    for (int fault = 0; fault <= 9; ++fault) {
+    // Bad block, old session, early/late block, deadline equality and overrun,
+    // missing work, clock jump, proof loss, manual stop, and simultaneous stops.
+    const char* causes[] = {"", "sequence", "stale", "sequence", "sequence", "deadline", "deadline",
+                            "deadline", "clock", "output", "stop", "deadline", "stale", "panel",
+                            "sequence", "sequence"};
+    for (int fault = 0; fault <= 15; ++fault) {
         Virtual p;
         Scheduler<Virtual> s(p);
         Signals in{{Board::Adv, 1, audio::rate, 1, 1, 0}};
@@ -87,8 +92,12 @@ int main() {
         const auto first = out.ticket;
         p.us += period - 1;
         assert(!s.tick(in, out));
-        p.corrupt = fault;
-        if (fault == 5) ++p.us;
+        p.corrupt = fault == 12 ? 2 : fault;
+        if (fault == 14 || fault == 15) p.corrupt = 1; // Completed input fault on the stop tick.
+        if (fault == 10 || fault == 11 || fault == 14) in.command = Command::Stop;
+        if (fault == 12 || fault == 15) in.stop = true;
+        if (fault == 13) in.panel_ok = false;
+        if (fault == 5 || fault == 11 || fault == 13) ++p.us;
         if (fault == 6) p.us += 2;
         if (fault != 7) assert(s.process() && !s.process());
         if (fault == 8) p.us += period;
@@ -105,10 +114,22 @@ int main() {
             }
         } else {
             assert(out.ticket.mode == Mode::Locked && out.output == audio::Block{});
+            auto evidence = [&] {
+                const auto stats = p.guard.summary();
+                assert(std::string(p.guard.reason()) == causes[fault]);
+                assert(stats.faults == unsigned(fault != 10));
+                assert(stats.drops == unsigned(fault != 9 && fault != 10));
+                assert(!p.guard.calibrated() && !out.ticket.enable && out.output == audio::Block{});
+            };
+            evidence();
             if (fault == 7) assert(s.process()); // old request finally completes
-            in.ready = true;
+            in.ready = in.panel_ok = true;
+            in.stop = false;
+            in.command = Command::Stop; // A later manual stop cannot erase the recorded fault.
             p.us += period;
             assert(s.tick(in, out) && out.ticket.mode == Mode::Locked && !s.process());
+            evidence();
+            in.command = Command::None;
             // A physical reset requires the current menu's display receipt.
             in.key = 128 + 21;
             p.us += period;
@@ -119,10 +140,15 @@ int main() {
                 assert(s.tick(in, out) && out.ticket.mode == Mode::Locked);
             }
             assert(out.draw);
+            evidence();
+            assert(std::string(out.frame.status.reason) == causes[fault]);
+            assert(out.frame.status.summary.faults == p.guard.summary().faults);
+            assert(out.frame.status.summary.drops == p.guard.summary().drops);
             in.displayed = out.frame.revision;
             in.key = 128 + 67;
             p.us += period;
             assert(s.tick(in, out) && out.ticket.mode == Mode::Muted);
+            assert(!p.guard.summary().faults && !p.guard.summary().drops);
             in.key = 67;
             in.displayed = 0;
         }

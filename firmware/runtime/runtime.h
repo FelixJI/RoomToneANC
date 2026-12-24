@@ -40,9 +40,39 @@ struct Config {
     }
 };
 
+// Per-tick stop line. Assigning a button level also clears any previous cause.
+// Automatic interlocks share immediate revocation, but retain the first failure.
+struct StopSignal {
+    enum Cause : std::uint8_t { None, Manual, Deadline, Stale, Sequence, Clock, Output, Transport };
+    Cause cause;
+    constexpr StopSignal(bool pressed = false) : cause(pressed ? Manual : None) {}
+    constexpr operator bool() const { return cause != None; }
+
+    void trip(Cause c) {
+        if (cause == None || cause == Manual) cause = c;
+    }
+    const char* reason() const {
+        switch (cause) {
+        case Deadline: return "deadline";
+        case Stale: return "stale";
+        case Sequence: return "sequence";
+        case Clock: return "clock";
+        case Output: return "output";
+        case Transport: return "transport";
+        default: return "stop";
+        }
+    }
+    bool automatic() const { return cause != None && cause != Manual; }
+    bool lost_block() const {
+        return cause == Deadline || cause == Stale || cause == Sequence || cause == Clock;
+    }
+};
+
 struct Signals {
     Config config;
-    bool ready = false, stop = false, reboot = false, panel_ok = true;
+    bool ready = false;
+    StopSignal stop{};
+    bool reboot = false, panel_ok = true;
     bool high = true;
     std::uint8_t key = 0;
     Sample displayed = 0;
@@ -52,9 +82,11 @@ struct Signals {
     std::atomic<unsigned>* offer{};
     unsigned offer_id{};
     bool require_display{}; // integrated local input needs a current, lit receipt
+    bool awaiting_release{}; // held button blocks recovery even on a healthy panel
 #if ROOMTONE_LAUNCHER
     bool keys_released{}; // full matrix idle and FIFO drained
     bool path_verified{};
+    bool escape() const { return key == 129; }
 #endif
 };
 
@@ -217,6 +249,19 @@ class Guard {
         }
     }
 
+    // Revoke on every trip. A late reply or an additional button press is not
+    // a second loss and must not erase a failure before the next display frame.
+    void lock(Sample now, const char* why, bool dropped = false) {
+        if (mode_ == Mode::Locked) {
+            // A real panel or transport failure can still prevent recovery
+            // after a manual stop. An obsolete reply cannot.
+            if (std::strcmp(reason_, "stop") != 0 ||
+                (std::strcmp(why, "panel") != 0 && std::strcmp(why, "transport") != 0))
+                why = reason_;
+        } else if (dropped) ++drops_;
+        enter(Mode::Locked, now, why);
+    }
+
     // Drop the old session's recurrence evidence. Calibration stays compatible.
     void revoke(Sample now, const char* why) {
         steady_ = run_ = quiet_ = 0;
@@ -322,14 +367,21 @@ public:
         next_ = now + block;
         IQ u{};
         bool start_control = false;
-        if (s.stop || request == ui::Request::Stop || s.command == Command::Stop || !s.panel_ok)
-            enter(Mode::Locked, now, s.panel_ok ? "stop" : "panel");
-        else if (s.reboot) enter(Mode::Muted, now, "boot");
-        else if (s.failure != audio::Reason::none) {
-            ++drops_;
-            enter(Mode::Locked, now, "transport");
-        }
-        else if (late) enter(Mode::Locked, now, "clock");
+        // A stop never waits for work. If the matching reply is already here,
+        // keep a simultaneous failure without applying its proposal.
+        const bool complete = pending_ && result && result->session == session_ && result->first == now - block;
+        const char* rejected = complete ? result->fault : nullptr;
+        if (complete && !rejected && result->output_denied) rejected = "output";
+        const bool failed = s.failure != audio::Reason::none;
+        const bool bad_block = rejected || (pending_ && s.stop.lost_block()) ||
+            (failed && s.failure != audio::Reason::initialization && s.failure != audio::Reason::cleanup);
+        if (!s.panel_ok || s.stop || request == ui::Request::Stop || s.command == Command::Stop) {
+            if (!s.panel_ok && !s.awaiting_release) lock(now, "panel", bad_block);
+            else if (failed) lock(now, "transport", bad_block);
+            else lock(now, rejected ? rejected : s.stop.reason(), bad_block);
+        } else if (s.reboot) enter(Mode::Muted, now, "boot");
+        else if (failed) lock(now, "transport", bad_block);
+        else if (late) lock(now, "clock");
         else if (mode_ == Mode::Locked) {
 #if ROOMTONE_LAUNCHER
             out.exit_requested = request == ui::Request::Exit;
@@ -344,16 +396,9 @@ public:
                 enter(Mode::Listening, now, "listen");
             }
         } else if (!(config_ == s.config)) enter(Mode::Locked, now, "changed");
-        else if (!pending_ || !result || result->session != session_ || result->first != now - block) {
-            ++drops_;
-            enter(Mode::Locked, now, "deadline");
-        } else if (result->fault) {
-            ++drops_;
-            enter(Mode::Locked, now, result->fault);
-        } else if (result->output_denied) {
-            ++drops_;
-            enter(Mode::Locked, now, "output");
-        } else if (mode_ == Mode::Listening && request == ui::Request::Maintain && remote) {
+        else if (!complete) lock(now, "deadline", true);
+        else if (rejected) lock(now, rejected, true);
+        else if (mode_ == Mode::Listening && request == ui::Request::Maintain && remote) {
             enter(Mode::Muted, now, "maintenance");
             out.maintenance = displayed_offer_;
         } else {

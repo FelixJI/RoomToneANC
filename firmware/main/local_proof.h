@@ -57,8 +57,9 @@ public:
         s.high = t.high;
         // A locked standalone panel may still remember a previous visible
         // selection. Never let a hold/Enter confirm it during recovery.
-        s.panel_ok = t.panel_ok && !display_failed && (!drawn_ || t.drawn) &&
-                     (s.high || drawn_ || mode_ != ui::Mode::Locked);
+        const bool healthy = t.panel_ok && !display_failed && (!drawn_ || t.drawn);
+        s.awaiting_release = healthy && !s.high && !drawn_ && mode_ == ui::Mode::Locked;
+        s.panel_ok = healthy && !s.awaiting_release;
         if (!s.panel_ok && released_) restart();
         const bool idle = s.panel_ok && !s.key && s.high && idle_ == round() &&
                           exchange.keys.empty() && !exchange.keys.lost();
@@ -69,13 +70,13 @@ public:
         if (!drawn_ && mode_ == ui::Mode::Locked && s.key == ui::local::Keys::enter)
             s.key = 0;
         const bool active = mode_ != ui::Mode::Muted && mode_ != ui::Mode::Locked;
-        s.ready = path_ok_ && s.ready && s.panel_ok && released_ && drawn_ && t.drawn &&
-                  (active || (idle && s.displayed)) && !s.reboot;
+        const bool verified = path_ok_ && s.ready && s.panel_ok && released_ && drawn_ && t.drawn && !s.reboot;
+        s.ready = verified && (active || (idle && s.displayed));
         path_ok_ = false;  // consume once, even if the caller reuses Signals
-        if (active && !s.ready) s.stop = true;
+        if (active && !s.ready) s.stop.trip(runtime::StopSignal::Output);
 #if ROOMTONE_LAUNCHER
         s.keys_released = idle;
-        s.path_verified = s.ready;
+        s.path_verified = verified; // Esc blocks idle, it need not invalidate the path.
 #endif
     }
     void publish(const runtime::Dispatch& out, ui::local::Input& input, ui::local::Screen& screen) {
