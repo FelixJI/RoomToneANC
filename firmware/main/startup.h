@@ -22,7 +22,9 @@ void protect_audio(Protection<Panel>& protection, Guard<Panel>& guard, web::Port
 #if ROOMTONE_LAUNCHER
     if (!lifecycle.view().accept_commands || !signals.path_verified) proof = {};
 #endif
-    if (!signals.ready || !signals.panel_ok) proof = {};
+    // Preserve path evidence for classifying a cancelled open. Both gate()
+    // and request_after_guard() independently require the full ready signal.
+    if (!signals.panel_ok) proof = {};
     audio_start.gate(guard.snapshot(), proof, epoch(), gated);
     protection.tick(guard,port,
 #if ROOMTONE_LAUNCHER

@@ -214,7 +214,7 @@ struct Integrated : Rig {
 #if ROOMTONE_LAUNCHER
         if (!lifecycle.view().accept_commands || !s.path_verified) evidence = {};
 #endif
-        if (!s.ready || !s.panel_ok) evidence = {};
+        if (!s.panel_ok) evidence = {};
         const auto epoch = [] { return 1u; };
         owner.gate(guard.snapshot(), evidence, epoch(), gated);
 #if ROOMTONE_LAUNCHER

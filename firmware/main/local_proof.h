@@ -70,13 +70,13 @@ public:
         if (!drawn_ && mode_ == ui::Mode::Locked && s.key == ui::local::Keys::enter)
             s.key = 0;
         const bool active = mode_ != ui::Mode::Muted && mode_ != ui::Mode::Locked;
-        s.ready = path_ok_ && s.ready && s.panel_ok && released_ && drawn_ && t.drawn &&
-                  (active || (idle && s.displayed)) && !s.reboot;
+        const bool verified = path_ok_ && s.ready && s.panel_ok && released_ && drawn_ && t.drawn && !s.reboot;
+        s.ready = verified && (active || (idle && s.displayed));
         path_ok_ = false;  // consume once, even if the caller reuses Signals
         if (active && !s.ready) s.stop.trip(runtime::StopSignal::Output);
 #if ROOMTONE_LAUNCHER
         s.keys_released = idle;
-        s.path_verified = s.ready;
+        s.path_verified = verified; // Esc blocks idle, it need not invalidate the path.
 #endif
     }
     void publish(const runtime::Dispatch& out, ui::local::Input& input, ui::local::Screen& screen) {

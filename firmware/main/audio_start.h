@@ -64,8 +64,17 @@ public:
 #endif
         if ((!eligible && phase_ == Phase::Pending) ||
             (!signals.ready && (phase_ == Phase::Running ||
-             (guard.mode != Mode::Muted && guard.mode != Mode::Locked))))
-            signals.stop.trip(eligible ? StopSignal::Transport : StopSignal::Output);
+             (guard.mode != Mode::Muted && guard.mode != Mode::Locked)))) {
+            auto cause = eligible ? StopSignal::Transport : StopSignal::Output;
+#if ROOMTONE_LAUNCHER
+            // Esc is allowed while muted. If it alone breaks startup idle,
+            // revoke just as before without inventing a path or block failure.
+            if (!eligible && guard.mode == Mode::Muted && signals.escape() && signals.displayed &&
+                signals.path_verified && proof.valid(guard.session) && session_ == guard.session && epoch_ == epoch)
+                cause = StopSignal::Manual;
+#endif
+            signals.stop.trip(cause);
+        }
         if (failed()) signals.failure = audio::Reason::initialization;
     }
 

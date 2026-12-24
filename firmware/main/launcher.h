@@ -91,7 +91,7 @@ public:
             }
             return;
         }
-        const bool esc = s.key == 129;
+        const bool esc = s.escape();
         if (s.reboot) phase_ = Phase::Release;
         if (phase_ == Phase::Release) {
             const bool idle = s.keys_released && !s.key && s.panel_ok && !s.reboot;

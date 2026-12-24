@@ -418,6 +418,40 @@ void exercise(Trace& trace,Fault f,bool repeat) {
 }
 
 #if ROOMTONE_LAUNCHER
+void escape_during_start() {
+    // Between the muted request and the first listening block, both with
+    // the serial job still pending and with the port already open.
+    for (bool pending : {true,false}) for (std::string test : {"esc","esc+path","esc+proof"}) {
+        scenario=test;
+        at=0;
+        System s;
+        require(s.scheduler.start(),"boot");
+        s.step();
+        ++at;
+        if (pending) s.dispatch(Fault::none,false,0,false);
+        else s.step();
+        require(s.guard.mode()==Mode::Muted && s.output_port.status().running==!pending &&
+                s.life.view().accept_commands,"not in muted start");
+        s.path=test!="esc+path";
+        s.authorize_open=test!="esc+proof";
+        ++at;
+        s.step(Fault::none,false,ui::local::Keys::esc);
+        require(s.guard.mode()==Mode::Locked && !s.output_port.status().running &&
+                s.output_port.status().digital_clear && !s.sink.written && s.resets==1 &&
+                s.opens==unsigned(!pending),"startup Esc did not revoke");
+        for (++at;at<80;++at) {
+            s.step(Fault::none,false);
+            if (s.out.draw) break;
+        }
+        const auto& status=s.out.frame.status;
+        require(s.out.draw && s.out.frame.lit && status.mode==Mode::Locked &&
+                status.reason==std::string(test=="esc"?"stop":"output") &&
+                status.summary.faults==unsigned(test!="esc") && !status.summary.drops &&
+                !s.sink.written && s.opens==unsigned(!pending),"startup Esc classification");
+        s.stop();
+    }
+}
+
 void reboot_held_key() {
     scenario="reboot with held key";
     at=0;
@@ -650,6 +684,7 @@ int main(int argc,char** argv) {
     exercise(trace,Fault::stop,false);
     if(!trace.record) require(trace.file.peek()==std::char_traits<char>::eof(),"unread trace");
 #if ROOMTONE_LAUNCHER
+    escape_during_start();
     reboot_held_key();
 #endif
     lifecycle(false);

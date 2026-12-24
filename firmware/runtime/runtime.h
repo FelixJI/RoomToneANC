@@ -86,6 +86,7 @@ struct Signals {
 #if ROOMTONE_LAUNCHER
     bool keys_released{}; // full matrix idle and FIFO drained
     bool path_verified{};
+    bool escape() const { return key == 129; }
 #endif
 };
 
