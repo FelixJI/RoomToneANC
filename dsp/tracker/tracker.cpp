@@ -6,6 +6,7 @@ namespace roomtone {
 namespace {
 constexpr double tau = 6.283185307179586;
 constexpr double center = 100;
+constexpr double jitter_floor = 0.00065;
 using Complex = std::complex<double>;
 
 // A real sinusoid contributes both frequency signs to each 10 ms sum.
@@ -88,6 +89,20 @@ void Tracker::PeakCheck::update(Phasor fit, int cycles, double offset, double co
     prediction = std::polar(amplitude, std::arg(fit) + tau * advance / center);
 }
 
+// Do not wait for a full five-second window to fill with new noise.
+// Learn the unmatched/tone power ratio over the same reports used to
+// qualify the peak. White noise of relative power R gives approximately
+// R/cycle relative envelope jitter power. Require at least 1/16 of that
+// and the clean-signal floor so a new off-band line alone is insufficient.
+bool Tracker::PeakCheck::changed(double unmatched, double short_jitter) {
+    if (!resolved) {
+        residual += (unmatched - residual) / (reports + 1);
+        return false;
+    }
+    return unmatched > 2 * residual &&
+           short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
+}
+
 bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained) {
     if (window.moving(jitter)) return true;
     // A much noisier interval cannot borrow the certainty of a prior tone.
@@ -110,12 +125,11 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // Near a beat maximum the relative change grows as time squared.
     // Averaging reduces jitter by sqrt(time), hence the fifth power.
     const double time = span.bins / 10.0;
-    constexpr double floor = 0.00065;
-    const double limit = floor * span.mean() * time * time;
+    const double limit = jitter_floor * span.mean() * time * time;
     resolved = noise / span.bins <= limit * limit * time ||
                (broad.levels.flat() && narrow.levels.flat());
     if (resolved)
-        relative_ceiling = std::max(floor * floor, 4 * noise / (span.bins * span.mean() * span.mean()));
+        relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
 }
 
@@ -254,18 +268,26 @@ void Tracker::analyze(Estimate& out) {
         const auto ratio = image_ratio(out.raw_hz - center);
         std::array<double, 10> envelope{};
         double preceding = 0, prior_delta = 0, reversal = 0;
+        double fast = 0, spike = 0, fundamental = 0;
         double last = 0, differences = 0, mean = 0;
         for (int i = 0; i < 500; ++i) {
             const auto z = at(count - 500 + i);
             const double amplitude = std::abs(z - ratio * std::conj(z));
             // The worker needs at most three 8 ms blocks to detect a
             // vanished source. Keep the earlier 70 ms of this report apart.
-            if (i >= 490 && i < 497) preceding += amplitude / 7;
+            if (i >= 490) {
+                fundamental += std::norm(z) / 10;
+                if (i < 497) preceding += amplitude / 7;
+            }
             envelope[i / 50] += amplitude / 50;
             mean += amplitude / 500;
             if (i) {
                 const double delta = amplitude - last;
                 differences += delta * delta;
+                if (i >= 491) {
+                    fast += delta * delta;
+                    spike = std::max(spike, delta * delta + (i > 491 ? prior_delta * prior_delta : 0));
+                }
                 // Replacing a,b by their sum removes -2ab of energy.
                 reversal = std::max(reversal, -2 * prior_delta * delta);
                 prior_delta = delta;
@@ -282,7 +304,13 @@ void Tracker::analyze(Estimate& out) {
         // missing external power before it can try a silent withdrawal.
         falling = peaks.resolved && preceding > 0.9 * mean && preceding < 1.1 * mean &&
                   last * last < 0.5 * mean * mean;
-        beating = spread > differences / (8 * 499) + 1e-8 * mean * mean ||
+        // The short power gate above guarantees a nonzero fundamental.
+        // Omit the strongest adjacent pair only from this 100 ms check.
+        // A single contaminated cycle affects two of the nine differences.
+        const double unmatched = std::max(0., 2 * energy / (samples * fundamental) - 1);
+        const double short_jitter = (fast - spike) / (2 * 7 * mean * mean);
+        beating = peaks.changed(unmatched, short_jitter) ||
+                  spread > differences / (8 * 499) + 1e-8 * mean * mean ||
                   peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499));
     }
 

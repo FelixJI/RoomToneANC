@@ -64,7 +64,9 @@ function explain(s) {
   if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
   if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
-  if (s.reason==='peak_check') return '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
+  if (s.reason==='peak_check') return s.cal
+    ? '校准有效。已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成。'
+    : '已听到候选音，暂不能确认只有一个主峰。请继续静默监听，等复核完成再校准。';
   if (s.reason==='verify') return '校准探测结束，等待静音复核。确认结果前不能启动控制。';
   if (s.reason==='ambiguous') return '可能存在竞争峰，也可能是噪声干扰。继续监听，等主峰稳定后再核对校准。';
   if (!Object.hasOwn(reasons,s.reason)) return '原因未知。保持仅监听，查看本机和下方状态原因码。';
@@ -177,6 +179,7 @@ function stale(c) {
   el('link').removeAttribute('data-live');
   show('link','读数已过期');
   show('mode','状态未知');
+  show('exit',localKeys);
   show('output','未知');
   show('cal','未知');
   show('reason','无法确认当前状态');

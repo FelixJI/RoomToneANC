@@ -61,7 +61,7 @@ private:
 
     struct PeakCheck {
         Envelope span{};
-        double noise{}, relative_ceiling{};
+        double noise{}, relative_ceiling{}, residual{};
         unsigned reports{};
         bool resolved{};
 
@@ -72,6 +72,7 @@ private:
         unsigned ticks{};
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
+        bool changed(double unmatched, double short_jitter);
         bool competing(const Envelope& window, double newest, double jitter, double sustained);
     } peaks{};
 

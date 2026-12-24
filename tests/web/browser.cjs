@@ -383,7 +383,10 @@ async function delayedReplies(browser) {
   Object.assign(s,{reason:'peak_check',candidate:true});
   await page.locator('#reason').filter({hasText:'相近双音'}).waitFor();
   assert.match(await page.textContent('#explain'),/候选音/);
-  Object.assign(s,{mode:'wait',cal:true});
+  s.cal=true;
+  await page.locator('#cal').filter({hasText:'有效'}).waitFor();
+  assert.doesNotMatch(await page.textContent('#explain'),/再校准/);
+  s.mode='wait';
   await page.locator('#explain').filter({hasText:'暂不输出'}).waitFor();
   assert.match(await page.textContent('#explain'),/自动渐入.*取消/);
   assert.match(await page.textContent('#exit'),/屏幕键.*取消等待/);
@@ -395,6 +398,8 @@ async function delayedReplies(browser) {
   await page.locator('#explain').filter({hasText:'7 秒'}).waitFor();
   s.valid=true;
   await page.waitForSelector('#stale');
+  assert.doesNotMatch(await page.textContent('#exit'),/取消等待/);
+  assert.match(await page.textContent('#exit'),/急停/);
   assert(await page.isDisabled('#export'));
   await visibleStop();
   Object.assign(s,{mode:'listen',single:false,remaining:0,valid:false,cal:false,candidate:false,reason:'ambiguous'});

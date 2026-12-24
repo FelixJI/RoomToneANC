@@ -212,14 +212,18 @@ void changing_conditions() {
     // Two equal tones 5 mHz apart start at a beat maximum. At first even
     // the phase and level match the previously confirmed 100 Hz carrier.
     scenario="new_noise";
-    for(unsigned start : {enable-250,event}) for(bool split : {true,false}) {
-        if(start==event && !split) continue;
+    struct Change { unsigned start; bool split, noisy; };
+    for(auto [start,split,noisy] : {Change{enable-250,true,false}, Change{enable-250,false,false},
+                                    Change{event,true,false}, Change{event,true,true},
+                                    Change{event+8,true,true}, Change{event+11,true,true}}) {
         Pair p;
         p.a.continuous=p.b.continuous=true;
         for(at=0;at<start+30*audio::rate/block;++at) {
+            if(noisy && at==verified) p.noise=.12*std::sqrt(.06);  // 20 dB after calibration
             if(at<start) { p.step(); continue; }
-            if(start==event && at==start)
-                require(p.a.guard.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{},"no prior output");
+            if(start>=event && at==start)
+                require(p.a.guard.mode()==Mode::Controlling && p.a.sink.applied!=audio::Block{} &&
+                        p.b.sink.applied!=audio::Block{},"no prior output");
             audio::Block x{};
             for(unsigned i=0;i<block;++i) {
                 const double t=simulation::tau*(at*block+i)/audio::rate;
@@ -231,11 +235,41 @@ void changing_conditions() {
             if(start<enable && at>=enable && (split || at<enable+steady_blocks))
                 require(p.a.guard.mode()==Mode::Waiting && !p.a.out.ticket.enable &&
                         p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale peak evidence");
-            if(start==event && at>=start+15)
+            if(start>=event && at>=start+15)
                 require(p.a.guard.mode()==Mode::Locked && std::string(p.a.guard.reason())=="lost_lock" &&
                         p.a.sink.applied==audio::Block{} && p.b.sink.applied==audio::Block{},"stale control");
         }
         if(!split) require(p.a.guard.mode()==Mode::Controlling && p.a.active_blocks,"missed new single peak");
+    }
+}
+
+void noisy_return() {
+    // The event reappears just before 30 s. It may cross the boundary
+    // for one re-check, never to extend single mode until a peak passes.
+    scenario="late_noisy";
+    for(bool repeat : {false,true}) {
+        Pair p;
+        p.a.continuous=p.b.continuous=repeat;
+        p.withdraw=event;
+        p.silence_blocks=3738;
+        const auto back=event+p.silence_blocks;
+        bool pending=false, expired=false;
+        for(at=0;at<back+3300;++at) {
+            if(at==event)
+                require(p.a.sink.applied!=audio::Block{} && p.b.sink.applied!=audio::Block{},"missing first run");
+            if(at==back) p.noise=.12*std::sqrt(.6);  // 10 dB single tone
+            p.step();
+            if(at<back) continue;
+            auto& g=p.a.guard;
+            pending|=std::strcmp(g.reason(),"peak_check")==0 && g.mode()==(repeat?Mode::Waiting:Mode::Recur);
+            expired|=std::strcmp(g.reason(),"expired")==0 && g.mode()==Mode::Listening;
+            if(!repeat || !g.estimate().confirmed())
+                require(!p.a.out.ticket.enable && p.a.sink.applied==audio::Block{} &&
+                        p.b.sink.applied==audio::Block{},"unverified return");
+        }
+        require(pending && expired!=repeat,"missed late recheck");
+        require(p.a.guard.mode()==(repeat?Mode::Controlling:Mode::Listening) &&
+                (p.a.sink.applied!=audio::Block{})==repeat,"wrong return policy");
     }
 }
 
@@ -893,6 +927,7 @@ int main() {
         action_feedback();
         cold_competition();
         changing_conditions();
+        noisy_return();
         withdrawal_phases();
         competing_tones();
         contaminated_probes();
