@@ -195,11 +195,19 @@ function validQuietWait(s) {
   }
 }
 
+function matchingBuild(s) {
+  // A first response can contradict its own board or exit keys. Compare
+  // known build prefixes only, keeping older version formats readable.
+  if (s.variant==='Launcher' && s.target) return false;
+  const prefix=s.variant==='Launcher'?'lnc-':s.board==='Cardputer ADV'?'adv-':'a16-';
+  return [s.version,s.target].every(v=>!/^(adv|lnc|a16)-/i.test(v) || v.slice(0,4).toLowerCase()===prefix);
+}
+
 function validState(s) {
   return s && typeof s.mode==='string' && Object.hasOwn(modes,s.mode) &&
     (s.board==='Cardputer ADV' || (s.board==='AtomS3R V1B + A166' && s.variant==='Standalone')) &&
     ['Standalone','Launcher'].includes(s.variant) &&
-    [s.version,s.reason,s.target].every(v=>typeof v==='string') &&
+    [s.version,s.reason,s.target].every(v=>typeof v==='string') && matchingBuild(s) &&
     [s.valid,s.output,s.cal,s.pending,s.single,s.external,s.candidate].every(v=>typeof v==='boolean') &&
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&

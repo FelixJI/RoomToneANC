@@ -35,7 +35,7 @@ async function replay(browser,width,failedUpload=false) {
   const uploading=new Promise(resolve=>{finishUpload=resolve;});
   let offline=false, delay=false, sendLate, signalHeld;
   const held = new Promise(resolve=>{signalHeld=resolve;});
-  const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:'lnc-'+'X'.repeat(27),
+  const s={board:'Cardputer ADV',variant:width<500?'Launcher':'Standalone',version:(width<500?'lnc-':'adv-')+'X'.repeat(27),
     single:false,current:4,pending:false,target:'',external:false,candidate:true,prominence:12.5,remaining:0,
     mode:'listen',cal:true,output:false,valid:true,hz:99.6,db:-26,confidence:.97,
     events:3,duration:28,candidateOnly:8,drops:0,faults:0,limit:0,reason:'ok',
@@ -79,8 +79,17 @@ async function replay(browser,width,failedUpload=false) {
   });
   page.setDefaultTimeout(5500);
   await page.goto('https://room.test/');
+  const good={...s};
+  Object.assign(s,{mode:'wait',reason:'wait',candidate:false,valid:false,afterQuiet:true},
+                width<500?{target:'adv-update'}:{version:failedUpload?'a16-test':'LNC-fixture'});
   await page.fill('#code',pin);
   await page.click('#pair button');
+  await page.waitForSelector('#stale');
+  assert.equal(await page.textContent('#mode'),'状态未知');
+  assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
+  assert(await page.isDisabled('[data-cmd=cancel]') && await page.isEnabled('[data-cmd=stop]'));
+  Object.assign(s,good);
+  delete s.afterQuiet;
   await page.waitForSelector('#freq path',{state:'attached'});
   assert.equal(await page.locator('#level path').count(),15);
   assert.equal(await page.textContent('#peak'),'12.5 dB');
@@ -502,12 +511,12 @@ async function delayedReplies(browser) {
   assert.match(await page.textContent('#source'),/候选/);
   assert(await button('cancel').isEnabled());
   assert.match(await page.textContent('#exit'),/Esc.*取消等待/);
-  Object.assign(s,{variant:'Launcher',reason:'peak_check',target:''});
+  Object.assign(s,{variant:'Launcher',version:'lnc-test',reason:'peak_check',target:''});
   await page.waitForSelector('#stale');
   assert.doesNotMatch(await page.textContent('#exit'),/取消等待|锁止/);
   assert(await button('cancel').isDisabled());
   await visibleStop();
-  Object.assign(s,{variant:'Standalone',target:'adv-update',mode:'control',valid:true,output:true,external:true,reason:'control'});
+  Object.assign(s,{variant:'Standalone',version:'adv-test',target:'adv-update',mode:'control',valid:true,output:true,external:true,reason:'control'});
   await page.locator('#mode').filter({hasText:'单次 · 控制'}).waitFor();
   // Reject a mixed exclusive/active response even after requesting maintenance.
   Object.assign(s,{mode:'listen',output:false,reason:'ok',single:false,external:false});
@@ -589,7 +598,8 @@ async function delayedReplies(browser) {
   await page.locator('#reason').filter({hasText:'等待符合'}).waitFor();
   const waiting={...s};
   for (const bad of [{afterQuiet:1},{single:true},{cal:false},{mode:'withdraw',reason:'source_lost'},
-                     {board:'Cardputer ADV'},{board:'Cardputer ADV',afterQuiet:false},{version:'a16-other'},
+                     {board:'Cardputer ADV',version:'ADV-test'},{board:'Cardputer ADV',version:'adv-test',afterQuiet:false},
+                     {version:'a16-other'},{target:'ADV-other'},
                      {remaining:3},{reason:'frequency'},{reason:'recheck'},
                      {reason:'ambiguous',valid:true,candidate:true,hz:93},{reason:'quiet',valid:true,hz:93},
                      {reason:'frequency',valid:true,hz:93}]) {
@@ -605,8 +615,10 @@ async function delayedReplies(browser) {
   await page.waitForSelector('#stale');
   assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
   offline=false;
+  await paused.waitFor();
+  await visibleStop();
   s.afterQuiet=false;
-  await page.locator('#explain').filter({hasText:'持续等待中'}).waitFor();
+  await page.locator('#explain').filter({hasText:/^持续等待中/}).waitFor();
   assert.doesNotMatch(await page.textContent('#explain'),/已撤出/);
   Object.assign(s,priorWait,{mode:'recur',single:true,remaining:7});
   await page.locator('#explain').filter({hasText:'7 秒'}).waitFor();

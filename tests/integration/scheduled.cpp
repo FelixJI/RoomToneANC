@@ -362,10 +362,11 @@ void operating_band() {
     }
 }
 
-// After a network loss the new session cannot have observed the short
-// withdrawal. Re-arm without restarting or changing the detector counters.
-void repeat_memory() {
-    scenario="repeat after quiet";
+// A phone can miss the entire withdrawal between two reads. Also start
+// a fresh service session in the fixture to rule out browser-side memory.
+// Device link loss closes the real station. Its setup requires Listening.
+void repeat_memory(bool fresh_session) {
+    scenario=fresh_session ? "repeat with new service session" : "repeat after phone read gap";
     at=0;
     System s;
     s.frequency=93;
@@ -375,8 +376,8 @@ void repeat_memory() {
     bool controlled=false, withdrew=false;
     std::string panel;
     for (;at<=end;++at) {
-        if (at==80 || at==event+1300) s.connect();
-        if (at==event-8) s.disconnect();
+        if (at==80 || (fresh_session && at==event+1300)) s.connect();
+        if (fresh_session && at==event-8) s.disconnect();
         if (at==seen+1) {
             web::Response reply{};
             s.site.handle({"POST","/command",origin,s.token,"1","cancel",true},at*block,reply);
@@ -386,6 +387,12 @@ void repeat_memory() {
         s.missing=at>=event;
         s.step();
         const auto state=s.guard.snapshot();
+        if (at==event-100) {
+            web::Response reply{};
+            s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+            require(reply.code==200 && std::strstr(reply.body,R"("mode":"control")") &&
+                    std::strstr(reply.body,R"("afterQuiet":false)"),"bad initial read");
+        }
         if (at==event-1) controlled=state.mode==Mode::Controlling && s.sink.applied!=audio::Block{};
         if (state.mode==Mode::Withdraw) withdrew=true;
         if (s.out.draw && s.out.frame.lit) panel=ui::render(s.out.frame).lines;
@@ -982,7 +989,8 @@ int main(int argc,char** argv) {
     withdrawal_exit();
     recurrence_boundary();
     operating_band();
-    repeat_memory();
+    repeat_memory(false);
+    repeat_memory(true);
     changed_carrier();
 #if ROOMTONE_cardputer_adv
     dark_exit();
