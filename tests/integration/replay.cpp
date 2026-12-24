@@ -441,7 +441,8 @@ void interrupted_return() {
     // interruption and repeated resets masked by a coherent background.
     struct Detune {
         unsigned early, start, count;
-        double offset, alternating=0, beat=0, overtone=0;
+        double offset, alternating=0, beat=0, overtone=0, high=1000;
+        bool centered=false, continuous=false;
     };
     for(auto c : {Detune{125,end-1,1,.5,0},Detune{1,end+625,1,.5,.0033},
                   Detune{30,end-30,30,.1,0,.00022},Detune{1,end+718,30,.1,0,.00022},
@@ -451,17 +452,26 @@ void interrupted_return() {
                   Detune{1,end+718,30,.06,0,.00036},
                   // The last block before enable, with a background
                   // that cancels in 1 ms averages but not in raw pairs.
-                  Detune{1,end+748,1,.5,0,0,.0014}}) {
+                  Detune{1,end+748,1,.5,0,0,.0014},
+                  // A new high-frequency background can enlarge the
+                  // fit residuals without increasing the allowed detuning.
+                  Detune{1,end+748,1,.06,0,0,.0002,7200},
+                  Detune{1,end+748,1,.1,0,0,.0014,7600,true},
+                  Detune{1,end+748,1,.06,0,0,.0002,7200,false,true}}) {
         scenario="local detuning "+std::to_string(c.offset)+" at "+std::to_string(c.start);
         reject_return(c.early,[&](Pair& p) {
-            if(at<c.start || at>=c.start+c.count) return p.step();
+            if(at<(c.continuous?end-c.early:c.start) || at>=c.start+c.count) return p.step();
+            const double offset=at<c.start?0:c.offset;
             audio::Block x{};
             for(unsigned i=0;i<block;++i) {
                 const double t=(double(at)*block+i-end*block)/audio::rate;
+                const double overtone=c.centered
+                    ?std::sin(simulation::tau*(i-63.5)*c.high/audio::rate)
+                    :std::cos(simulation::tau*(c.continuous?t:i/double(audio::rate))*c.high);
                 const double noise=c.beat*std::cos(.7+simulation::tau*(225*t+1./256))+
-                                   c.overtone*std::cos(simulation::tau*i/16)+
+                                   c.overtone*overtone+
                                    (i%2?-c.alternating:c.alternating);
-                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+c.offset*(i-63.5)/audio::rate))+noise);
+                x[i]=float(.12*std::cos(.7+simulation::tau*(tone*t+offset*(i-63.5)/audio::rate))+noise);
             }
             p.step(Fault::none,true,&x);
         });

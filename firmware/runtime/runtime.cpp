@@ -34,11 +34,11 @@ static_assert(block % group == 0 && lag % group == 0);
 // Use 1 ms sums on the first lag, 0.5 ms sums on the longer
 // lag to keep at least four observations. At each spacing evaluate
 // the residual on exactly the same sums that provided the estimate.
-template<unsigned distance>
-LagFit measure_lag(const Sums& x) {
+template<unsigned distance, std::size_t size>
+LagFit measure_lag(const std::array<double, size>& x) {
     constexpr unsigned d = distance / group;
     constexpr unsigned width = distance == lag ? 2 : 1;
-    static_assert(Sums{}.size() >= 2 * d + width + 3);
+    static_assert(size >= 2 * d + width + 3);
     auto value = [&](unsigned i) { return width == 1 ? x[i] : x[i] + x[i+1]; };
     double cross = 0, energy = 0, side_power = 0;
     for (unsigned i = d; i + d + width <= x.size(); ++i) {
@@ -89,6 +89,20 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     for (unsigned i = 0; i < block; ++i) sums[i / group] += x[i];
     const auto fit = measure_lag<lag>(sums);
     const auto extra = measure_lag<longer>(sums);
+    // High-frequency background can inflate both residuals. Recheck
+    // the primary lag after eight adjacent-pair averages. Convolving
+    // [1,8,28,56,70,56,28,8,1] with an eight-sample box gives the
+    // symmetric weights below. The common scale cancels in the fit.
+    // The same recurrence holds, with no padding at block boundaries.
+    static_assert(group == 8);
+    constexpr unsigned weight[group] = {1, 9, 37, 93, 163, 219, 247, 255};
+    std::array<double, block / group - 1> smooth{};
+    for (unsigned k = 0; k < smooth.size(); ++k) {
+        const unsigned base = k * group;
+        for (unsigned i = 0; i < group; ++i)
+            smooth[k] += weight[i] * (double(x[base+i]) + x[base+2*group-1-i]);
+    }
+    const auto filtered = measure_lag<lag>(smooth);
     // Compare residuals with fine changes in the same 1 ms sums.
     // A background that cancels in these sums must not enlarge the
     // noise allowance. The third difference of a moving sum equals
@@ -103,7 +117,8 @@ void Worker::Prefix::observe(const Ticket& t, const audio::Block& x, IQ z, doubl
     if (closed) ++later_blocks;
     auto matches = [&](Reference& ref) {
         if (!fit.consistent(ref.primary, ref.limit) ||
-            !extra.consistent(ref.secondary, ref.secondary_limit)) return false;
+            !extra.consistent(ref.secondary, ref.secondary_limit) ||
+            !filtered.consistent(ref.primary, ref.limit)) return false;
         if (!closed) return true;
         // No allowance for noise in either cumulative RMS comparison.
         const double delta = fit.cosine - ref.primary;
