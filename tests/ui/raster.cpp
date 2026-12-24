@@ -31,10 +31,28 @@ void guidance(Board& board, bool atom) {
             assert(std::strstr(text.lines,cue));
             assert(!std::strstr(text.lines,atom?"Esc":"Screen key"));
             assert(!std::strstr(text.lines,"Control paused"));
+            if (mode==ui::Mode::Waiting) assert(std::strstr(text.lines,"May auto-start"));
+            if (mode==ui::Mode::Recur) assert(std::strstr(text.lines,"Recur 30s once\nMay auto-resume"));
             if (mode==ui::Mode::Controlling || mode==ui::Mode::Withdraw)
                 assert(std::strstr(text.lines,single?"once":"repeat"));
             assert(ui::raster(text.lines,atom?128:240,atom?128:135,
                               [](unsigned,const auto*,unsigned){return true;}));
+            if (mode==ui::Mode::Recur && single) {
+                frame.status.remaining=0;
+                using Check=ui::DeadlineCheck;
+                for (Check check : {Check::Unmatched,Check::Checking,Check::Late}) {
+                    frame.status.deadline_check=check;
+                    const bool eligible=check==Check::Checking;
+                    auto expired=ui::render(frame);
+                    web::show_pin(frame,expired,10000001);
+                    assert(std::strstr(expired.lines,eligible?"May auto-resume":"No auto-resume"));
+                    assert(std::strstr(expired.lines,"Recur 0s once") && std::strstr(expired.lines,cue));
+                    assert(bool(std::strstr(expired.lines,"Recheck too late"))==(check==Check::Late));
+                    assert(std::strstr(expired.lines,"Pair 10000000"));
+                    assert(ui::raster(expired.lines,atom?128:240,atom?128:135,
+                                      [](unsigned,const auto*,unsigned){return true;}));
+                }
+            }
             if (mode==ui::Mode::Waiting && !single) {
                 state.remaining=0;
                 state.calibrated=state.valid=state.after_quiet=true;
@@ -47,15 +65,34 @@ void guidance(Board& board, bool atom) {
                 auto paused=ui::render(frame);
                 web::show_pin(frame,paused,10000001);
                 assert(std::strstr(paused.lines,"Wait repeat\nControl paused\nSignal was low\nMay auto-resume"));
-                assert(std::strstr(paused.lines,"frequency") && std::strstr(paused.lines,cue));
+                assert(std::strstr(paused.lines,"Cal Hz mismatch") && std::strstr(paused.lines,cue));
+                assert(std::strstr(paused.lines,"Cal set Peak locked"));
                 assert(std::strstr(paused.lines,"Pair 10000000"));
                 assert(ui::raster(paused.lines,atom?128:240,atom?128:135,
                                   [](unsigned,const auto*,unsigned){return true;}));
                 assert(!std::strcmp(ui::render(frame,frame.sampled+16000).lines,"Stale"));
+                frame.status.reason="low_cal";
+                auto weak=ui::render(frame);
+                web::show_pin(frame,weak,10000001);
+                assert(std::strstr(weak.lines,"Below trigger") && std::strstr(weak.lines,"Cal set Hz mismatch"));
+                assert(std::strstr(weak.lines,cue) && std::strstr(weak.lines,"Pair 10000000"));
+                assert(ui::raster(weak.lines,atom?128:240,atom?128:135,
+                                  [](unsigned,const auto*,unsigned){return true;}));
                 frame.status.relative_db=frame.status.prominence_db=1e30f;
                 const auto overflow=ui::render(frame);
                 assert(std::strstr(overflow.lines,"Check reading") && std::strstr(overflow.lines,cue));
                 assert(!std::strstr(overflow.lines,"110.00 Hz"));
+                frame.status.valid=false;
+                frame.status.candidate=true;
+                for (const char* why : {"weak_tone","out_of_band","stabilizing","ambiguous","peak_check","retry_peak","low_check","low_peaks"}) {
+                    frame.status.reason=why;
+                    auto pending=ui::render(frame);
+                    web::show_pin(frame,pending,10000001);
+                    assert(std::strstr(pending.lines,"-- Hz") && std::strstr(pending.lines,"Pair 10000000"));
+                    assert(std::strstr(pending.lines,cue) && std::strstr(pending.lines,"May auto-resume"));
+                    assert(ui::raster(pending.lines,atom?128:240,atom?128:135,
+                                      [](unsigned,const auto*,unsigned){return true;}));
+                }
             }
         }
     }

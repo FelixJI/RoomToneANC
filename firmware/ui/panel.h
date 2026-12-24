@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 #include "trends.h"
 
 namespace ui {
@@ -16,6 +17,9 @@ struct Event {
     Sample sample;
 };
 
+// A display-only decision at zero seconds, never a control request.
+enum class DeadlineCheck : std::uint8_t { Unmatched, Checking, Late };
+
 struct Status {
     Mode mode = Mode::Muted;
     float hz = 0, prominence_db = 0, confidence = 0;
@@ -23,6 +27,7 @@ struct Status {
     std::uint32_t drops = 0;
     const char* reason = "";  // static string, including rejection or stop cause
     bool single{}, calibrated{}, candidate{}, valid{}, external{}, verifying{}, after_quiet{};
+    DeadlineCheck deadline_check{};
     unsigned remaining{}, age{};
     Summary summary{};
     Point past{};
@@ -205,19 +210,63 @@ inline Text render(const Frame& frame) {
     const bool shown = used > 0 && unsigned(used) < sizeof data;
     char window[24] = "";
     if (s.mode == Mode::Recur) std::snprintf(window, sizeof window, " %us once", s.remaining);
-    const auto message = s.after_quiet && frame.choice == Choice::Status
-        ? "Control paused\nSignal was low\nMay auto-resume" : outcome(frame);
+    const char* message = outcome(frame);
+    if (frame.choice == Choice::Status) {
+        if (s.after_quiet) message = "Control paused\nSignal was low\nMay auto-resume";
+        else if (!message && s.mode == Mode::Waiting) message = "May auto-start";
+        else if (!message && s.mode == Mode::Recur && s.remaining) message = "May auto-resume";
+        else if (s.mode == Mode::Recur && !s.remaining)
+            message = s.deadline_check == DeadlineCheck::Checking ? "Still checking\nMay auto-resume" :
+                      s.deadline_check == DeadlineCheck::Late ? "Recheck too late\nNo auto-resume" :
+                      "Window ended\nNo auto-resume";
+    }
+    const bool waiting = s.mode == Mode::Waiting || s.mode == Mode::Recur;
+    const std::string_view why = reason;
+    const bool below = waiting && (why == "low_level" || why == "low_cal" || why == "low_event" ||
+                                    why == "low_check" || why == "low_peaks");
+    const bool mismatch = s.calibrated && (why == "frequency" || why == "cal_frequency" || why == "low_cal");
+    const bool check_cal = s.calibrated && s.mode == Mode::Listening &&
+                           (why == "expired" || why == "cancel" || why == "listen");
+    const char* cause = reason;
+    if (why == "ok") cause = "Tone detected";
+    else if (why == "peak_check") cause = "Checking peaks";
+    else if (why == "ambiguous") cause = "Unclear peak";
+    else if (below) cause = "Below trigger";
+    else if (mismatch) cause = "Cal Hz mismatch";
+    else if (why == "event_frequency") cause = "Prior Hz differ";
+    else if (waiting) {
+        if (why == "warmup") cause = "Need samples";
+        else if (why == "retry_peak") cause = "Peak was unclear";
+        else if (why == "retry_range") cause = "Was out of band";
+        else if (why == "retry_unstable") cause = "Was unstable";
+        else if (why == "retry_ambiguous") cause = "Was ambiguous";
+        else if (why == "weak_tone") cause = "Weak in band";
+        else if (why == "low_prominence") cause = "Peak not clear";
+        else if (why == "unstable") cause = "Peak unstable";
+        else if (why == "out_of_band") cause = "Peak out of band";
+        else if (why == "stabilizing") cause = "Checking lock";
+        else if (why == "silence") cause = "No band signal";
+    }
+    const char* peak = shown ? "Peak locked" : s.valid ? "Check reading" : s.candidate ? "Candidate" : "--";
+    if (shown && below && why == "low_cal") peak = "Hz mismatch";
+    if (shown && below && why == "low_event") peak = "Not prior Hz";
+    if (waiting && s.candidate && !s.valid) {
+        if (why == "low_peaks") peak = "Checking peaks";
+        else if (why == "low_check") peak = "Checking lock";
+        else if (why.substr(0,6) == "retry_") peak = "Sampling again";
+        else if (why == "warmup" || why == "weak_tone" || why == "silence") peak = "Level only";
+        else if (why == "low_prominence" || why == "unstable" || why == "out_of_band" || why == "ambiguous")
+            peak = "No lock";
+        else peak = "Candidate only";
+    }
     char candidates[24] = "";
     if (s.mode == Mode::Listening && frame.choice == Choice::Status && !message)
         std::snprintf(candidates, sizeof candidates, "\nCand only %ss", DisplaySeconds(a.candidate_only).text);
     std::snprintf(text.lines, sizeof text.lines,
                   "%s%s\n%s%s\n%.16s\n%s\nCal %s %s\nLock runs %s%s\nDrop %s Fault %s%s",
                   mode, window, message ? "" : "> ", message ? message : action,
-                  std::strcmp(reason, "ok") == 0 ? "Tone detected" :
-                  std::strcmp(reason, "peak_check") == 0 ? "Checking peaks" :
-                  std::strcmp(reason, "ambiguous") == 0 ? "Unclear peak" : reason,
-                  shown ? data : "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --", s.calibrated ? "Y" : "N",
-                  shown ? "Peak locked" : s.valid ? "Check reading" : s.candidate ? "Candidate" : "--",
+                  cause, shown ? data : "-- Hz\nMic -- dBFS\nPeak -- dB\nConf --",
+                  mismatch || check_cal ? "set" : s.calibrated ? "Y" : "N", peak,
                   events.text, candidates,
                   drops.text, faults.text, next_step(frame));
     return text;

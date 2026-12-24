@@ -2,6 +2,7 @@
 const el = id => document.getElementById(id);
 const show = (id, text) => { el(id).textContent = text; };
 const bandLow = 90, bandHigh = 110;
+const recurrenceSeconds = 30;
 const inBand = hz => Number.isFinite(hz) && hz >= bandLow && hz <= bandHigh;
 const modes = {muted:'静音自检',listen:'仅监听',calibrate:'校准',control:'控制',locked:'保护锁止',
                wait:'等待',withdraw:'撤出',recur:'复现窗口'};
@@ -25,10 +26,16 @@ function graph(id, history, axis, low, high) {
 }
 
 const reasons = {
-  warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'目标信号太弱',
+  warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'带内信号太弱',
   low_prominence:'主峰与背景不够分明', ambiguous:'证据不足，无法确认唯一主峰',
   unstable:'主频还不稳定', out_of_band:`主峰超出 ${bandLow}–${bandHigh} Hz`, stabilizing:'正在确认稳定性',
   peak_check:'正在排查相近双音', ok:'已锁定主峰', uncalibrated:'缺少有效校准', frequency:'主频与校准不匹配',
+  retry_peak:'上轮主峰不突出，正在重新采样', retry_range:'上轮主峰超出范围，正在重新采样',
+  retry_unstable:'上轮主频不稳，正在重新采样', retry_ambiguous:'上轮无法确认单峰，正在重新采样',
+  cal_frequency:'主频与校准不匹配', event_frequency:'主频与上次控制频率不符',
+  low_level:'当前幅度未过初筛，保持静音', low_cal:'幅度未过初筛，主峰与校准不符',
+  low_event:'幅度未过初筛，主峰与上次控制频率不符',
+  low_check:'幅度未过初筛，仍在检查主峰', low_peaks:'幅度未过初筛，正在排查相近双音',
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
   source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
@@ -58,7 +65,7 @@ function outcomeText(s) {
   const mode=s.outcome==='continuous_no_cal' || s.outcome==='continuous_frequency'?'持续':'单次';
   switch (s.outcome) {
     case 'cal_no_peak':
-      return '校准未启动。确认时没有锁定主峰。'+(s.verifying?'请等复核完成。':s.cal?'原校准仍有效。':s.valid?'请核对当前主频。':'请先等主峰稳定。');
+      return '校准未启动。确认时没有锁定主峰。'+(s.verifying?'请等复核完成。':s.reason==='frequency'?'原校准与当前主频不匹配。':s.cal?'原校准仍有效。':s.valid?'请核对当前主频。':'请先等主峰稳定。');
     case 'single_no_cal': case 'continuous_no_cal':
       return mode+'未启动。'+(s.cal?'确认时校准尚未完成。现在已就绪，需要时请重新选择。':
         s.verifying?'校准仍在复核，请稍候。':'确认时没有有效校准，请先在本机核对。');
@@ -105,19 +112,27 @@ function explain(s) {
   if (s.mode==='calibrate') return '校准可能有短暂探测输出。异常时立即按本机键停止。';
   if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
   if (s.mode==='withdraw') return '正在撤出并复核停声。若仍有异常声音，立即用本机键停止。';
-  if (s.afterQuiet) {
-    const check=s.reason==='frequency'?'可取消后核对主频与校准。':
-      s.reason==='peak_check'?'仍在分辨主峰，暂不输出。':'';
-    return '信号曾减弱，已撤出控制。'+check+'持续等待中，复核通过后可能自动渐入，可随时取消。';
+  if (s.mode==='recur') {
+    if (s.remaining>0)
+      return '单次复现窗口还剩 '+s.remaining+' 秒。同频复核通过后可能自动渐入，可随时取消。';
+    if (!s.candidate || belowTrigger.includes(s.reason) || (s.valid && s.reason==='recur'))
+      return s.deadlineCheck==='unmatched'
+        ? '单次复现窗口已到期，不再接受新候选。本次不会恢复控制，可随时取消。'
+        : '单次复现窗口已到期，不再接受新候选。可随时取消。';
+    if (s.deadlineCheck==='late')
+      return '截止前同频检查通过，但已来不及完成静音复核。本次不会恢复控制，可随时取消。';
+    if (s.deadlineCheck==='unmatched')
+      return '复现窗口已到期，截止前同频证据不足。仅继续静音复核，本次不会恢复控制，可随时取消。';
+    if (s.deadlineCheck==='checking')
+      return '复现窗口已到期，截止前同频检查通过。静音复核通过后可能自动渐入，可随时取消。';
+    return '复现窗口已到期，仅截止前的候选可继续静音复核。能否恢复还要看截止前同频证据，可随时取消。';
   }
-  if (['recur','wait'].includes(s.mode) && s.reason==='frequency')
-    return '主频与校准不匹配，保持等待。可随时取消，回到监听核对配置与频率。';
-  if (s.mode==='wait' && s.reason==='peak_check')
-    return '已听到候选音。噪声下需要更久才能分辨，暂不输出。通过复核后可能自动渐入，可随时取消。';
-  if (s.mode==='recur') return s.remaining>0
-    ? '单次已停声，复现窗口还剩 '+s.remaining+' 秒。复现后须重新锁定，可随时取消。'
-    : '复现窗口已到期，仅允许已开始的候选完成复核。可随时取消。';
-  if (s.mode==='wait') return (s.single?'单次已就绪。':'持续等待中。')+'稳定复核通过后可能自动渐入，可随时取消。';
+  if (s.mode==='wait') {
+    const history=s.afterQuiet?'信号曾减弱，已撤出控制。':'';
+    const check=s.reason==='frequency' || s.reason==='low_cal'?'可取消后核对主频与校准。':
+      s.reason==='peak_check'?'仍在分辨主峰，暂不输出。':'';
+    return history+check+(s.single?'单次已就绪。':'持续等待中。')+'复核通过后可能自动渐入，可随时取消。';
+  }
   if (s.reason==='frequency') return '保持仅监听。在本机核对当前配置与校准频率。';
   if (s.pending) return '设备正在等待本机确认。请核对动作与设备，不确定时按取消。';
   if (checkingCalibration(s)) return '校准探测已结束，正在静音复核。请等待结果，无需再次探测。';
@@ -141,7 +156,45 @@ function clearReadings() {
   for (const id of ['freq','level']) el(id).replaceChildren();
 }
 
+const belowTrigger=['low_level','low_cal','low_event','low_check','low_peaks'];
+const levelOnly=['warmup','weak_tone','silence','retry_peak','retry_range','retry_unstable','retry_ambiguous'];
+const waitingDetector=[...levelOnly,'low_prominence','out_of_band','unstable','stabilizing'];
+
+function sourceText(s,waiting) {
+  if (belowTrigger.includes(s.reason)) return s.valid?'最近锁定的麦克风主频':'主峰未确认';
+  if (s.valid) return s.external?'推定外源主频':'麦克风主频';
+  if (!s.candidate) return '尚无锁定读数';
+  if (waiting && levelOnly.includes(s.reason)) return '仅过幅度初筛 · 主峰未确认';
+  if (waiting && ['wait','recur'].includes(s.reason)) return '候选信号 · 主峰未确认';
+  if (['low_prominence','out_of_band','unstable','ambiguous'].includes(s.reason)) return '主峰未确认';
+  return '候选主峰 · 复核中';
+}
+
+function calibrationText(s) {
+  if (!s.cal) return checkingCalibration(s)?'复核中':'无效';
+  if (!s.valid && ['wait','recur'].includes(s.mode)) return '已有，待锁定';
+  if (s.reason==='low_level' || s.reason==='low_event') return '与最近主峰相符';
+  if (s.reason==='low_cal') return '已有，与最近主峰不符';
+  if (s.reason==='event_frequency') return '与当前主频相符';
+  if (['cancel','expired','listen'].includes(s.reason) ||
+      (s.valid && ['wait','recur'].includes(s.reason))) return '已有，待核对';
+  if (s.reason==='frequency' && s.mode==='recur') return '已有，待核对';
+  if (s.reason==='frequency' || s.reason==='cal_frequency') return '已有，当前不适用';
+  return '有效';
+}
+
 function showState(s) {
+  // At the deadline older firmware could still report the spectrum
+  // preceding a fresh trigger. Preserve cancellation and the mode,
+  // never attribute that old lock or mismatch to the new candidate.
+  const oldLock=s.mode==='recur' && !s.remaining && s.deadlineCheck===undefined &&
+    s.valid && ['frequency','recur'].includes(s.reason);
+  // On older builds expiry or cancellation can discard the run
+  // before clearing its last peak. A new session can also receive
+  // "listen" in place of that instantaneous exit reason.
+  const ended=s.mode==='listen' && ['expired','cancel','listen'].includes(s.reason) &&
+    (s.valid || s.candidate);
+  if (oldLock || ended) s={...s,valid:false,candidate:!ended,current:null};
   const atom=s.board==='AtomS3R V1B + A166';
   const launcher=s.variant==='Launcher';
   const waiting=['wait','recur'].includes(s.mode);
@@ -152,14 +205,17 @@ function showState(s) {
   const kind=['control','wait','withdraw','recur'].includes(s.mode) ? (s.single?'单次 · ':'持续 · '):'';
   show('mode',kind+modes[s.mode]);
   show('raw',s.reason || '—');
-  show('reason',s.afterQuiet && s.reason==='quiet'?'停声复核完成':
+  // Older snapshots use one code for both recurrence references.
+  show('reason',oldLock?'正核对截止前的候选，当前主峰未知':
+    s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
+    s.afterQuiet && s.reason==='quiet'?'停声复核完成':
     s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因');
   show('explain',explain(s));
   el('desk').toggleAttribute('data-alert',s.mode==='locked');
   show('output',s.output?'是':'否');
-  show('cal',s.cal?'有效':checkingCalibration(s)?'复核中':'无效');
+  show('cal',oldLock?'已有，待核对':calibrationText(s));
   show('hz',s.valid?s.hz.toFixed(2)+' Hz':'—');
-  show('source',s.valid?(s.external?'推定外源主频':'麦克风主频'):s.candidate?'候选主峰 · 复核中':'尚无锁定读数');
+  show('source',oldLock || ended?'上段读数未沿用':sourceText(s,waiting));
   show('db',s.valid?s.db.toFixed(1)+' dBFS':'—');
   show('confidence',s.valid?Math.round(s.confidence*100)+'%':'—');
   show('peak',s.valid && Number.isFinite(s.prominence)?s.prominence.toFixed(1)+' dB':'—');
@@ -178,27 +234,75 @@ function showState(s) {
     '单次和持续须在本机限时确认。'+(atom?'看清选项后另长按屏幕键 800 毫秒。':'看清选项后另按 Enter。'));
 }
 
-function validQuietWait(s) {
-  // Old versions do not report a withdrawal. Never infer one from the
-  // number of locks, elapsed time, or a previous connection.
-  if (s.afterQuiet===undefined || s.afterQuiet===false) return true;
-  if (s.afterQuiet!==true || s.mode!=='wait' || s.single || !s.cal || s.output ||
-      s.external || s.pending || s.remaining || s.outcome!==undefined ||
-      (s.verifying!==undefined && s.verifying!==false)) return false;
-  // A new lock may be just one block. Each ended lock needs one block,
-  // and at least one ended lock also spans the enable tick and its
-  // first successful reply. That tick cannot already report a loss.
+function consistentLocks(s,priorControl) {
+  if (!knownDuration(s.current) || !knownDuration(s.duration) || s.valid!==(s.current>0)) return false;
   const ended=s.events-(s.valid?1:0);
-  if (ended<1 || !knownDuration(s.current) || !knownDuration(s.duration) ||
-      s.valid!==(s.current>0) ||
-      Math.round(s.duration*1000)-Math.round(s.current*1000)<(ended+1)*8) return false;
+  const elapsed=Math.round(s.duration*1000)-Math.round(s.current*1000);
+  // An active lock can be one block old. Each ended lock took at least
+  // one block. Before withdrawal, one also covered enable and its first
+  // successful reply. Counts can contradict a claim, never establish it.
+  if (!ended) return !priorControl && elapsed===0;
+  return ended>0 && elapsed>=(ended+(priorControl?1:0))*8;
+}
+
+function possibleRecurrenceTime(s) {
+  // Withdrawal resets the tracker. The first spectrum takes 1 s and
+  // 40 more 100 ms reports are needed to lock (Tracker::analyze).
+  // Rounded-up seconds give an exclusive upper bound. Past zero a
+  // surviving run is itself limited to 751 blocks, well below 30 s.
+  const upper=Math.min(recurrenceSeconds,recurrenceSeconds+1-s.remaining);
+  if (s.reason==='quiet') return s.remaining===recurrenceSeconds;
+  if (s.valid || ['peak_check','low_peaks','out_of_band','retry_range'].includes(s.reason))
+    return s.current+5<upper;
+  if (['recheck','low_check','stabilizing','ambiguous','low_prominence','unstable',
+       'retry_ambiguous','retry_peak','retry_unstable'].includes(s.reason)) return upper>1;
+  return true;
+}
+
+function validDeadline(s) {
+  // Older firmware did not report the pre-deadline decision.
+  const check=s.deadlineCheck;
+  if (check===undefined) return true;
+  if (s.mode!=='recur' || s.remaining!==0) return false;
+  if (belowTrigger.includes(s.reason) || (s.reason==='recur' && !s.candidate)) return check==='unmatched';
+  if (!s.candidate) return false;
+  // After one second the guard revokes a rejected spectrum. A weak
+  // report clears the tracker and cannot finish a fresh check in time.
+  if (check==='unmatched') return !s.valid && ['warmup','weak_tone','peak_check','recheck'].includes(s.reason);
+  if (check==='late') return ['peak_check','recheck'].includes(s.reason);
+  // A run with time left has at most 749 tracked blocks. Even the
+  // earliest possible lock (block 625) covers at most one second.
+  return check==='checking' && s.current<=1 && ['warmup','peak_check','recheck'].includes(s.reason);
+}
+
+function validWaiting(s) {
+  // Never infer a withdrawal from a previous connection or the lock count.
+  if (s.afterQuiet!==undefined && typeof s.afterQuiet!=='boolean') return false;
+  const recur=s.mode==='recur';
+  if (s.afterQuiet && (s.mode!=='wait' || s.single)) return false;
+  if (recur && !possibleRecurrenceTime(s)) return false;
+  if (!validDeadline(s)) return false;
+  if (!recur && s.mode!=='wait')
+    return !s.reason.startsWith('retry_') && !belowTrigger.includes(s.reason) &&
+      !['event_frequency','cal_frequency'].includes(s.reason);
+  // A confirmed peak cannot fail the tracker's original thresholds.
+  if (s.valid && (s.prominence<10 || s.confidence<.85)) return false;
+  if (!s.cal || s.output || s.external || s.pending || s.outcome!==undefined ||
+      (s.verifying!==undefined && s.verifying!==false) || (recur?!s.single:s.remaining!==0) ||
+      !consistentLocks(s,recur || s.afterQuiet===true)) return false;
   switch (s.reason) {
-    case 'quiet': return !s.candidate && !s.valid;
-    case 'wait': return !s.valid || s.candidate;
-    case 'frequency': return s.candidate && s.valid;
+    case 'quiet': return !s.candidate && !s.valid && (recur || (!s.single && s.afterQuiet!==false));
+    case 'wait': case 'recur': return s.reason===s.mode && (!s.valid || s.candidate);
     case 'recheck': return s.candidate;
+    // Without a level trigger the previous lock may still be visible
+    // for the final block. No new recurrence can start at that point.
+    case 'low_level': case 'low_cal': return s.candidate && s.valid;
+    case 'low_event': return recur && s.candidate && s.valid;
+    case 'frequency': return s.candidate && s.valid;
+    case 'cal_frequency': case 'event_frequency': return recur && s.remaining>0 && s.candidate && s.valid;
+    case 'low_check': case 'low_peaks':
     case 'ambiguous': case 'peak_check': return s.candidate && !s.valid;
-    default: return false;
+    default: return waitingDetector.includes(s.reason) && s.candidate && !s.valid;
   }
 }
 
@@ -219,10 +323,10 @@ function validState(s) {
     [s.events,s.drops,s.faults].every(v=>Number.isInteger(v) && v>=0) &&
     [s.duration,s.current,s.limit].every(v=>Number.isFinite(v) && v>=0) &&
     (s.output ? ['calibrate','control'].includes(s.mode) : s.limit===0) &&
-    validQuietWait(s) && (s.reason!=='ok' || s.valid) &&
+    validWaiting(s) && (s.reason!=='ok' || s.valid) &&
     (s.reason!=='peak_check' || (['listen','wait','recur'].includes(s.mode) && s.candidate && !s.valid && !s.output)) &&
     (!['muted','locked'].includes(s.mode) || (!s.cal && !s.valid)) &&
-    Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=30 &&
+    Number.isInteger(s.remaining) && s.remaining>=0 && s.remaining<=recurrenceSeconds &&
     (!s.valid || (inBand(s.hz) && [s.db,s.confidence,s.prominence].every(Number.isFinite) && s.confidence>=0 && s.confidence<=1)) &&
     Number.isInteger(s.next) && s.next>0 && s.next<=10001 && Array.isArray(s.history) && s.history.length<=16 &&
     s.history.every(point=>point===null || (Array.isArray(point) && point.length===3 &&
@@ -305,6 +409,7 @@ function stale(c) {
   show('link','读数已过期');
   show('candidateOnly','—');
   show('mode','状态未知');
+  show('source','上次读数 · 已过期');
   show('exit',localKeys);
   show('output','未知');
   show('cal','未知');

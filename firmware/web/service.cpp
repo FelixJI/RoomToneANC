@@ -76,13 +76,18 @@ bool Service::encode(Response& out, Clock now) {
     const auto& s = report.state;
     const auto& a = s.summary;
     const bool pending = port_.pending();
+    const char* prefix = "";
+    if (s.mode == ui::Mode::Recur && !s.remaining)
+        prefix = s.deadline_check == ui::DeadlineCheck::Checking ? R"("deadlineCheck":"checking",)" :
+                 s.deadline_check == ui::DeadlineCheck::Late ? R"("deadlineCheck":"late",)" :
+                 R"("deadlineCheck":"unmatched",)";
     const char* modes[] = {"muted","listen","calibrate","control","locked","wait","withdraw","recur"};
     int used = std::snprintf(out.body, sizeof out.body,
         R"({"board":"%s","variant":"%s","version":"%s","mode":"%s","single":%s,"output":%s,)"
         R"("cal":%s,"valid":%s,"hz":%.3f,"db":%.1f,"confidence":%.3f,"events":%llu,"duration":%.3f,)"
         R"("external":%s,"candidate":%s,"prominence":%.1f,"remaining":%u,)"
         R"("candidateOnly":%.3f,"current":%.3f,"drops":%u,"faults":%llu,"limit":%.4f,"reason":"%.24s","pending":%s,"next":%u,"target":"%s",)"
-        R"("verifying":%s,"afterQuiet":%s,"history":[)",
+        R"("verifying":%s,"afterQuiet":%s,%s"history":[)",
         model_.board, model_.launcher ? "Launcher" : "Standalone", model_.version, modes[unsigned(s.mode)],
         s.single?"true":"false", s.output_fraction>0?"true":"false", s.calibrated?"true":"false",
         s.valid?"true":"false", s.hz, s.relative_db, s.confidence, (unsigned long long)a.events,
@@ -90,7 +95,7 @@ bool Service::encode(Response& out, Clock now) {
         s.prominence_db, s.remaining, double(a.candidate_only)/second, double(a.current)/second,
         unsigned(a.drops), (unsigned long long)a.faults,
         s.output_fraction, s.reason, pending?"true":"false",seq_+1,model_.allowed && !model_.launcher ? model_.allowed : "",
-        s.verifying?"true":"false", s.after_quiet?"true":"false");
+        s.verifying?"true":"false", s.after_quiet?"true":"false", prefix);
     if (used < 0 || unsigned(used) >= sizeof out.body) return false;
     for (unsigned i = a.count; i > 0; --i) {
         auto p = report.history[i-1];

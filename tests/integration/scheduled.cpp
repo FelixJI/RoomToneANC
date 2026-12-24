@@ -57,8 +57,8 @@ struct System : Fixture {
     }
     unsigned tasks{}, slots{}, receipts{};
     std::mt19937 noise{6200};
-    double frequency=tone;
-    bool missing{}, gap{}, joined{};
+    double frequency=tone, noise_level=.0002, scale=1;
+    bool missing{}, gap{}, joined{}, faint{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
         [](void* p,unsigned n){static unsigned serial;std::memset(p,++serial,n);return true;}}};
@@ -177,8 +177,9 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=.12*std::cos(simulation::tau*frequency*n/audio::rate+.7)
-                +(double(noise())/4294967296.0-.5)*.0002;
+            const double x=(faint?.005:.12)*scale
+                *std::cos(simulation::tau*frequency*n/audio::rate+.7)
+                +(double(noise())/4294967296.0-.5)*(faint?0.:noise_level);
             sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
         }
         const auto writes=sink.written;
@@ -410,6 +411,192 @@ void repeat_memory(bool fresh_session) {
                 "wrong wait history after reconnect");
     }
     s.stop();
+}
+
+// An amplitude projection can pass even with no usable peak. A recurrence
+// also has a second frequency reference, unlike continuous waiting.
+void waiting_evidence() {
+    struct Case { double first, heard; bool repeat; const char *reason, *cue; bool faint=false; };
+    for (auto c : {Case{93,120,false,"weak_tone","Level only"},
+                   Case{93,200,true,"weak_tone","Level only"},
+                   Case{93,88,true,"retry_peak","Peak was unclear"},
+                   Case{93,112,false,"retry_peak","Peak was unclear"},
+                   Case{93,100,true,"frequency","Cal Hz mismatch"},
+                   Case{93,100,false,"cal_frequency","Cal Hz mismatch"},
+                   Case{92.96,93.04,false,"event_frequency","Prior Hz differ"},
+                   Case{93.04,92.96,false,"event_frequency","Prior Hz differ"},
+                   Case{93,93,false,"low_level","Peak locked",true},
+                   Case{93,100,true,"low_cal","Cal set Hz mismatch",true},
+                   Case{92.96,93.04,false,"low_event","Not prior Hz",true},
+                   Case{92.96,93.04,true,"control","Peak locked"}}) {
+        scenario="waiting evidence "+std::to_string(c.heard);
+        at=0;
+        System s;
+        s.frequency=93;
+        s.continuous=c.repeat;
+        require(s.scheduler.start(),"boot");
+        constexpr unsigned back=event+500;
+        const bool resume=std::string_view(c.reason)=="control";
+        const bool locked=c.heard>=90 && c.heard<=110;
+        std::string panel;
+        unsigned nonzero=0;
+        const unsigned blocks=c.faint?2500:1250;
+        for (;at<back+blocks;++at) {
+            if (at==80) s.connect();
+            if (at==verified) s.frequency=c.first;
+            if (at==back) { s.frequency=c.heard; s.faint=c.faint; }
+            s.missing=at>=event && at<back;
+            s.step();
+            const bool tx=s.sink.applied!=audio::Block{};
+            if (at==event-1) require(tx && s.out.ticket.hz==c.first,"missing initial carrier");
+            if (at<back) continue;
+            require(s.out.ticket.enable==(resume && at==back+750),"wrong restart");
+            if (tx) ++nonzero;
+            if (s.out.draw && s.out.frame.lit) panel=ui::render(s.out.frame).lines;
+        }
+        require(nonzero==(resume?499u:0u) && s.guard.snapshot().grants==1,"output or grant changed");
+        web::Report report{};
+        require(web::port.copy((at-1)*block,report),"missing state");
+        const auto& r=report.state;
+        require(r.mode==(resume?Mode::Controlling:c.repeat?Mode::Waiting:Mode::Recur) &&
+                r.candidate && r.valid==locked && r.after_quiet==(c.repeat && !resume) &&
+                r.remaining==(c.repeat?0u:c.faint?7u:17u),"wrong waiting evidence");
+        require(panel.find(c.cue)!=std::string::npos && (panel.find("-- Hz")==std::string::npos)==locked,
+                "wrong explanation on panel");
+        if (!c.repeat) require(panel.find(c.faint?"Recur 7s once":"Recur 17s once")==0 &&
+                               panel.find("May auto-resume")!=std::string::npos,"lost countdown or restart cue");
+        if (c.faint) require(!s.guard.snapshot().candidate && panel.find("Below trigger")!=std::string::npos,
+                             "locked peak confused with an amplitude trigger");
+        require(std::string_view(r.reason)==c.reason,"wrong published reason");
+        web::Response reply{};
+        s.site.handle({"GET","/state","",s.token,"","",true},(at-1)*block,reply);
+        require(reply.code==200 && std::string_view(reply.body).find(
+                std::string("\"reason\":\"")+c.reason+"\"")!=std::string_view::npos,"wrong phone reason");
+        if (c.heard==100 && !c.faint) {
+            // Align a short break and a 93 Hz return with the next LCD
+            // refresh. The tracker is still reporting the previous 100 Hz.
+            constexpr auto draw=back+1288;
+            for (; at<=draw; ++at) {
+                s.missing=at==draw-2;
+                if (at==draw-1) s.frequency=93;
+                s.step();
+                require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early enable");
+            }
+            const auto& fresh=s.out.frame.status;
+            require(s.out.draw && s.guard.snapshot().candidate==(draw-1)*block &&
+                    s.guard.estimate().confirmed() && s.guard.estimate().hz==100,"missed stale peak fixture");
+            require(!fresh.valid && fresh.candidate && !fresh.summary.current &&
+                    std::strstr(ui::render(s.out.frame).lines,"Level only"),"old lock on new candidate");
+            require(web::port.copy(draw*block,report) && !report.state.valid && !report.state.hz &&
+                    report.state.summary.total==s.guard.summary().total &&
+                    std::string_view(report.state.reason)=="warmup","old lock in published state");
+        }
+        if (c.heard==88 || c.heard==112) {
+            // A new projection must not inherit a rejection from the old one.
+            for (unsigned i=0; i<375; ++i,++at) {
+                s.frequency=93;
+                s.missing=i<130;
+                s.step();
+                if (i>=130 && s.out.draw)
+                    require(!std::strstr(s.out.frame.status.reason,"retry_"),"stale rejection");
+                require(s.sink.applied==audio::Block{},"early return after retry");
+            }
+        }
+        s.stop();
+    }
+    // Align expiry with a draw. All have long-window candidates.
+    // Even with a level trigger, a noisy prefix can only finish its
+    // spectrum silently. A clean one can still pass the recheck.
+    constexpr unsigned end=6741, start=end-recurrence/block;
+    // The first block after a gap can also be the LAST block of
+    // waiting. Revocation must not make the previous 100 Hz current.
+    for (bool cancel : {false,true}) {
+        scenario=cancel?"cancel on retrigger":"expire on retrigger"; at=0;
+        System s; s.frequency=93;
+        require(s.scheduler.start(),"boot");
+        for (;at<=end;++at) {
+            if (at==80) s.connect();
+            if (at==end-1288) s.frequency=100;
+            if (at==end-1) s.frequency=cancel?93:101;
+            if (cancel && at==end) web::port.revoke(false);
+            s.missing=(at>=start && at<end-1288) || at==end-2;
+            s.step();
+            if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
+            if (at>=start+250) require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"restarted");
+        }
+        const auto& frame=s.out.frame;
+        require(s.out.draw && s.guard.estimate().confirmed() && s.guard.estimate().hz==100 &&
+                s.guard.mode()==Mode::Listening && frame.feedback==(cancel?ui::Feedback::Cancelled:ui::Feedback::Expired),
+                "missed exit on old lock");
+        require(!frame.status.valid && !frame.status.candidate && !frame.status.summary.current &&
+                std::strstr(ui::render(frame).lines,"-- Hz"),"old lock on exit");
+        web::Report report{};
+        require(web::port.copy(end*block,report) && report.at==end*block && !report.state.valid &&
+                !report.state.hz && !report.state.candidate && !report.state.summary.current &&
+                report.state.summary.total==s.guard.summary().total &&
+                std::string_view(report.state.reason)==(cancel?"cancel":"expired"),"wrong published exit");
+        s.stop();
+    }
+    // Mild alternating amplitude leaves the prefix intact but can
+    // keep the peak unresolved through the last permitted block.
+    struct Return { unsigned early; bool faint, noisy; double alternating=0; bool rebuild=false; };
+    for (auto c : {Return{200,false,false},Return{200,true,false},
+                   Return{500,false,false},Return{500,false,true},
+                   Return{700,false,false,.00065,true},Return{750,false,false},Return{750,false,false,.0015},
+                   Return{751,false,false,.005},Return{800,false,false,.005}}) {
+        const bool matched=!c.faint && !c.noisy;
+        const bool late=c.early>=751 || c.rebuild, last=c.early==750;
+        const bool eligible=matched && !late;
+        scenario="screen at expiry"; at=0;
+        System s; s.frequency=93;
+        require(s.scheduler.start(),"boot");
+        for (;at<=end+63;++at) {
+            if (at==80) s.connect();
+            if (at==end-c.early) {
+                s.faint=c.faint;
+                if (c.noisy) s.noise_level=.12*std::sqrt(.6);
+                if (last || c.alternating) s.noise_level=0;
+            }
+            if (at>=end-c.early && c.alternating) {
+                const int b=int(at)-int(end-c.early)-1; // tracker starts after the trigger
+                s.scale=1+(at%2?c.alternating:-c.alternating);
+                // A small periodic background and a step after five
+                // seconds revoke a previously confirmed single peak.
+                if (c.rebuild) s.scale=1+((b%2?-c.alternating:c.alternating)+
+                    .0006*std::cos(simulation::tau*10*b/125)+(b>=625?.000625:0));
+            }
+            s.missing=at>=start && at<end-c.early;
+            s.step();
+            if (at==start-1) require(s.sink.applied!=audio::Block{},"missing control");
+            if (at>=start+250 && (!last || at<=end))
+                require(!s.out.ticket.enable && s.sink.applied==audio::Block{},"early restart");
+            if (c.rebuild && at==end-c.early+626)
+                require(s.guard.estimate().confirmed(),"missing initial lock");
+            if (at==end+1) {
+                require(s.out.ticket.enable==last,"lost final restart or enabled too late");
+                if (late && !c.rebuild) require(s.guard.mode()==Mode::Listening,"late check survived");
+            }
+            if (at!=end) continue;
+            web::Report report{};
+            require(s.out.draw && web::port.copy(at*block,report) && report.at==at*block,"expiry not drawn");
+            const auto& r=report.state;
+            require(r.mode==Mode::Recur && !r.remaining && r.candidate && r.valid==(last && !c.alternating) &&
+                    bool(s.guard.snapshot().candidate)==!c.faint,"wrong expiry fixture");
+            require(std::string_view(r.reason)==(c.faint?"low_check":c.alternating?"peak_check":"recheck") &&
+                    bool(std::strstr(ui::render(s.out.frame).lines,"Below trigger"))==c.faint,
+                    "wrong deadline eligibility");
+            require(std::strstr(ui::render(s.out.frame).lines,eligible?"May auto-resume":"No auto-resume"),
+                    "misleading recurrence hint");
+            web::Response reply{};
+            s.site.handle({"GET","/state","",s.token,"","",true},at*block,reply);
+            const char* check=late?R"("deadlineCheck":"late")":eligible?R"("deadlineCheck":"checking")":
+                                   R"("deadlineCheck":"unmatched")";
+            require(reply.code==200 && std::strstr(reply.body,check),"missing deadline evidence");
+        }
+        require(s.guard.mode()==(last?Mode::Controlling:c.faint||late?Mode::Listening:Mode::Recur),
+                "wrong expiry decision");
+        s.stop();
+    }
 }
 
 // Distinguish the time to detect a change from the time to mute
@@ -991,6 +1178,7 @@ int main(int argc,char** argv) {
     operating_band();
     repeat_memory(false);
     repeat_memory(true);
+    waiting_evidence();
     changed_carrier();
 #if ROOMTONE_cardputer_adv
     dark_exit();

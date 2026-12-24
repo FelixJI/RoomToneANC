@@ -247,6 +247,7 @@ class Guard {
     Sample session_ = 1, next_{}, transition_{};
     bool pending_{}, calibrated_{}, release_{};
     bool single_{}, window_match_{};
+    bool saw_lock_{};  // display only, within one uninterrupted recurrence check
     unsigned probe_{}, drops_{}, steady_{}, run_{}, quiet_{}, tail_{};
     unsigned events_{}, grants_{};
     double hz_{}, pursuit_{};
@@ -312,6 +313,8 @@ class Guard {
     }
     bool compatible() const { return compatible(estimate_.hz); }
 
+    static constexpr unsigned last_recheck_block = warmup_blocks + steady_blocks + 1;
+
     // A single event gets one uninterrupted silent check across the
     // deadline. Later samples can only veto the pre-deadline evidence.
     bool within_window(Sample now, const Result& result) {
@@ -329,7 +332,7 @@ class Guard {
         }
         if (window_match_ && !result.continues) return false;
         if (run_ <= warmup_blocks) return true;
-        return run_ <= warmup_blocks + steady_blocks + 1 &&
+        return run_ <= last_recheck_block &&
                roomtone::qualified(estimate_) && compatible() &&
                (window_match_ || !estimate_.confirmed());
     }
@@ -348,6 +351,55 @@ class Guard {
                 : estimate_.reason && !std::strcmp(estimate_.reason, "ambiguous") ? "ambiguous"
                 : calibrated_ && estimate_.valid && !compatible() ? "frequency"
                 : steady_ ? "recheck" : mode_ == Mode::Recur ? "recur" : "wait";
+    }
+
+    // Display only. A rejection can last 100 ms between two 500 ms
+    // frames. Remember why the current uninterrupted check is sampling
+    // again, only until the next spectrum or the end of this run.
+    const char* retry_{};
+    void explain_wait(ui::Status& status, bool present, Mode previous) {
+        const bool waiting = mode_ == Mode::Waiting || mode_ == Mode::Recur;
+        if (!waiting || run_ <= 1 || status.valid || !status.candidate) retry_ = nullptr;
+        // Both a trigger and revocation discard the spectrum on the
+        // NEXT block. Even when expiry or cancellation already cleared
+        // run_, the last observation belongs only in history.
+        const bool ended = mode_ == Mode::Listening &&
+                           (previous == Mode::Waiting || previous == Mode::Recur);
+        if (ended || (waiting && run_ == 1)) {
+            status.valid = false;
+            status.candidate = !ended;
+            status.summary.current = 0;
+            status.hz = status.prominence_db = status.confidence = 0;
+            if (!ended) status.reason = "warmup";
+            return;
+        }
+        if (!waiting || !reason_) return;
+        // A long-window lock can outlive (or never pass) the current
+        // 128-sample level screen. It is not a trigger for control.
+        if (!present && status.candidate) {
+            if (!status.valid) status.reason = estimate_.peak_pending ? "low_peaks" : "low_check";
+            else status.reason = !roomtone::Control::matches(hz_, estimate_.hz) ? "low_cal" :
+                                 !compatible() ? "low_event" : "low_level";
+            return;
+        }
+        const std::string_view why = reason_;
+        if (mode_ == Mode::Recur && why == "frequency") {
+            status.reason = roomtone::Control::matches(hz_, estimate_.hz) ? "event_frequency" : "cal_frequency";
+            return;
+        }
+        if (status.valid || !status.candidate || !estimate_.reason) return;
+        if (why == "wait" || why == "recur")
+            status.reason = estimate_.peak_pending ? "peak_check" : estimate_.reason;
+        if (!run_) return;
+        const std::string_view cause = status.reason;
+        if (cause == "warmup") {
+            if (retry_) status.reason = retry_;
+        } else {
+            retry_ = cause == "low_prominence" ? "retry_peak" :
+                     cause == "out_of_band" ? "retry_range" :
+                     cause == "unstable" ? "retry_unstable" :
+                     cause == "ambiguous" ? "retry_ambiguous" : nullptr;
+        }
     }
 
     void capture(Sample now, bool new_event) {
@@ -595,6 +647,19 @@ public:
         status.external = previous == Mode::Controlling;
         if (mode_ == Mode::Recur && now - missing_ < recurrence)
             status.remaining = unsigned((recurrence - (now - missing_) + audio::rate - 1) / audio::rate);
+        // A revoked peak needs five more seconds (PeakCheck::refill).
+        // It took at least five seconds to confirm it, so both cannot
+        // fit in one six-second check. Ignore the old lock on a trigger.
+        if (mode_ != Mode::Recur || run_ <= 1) saw_lock_ = false;
+        else if (status.valid) saw_lock_ = true;
+        // Enable cannot occur on the boundary itself. A matching
+        // prefix still needs at least one more block and enough time
+        // to finish the uninterrupted count before the guard expires.
+        if (mode_ == Mode::Recur && !status.remaining && run_ && window_match_) {
+            const bool late = (saw_lock_ && estimate_.peak_pending) || run_ >= last_recheck_block ||
+                              steady_blocks - steady_ > last_recheck_block - run_;
+            status.deadline_check = late ? ui::DeadlineCheck::Late : ui::DeadlineCheck::Checking;
+        }
         if constexpr (collect) {
             const bool clear = mode_ == Mode::Muted || (mode_ == Mode::Listening && request == ui::Request::Clear);
             if (clear) trends_.clear(now, drops_);
@@ -610,6 +675,7 @@ public:
             if constexpr (!atom) status.age = panel_.age();
             status.past = trends_.recent(status.age);
         }
+        explain_wait(status, complete && result->present, previous);
         out.draw = panel_.frame(now, status, out.frame);
     }
 
