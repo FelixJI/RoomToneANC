@@ -1579,6 +1579,31 @@ class CalibrationBand(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout), (1, ""))
                 self.assertIn("停测", run.stderr)
 
+    def test_each_variant_binds_its_own_plan_even_without_an_explicit_target(self):
+        with TemporaryDirectory() as tmp:
+            files = []
+            for name, board, issue in (("adv", bench.ADV, "#16"), ("atom", bench.ATOM, "#7"),
+                                       ("launcher", bench.ADV, "#30")):
+                paths = []
+                for hz in ("93", "100"):
+                    path = Path(tmp) / (name + hz + ".json")
+                    path.write_text(json.dumps(self.complete(hz, board, issue)), encoding="utf-8")
+                    paths.append(str(path))
+                files.extend(("--bench", name, paths[0]))
+                for args in [("report", "--commit", self.commit, "--bench", name, paths[0],
+                              "--bench", name, paths[1]),
+                             ("bench", "--commit", self.commit, "--board", board, "--issue", issue,
+                              "--retest", paths[1], "--retest", paths[0])]:
+                    rejected = cli(*args)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn("停测", rejected.stderr)
+            combined = cli("report", "--commit", self.commit, *files)
+            self.assertEqual(combined.returncode, 0, combined.stderr)
+            for entry in json.loads(combined.stdout)["variants"].values():
+                self.assertEqual(entry["config"]["peak_hz"], "93.000")
+                self.assertEqual(entry["bench"][0]["verdict"], "SIMULATED_PASS")
+                self.assertEqual(entry["real"], "EVIDENCE_MISSING")
+
     def test_calibration_keeps_decimal_limits_without_a_tolerance_band(self):
         data = self.complete()
         readings = [r for r in data["calibration"] if r["hz"] == "93.000"]
