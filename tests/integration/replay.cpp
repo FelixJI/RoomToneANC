@@ -307,16 +307,19 @@ void competing_tones() {
             if(at==enable) require(p.a.guard.calibrated() && p.a.guard.snapshot().grants==1 &&
                                    p.b.guard.snapshot().grants==1,"not armed");
             if(at>=enable && p.a.out.draw && std::string(p.a.guard.reason())=="peak_check" && !cancelled) {
-                for(const auto* out : {&p.a.out,&p.b.out}) {
-                    const auto& s=out->frame.status;
-                    const std::string screen=ui::render(out->frame).lines;
-                    require(diagnostics::snapshot(s.mode,p.a.guard.estimate()).locked_hz==0 &&
+                const auto check = [](const auto& rig, const char* cancel) {
+                    const auto& s=rig.out.frame.status;
+                    const auto& reading=rig.guard.estimate();
+                    const std::string screen=ui::render(rig.out.frame).lines;
+                    require(rig.out.draw && reading.peak_pending &&
+                            diagnostics::snapshot(s.mode,reading).locked_hz==0 &&
                             s.mode==Mode::Waiting && !s.valid && s.candidate &&
                             screen.find("Checking peaks")!=std::string::npos &&
                             screen.find("-- Hz")!=std::string::npos &&
-                            screen.find(out==&p.a.out?"Screen key to cancel":"Esc to cancel")!=std::string::npos,
-                            "peak check display");
-                }
+                            screen.find(cancel)!=std::string::npos, "peak check display");
+                };
+                check(p.a,"Screen key to cancel");
+                check(p.b,"Esc to cancel");
                 saw_check=true;
             }
             const bool active=p.a.guard.mode()==Mode::Controlling || p.a.out.ticket.enable ||
