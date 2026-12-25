@@ -845,6 +845,78 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(conflict["valid_groups"]["PR"], 3)
         self.assertFalse(trip["added"]["valid"])
 
+    def test_frequency_rehearsal(self):
+        # Check each target against a hand-prepared CSV, with an ordinary
+        # calibration label and the intended frequency supplied separately.
+        for variant, board, peak, edge, wrong, key in (
+            ("adv", bench.ADV, "93", "93.050", "93.051", "Esc 取消"),
+            ("atom", bench.ATOM, "90", "90.050", "90.051", "屏幕键"),
+            ("launcher", bench.ADV, "110", "109.950", "109.949", "锁止"),
+            ("atom", bench.ATOM, "109.950", "109.900", "109.899", "屏幕键"),
+        ):
+            opts = ("demo", "--peak-hz", peak, "--variant", variant)
+            raw = cli(*opts, "--json")
+            self.assertEqual((raw.returncode, raw.stderr), (0, ""))
+            lesson = json.loads(raw.stdout)
+            self.assertEqual(lesson["mode"], "SIMULATED")
+            self.assertTrue(bench.assert_anonymous(lesson))
+            self.assertEqual((lesson["variant"], lesson["board"]), (variant, board))
+            self.assertEqual(lesson["peak_hz"], f"{float(peak):.3f}")
+            prefix = {"adv": "ADV", "atom": "A16", "launcher": "LNC"}[variant]
+            self.assertEqual(lesson["calibration"], f"{prefix}-<校准代号>-{float(peak):.3f}Hz")
+            self.assertEqual([c["action"] for c in lesson["cases"]], ["POSSIBLE", "POSSIBLE", "RECHECK", "STOP"])
+            page = cli(*opts)
+            self.assertEqual((page.returncode, page.stderr), (0, ""))
+            self.assertLessEqual(len(page.stdout.splitlines()), 20)
+            for word in (edge, wrong, key, "补证", "可能有效", "停测", "未授权", "合成", "+6.02", "-6.02"):
+                self.assertIn(word, page.stdout)
+            for i, hz in enumerate((peak, edge, wrong, wrong)):
+                with self.subTest(variant=variant, hz=hz, risk=i == 3):
+                    rows = []
+                    for point in ("PL", "P0", "P1", "PR"):
+                        for group, event in enumerate(("A", "A", "B"), 1):
+                            n, w = (.25, .5) if point == "P0" else (1, 1)
+                            row = qualified(event, group, point, n, w)
+                            rows.append(dict(row, 板型=board, 关前主峰_Hz=hz, 关后主峰_Hz=hz, 中心_Hz=hz))
+                    if i == 3:
+                        rows[-1]["开启宽带功率"] = "4"
+                    replay = cli("recompute", "-", "--peak-hz", peak, "--json", stdin=to_csv(rows))
+                    self.assertEqual(replay.returncode, 0, replay.stderr)
+                    original = json.loads(replay.stdout)
+                    case = lesson["cases"][i]
+                    for field in ("action", "verdict", "next_step"):
+                        self.assertEqual(case[field], original[field])
+                    check = case["peak_check"]
+                    self.assertEqual(check["plan_hz"], lesson["peak_hz"])
+                    self.assertEqual(check["off_range_hz"], [float(hz)] * 2)
+                    self.assertEqual(check["mismatched"], 12 if i >= 2 else 0)
+                    self.assertAlmostEqual(case["target_db"], EXPECTED_NARROW)
+                    self.assertAlmostEqual(case["right_min_wide_db"], -EXPECTED_NARROW if i == 3 else 0.)
+                    self.assertEqual(case["valid_groups"], dict(P0=3, PL=3, PR=3, P1=3))
+                    self.assertEqual(case["target_events"], 2)
+
+    def test_demo_target_binding(self):
+        raw = cli("demo", "--json", "--peak-hz", "93.051")
+        self.assertEqual(raw.returncode, 0, raw.stderr)
+        self.assertEqual(json.loads(raw.stdout)["variant"], "adv")
+        self.assertEqual(raw.stdout, cli("--json", "demo", "--variant", "adv", "--peak-hz", "93.051").stdout)
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "PRIVATE.json"
+            for opts in (("--variant", "atom"), ("--peak-hz", "89.999"), ("--peak-hz", "110.001"),
+                         ("--peak-hz", "93.0001"), ("--peak-hz", "PRIVATE"),
+                         ("--peak-hz", "93", "--variant", "PRIVATE"),
+                         ("--peak-hz", "93", "--peak-hz", "93"),
+                         ("--peak-hz", "93", "--variant", "adv", "--variant", "launcher"),
+                         ("--peak-hz", "93", "PRIVATE.csv")):
+                p = cli("demo", *opts, "--output", str(out))
+                self.assertIn(p.returncode, (1, 2))
+                self.assertNotIn("PRIVATE", p.stdout + p.stderr)
+                self.assertFalse(out.exists())
+            p = cli("demo", "--peak-hz", "93.051", "--json", "--output", str(out), stdin="PRIVATE")
+            self.assertEqual((p.returncode, p.stdout), (0, ""))
+            self.assertIn("未授权", p.stderr)
+            self.assertEqual(json.loads(out.read_text(encoding="utf8")), json.loads(raw.stdout))
+
     def test_demo_no_sources_or_overwrites(self):
         for extra in (("PRIVATE.csv",), ("-",), ("--retest", "PRIVATE.json"), ("--board", "PRIVATE")):
             refused = cli("demo", *extra)
