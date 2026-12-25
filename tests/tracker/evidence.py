@@ -75,6 +75,8 @@ def window_failures(name, rows):
     """Check the observed 100 ms sequence, without reconstructing a spectrum."""
     history = 0
     previous = None
+    cleared = False
+    refill_until = None
     for row in rows:
         reason = row["reason"]
         where = f'{name} at sample {row["end_sample"]}'
@@ -88,6 +90,8 @@ def window_failures(name, rows):
 
         # A reset requires 9 warmup reports, then 40 accepted estimates
         # before the first possible lock. A rejected estimate resets history.
+        if not history:
+            cleared, refill_until = False, None
         history += 1
         if (reason == "warmup") != (history < 10):
             yield f"unexpected warmup: {where}"
@@ -117,6 +121,20 @@ def window_failures(name, rows):
         if previous is not None and abs(hz - previous) > .1 + 1e-12:
             yield f"frequency jump without reset: {where}"
         previous = hz
+        if reason == "ok":
+            # PeakCheck first decides every five reports, through 25 s.
+            # A short trend revokes clearance and starts a rolling 5 s
+            # refill. Further trends may restart it on any report.
+            if row["peak_pending"] == "1":
+                if cleared:
+                    cleared, refill_until = False, history + 50
+                if refill_until is None and history >= 250:
+                    yield f"peak timing past deadline: {where}"
+            elif not cleared:
+                if (refill_until is None and (history % 5 or history > 250)
+                        or refill_until is not None and history < refill_until):
+                    yield f"invalid peak timing: {where}"
+                cleared = True
 
 
 def check_shape(name, case, data):

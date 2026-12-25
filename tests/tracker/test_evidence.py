@@ -123,6 +123,21 @@ class Evidence(unittest.TestCase):
         self.assertTrue(score("320000,0,0,0,0,0,warmup,0", 199)[1])
         self.assertTrue(score("320000,93,93,11,.5,0,ambiguous,0", 199)[1])
 
+    def test_peak_check_timing(self):
+        # A 5.1 s first clearance and a 100 ms refill both used to score 251/251.
+        for start, end, bad in ((50, 51, True), (50, 55, False), (50, 250, False),
+                                (50, 251, True), (61, 62, True), (61, 110, True),
+                                (61, 111, False), (61, 112, False)):
+            with self.subTest(start=start, end=end):
+                rows = acquiring() + [f"{i * 1600},93,93,11,.9,1,ok,{int(start <= i < end)}"
+                                      for i in range(50, 301)]
+                stream = io.StringIO()
+                stats, failures = run.evaluate("single_93_10", {"hz": 93}, "\n".join(rows), csv.writer(stream))
+                self.assertEqual(stats["valid"], 251)
+                self.assertEqual(len(stream.getvalue().splitlines()), 300)
+                self.assertEqual(any("peak timing" in f for f in failures), bad)
+                self.assertEqual(bool(failures), bad)
+
     def test_unexpected_fault_is_not_a_valid_rejection(self):
         rows = [f"{i * 1600},0,0,0,0,0,silence,0" for i in range(1, 301)]
         for reason in ("invalid_sample", "gap", "weak_tone"):
