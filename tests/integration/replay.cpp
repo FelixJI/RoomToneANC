@@ -7,6 +7,7 @@ struct Pair {
     Rig<ui::Adv, cardputer_adv::Board> b;
     std::mt19937 random{6200};
     double max_hz{}, max_output{};
+    unsigned compared_hz{}, compared_samples{};
     double frequency = tone, noise = 0.0002, amplitude = 0.12, phase = 0.7;
     double interferer{}, interference{};
     unsigned withdraw{}, silence_blocks = 250;
@@ -29,12 +30,14 @@ struct Pair {
             const double diff = std::abs(a.guard.estimate().hz - b.guard.estimate().hz);
             require(diff <= 0.001, "frequency");
             max_hz = std::max(max_hz, diff);
+            ++compared_hz;
         }
         audio::Block external;
         for (unsigned i = 0; i < block; ++i) {
             const double diff = std::abs(double(a.out.output[i]) - b.out.output[i]);
             require(diff <= 0.00001, "output");
             max_output = std::max(max_output, diff);
+            ++compared_samples;
             const auto n = at * block + i;
             double x = amplitude * std::cos(simulation::tau * frequency * n / audio::rate + phase)
                        + (double(random()) / 4294967296.0 - 0.5) * noise;
@@ -1285,6 +1288,9 @@ void stress() {
     require(rows == 1800 && frames == 1800, "diagnostic cadence");
     require(p.a.probe_blocks == probes && p.a.active_blocks == duration - enable + 1, "duration");
     require(!p.a.prior.fault && !p.b.prior.fault, "last result");
+    require(p.compared_hz && p.compared_samples == (duration + 1) * block, "missing pair comparisons");
+    std::cout << "evidence dual " << p.a.bus.written << ' ' << p.b.bus.written
+              << ' ' << p.compared_samples << std::endl;
     std::cout << "V8 blocks/board=" << duration << " samples=" << duration * block
               << " max_hz_diff=" << p.max_hz << " max_sample_diff=" << p.max_output << std::endl;
 }

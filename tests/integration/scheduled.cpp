@@ -1,5 +1,9 @@
 // Host owners only. Use the firmware scheduler's queues, deadline checks,
 // protection and worker. The only TX observer is the in-memory bus.
+#if (ROOMTONE_cardputer_adv + ROOMTONE_a166 != 1) || (ROOMTONE_LAUNCHER + ROOMTONE_STANDALONE != 1) || \
+    (ROOMTONE_a166 && ROOMTONE_LAUNCHER)
+#error "Select exactly one supported board and delivery mode"
+#endif
 #include "rig.h"
 #include "../../firmware/main/startup.h"
 #include "../../firmware/main/local_proof.h"
@@ -135,12 +139,15 @@ struct System : Fixture {
         require(reply.code==200,"pair");
         token=reply.body;
     }
+    unsigned rejections{};
     void reject_old(const std::string& old) {
+        require(!old.empty(),"missing prior session");
         web::Response reply{};
         site.handle({"GET","/state","",old,"","",true},at*block,reply);
         require(reply.code==403,"old read token");
         site.handle({"POST","/command",origin,old,"1","continuous",true},at*block,reply);
         require(reply.code==403 && !web::port.pending(),"old command token");
+        ++rejections;
     }
     void disconnect() {
         web::port.shutdown();
@@ -370,6 +377,7 @@ void operating_band() {
                     "failed stop");
         }
         s.stop();
+        std::cout<<"evidence band "<<c.calibrated<<" "<<c.heard<<" "<<c.silence<<" "<<c.repeat<<std::endl;
     }
 }
 
@@ -722,22 +730,26 @@ void changed_carrier() {
 
 // Compare semantic fields and every TX sample against the ADV run. This
 // temporary stream never leaves the local build directory.
+const char* const variant=model.launcher?"launcher":System::atom?"atom":"adv";
 struct Trace {
     std::fstream file;
-    bool record;
+    const bool record;
+    unsigned frames{}, frequencies{};
     Trace(const char* path,bool write):record(write) {
         file.exceptions(std::ios::badbit|std::ios::failbit);
         file.open(path,std::ios::binary|(write?std::ios::out:std::ios::in));
     }
-    template<class T> void check(const T& value,const char* field) {
+    template<class T> void check(const T& value,const char* field,unsigned* count=nullptr) {
         if(record) file.write(reinterpret_cast<const char*>(&value),sizeof value);
         else {
             T ref{};
             file.read(reinterpret_cast<char*>(&ref),sizeof ref);
             require(value==ref,field);
         }
+        if(count) ++*count;
     }
     void compare(System& s) {
+        require(at==frames,"nonconsecutive comparison");
         const auto status=s.guard.snapshot();
         check(status.mode,"mode");
         check(status.grants,"grants");
@@ -746,11 +758,11 @@ struct Trace {
         check(status.transition,"transition");
         check(s.out.ticket.enable,"authorization");
         check(s.guard.estimate().valid,"lock");
-        if(s.guard.estimate().valid) check(s.guard.estimate().hz,"frequency");
+        if(s.guard.estimate().valid) check(s.guard.estimate().hz,"frequency",&frequencies);
         const std::string why=s.guard.reason();
         check(why.size(),"reason length");
         for(char c:why) check(c,"reason");
-        check(s.sink.applied,"TX sample");
+        check(s.sink.applied,"TX sample",&frames);
     }
 };
 void startup_failures() {
@@ -960,6 +972,7 @@ void exercise(Trace& trace,Fault f,bool repeat) {
     at=0;
     require(s.scheduler.start(),"boot");
     const unsigned end=repeat?duration+1:f==Fault::none?4500:3800;
+    trace.frames=trace.frequencies=0;
     unsigned first_zero=0;
     Sample last_before=0;
     for(at=0;at<=end;++at) {
@@ -974,6 +987,12 @@ void exercise(Trace& trace,Fault f,bool repeat) {
         s.missing=f==Fault::none && at>=event && at<event+250;
         s.step(at==event?f:Fault::none);
         trace.compare(s);
+        // The key stops on this tick. A failed capture is reported on the next one.
+        if((f==Fault::stop && at==event) || (f==Fault::gap && at==event+1)) {
+            const auto expected=f==Fault::stop?"stop":"transport";
+            require(s.guard.mode()==Mode::Locked && s.guard.reason()==std::string_view(expected) &&
+                    s.output_port.status().digital_clear && !s.guard.calibrated(),"wrong stop cause");
+        }
         if(at<calibration || (at>=verified && at<enable))
             require(s.sink.applied==audio::Block{} && !s.guard.snapshot().grants,"early output");
         if(at==enable) require(s.guard.snapshot().grants==1,"no local confirmation");
@@ -985,7 +1004,7 @@ void exercise(Trace& trace,Fault f,bool repeat) {
             require(delay<=(f==Fault::none?32000u:1600u),"V5");
             std::cout<<"V5 "<<(f==Fault::none?"source_loss":names[int(f)])<<" trigger="<<event*block<<" last="<<s.last
                      <<" zero="<<at*block<<" delay_samples="<<delay<<" last_before="<<last_before
-                     <<" variant="<<(model.launcher?"launcher":System::atom?"atom":"adv")
+                     <<" variant="<<variant
                      <<" mode="<<(repeat?"repeat":"single")<<std::endl;
         }
         if(first_zero && at<event+250+warmup_blocks+steady_blocks)
@@ -1002,7 +1021,11 @@ void exercise(Trace& trace,Fault f,bool repeat) {
 #if ROOMTONE_cardputer_adv
     require(s.stalled,"slow SD not exercised");
 #endif
+    require(trace.frequencies && trace.frames==end+1,"missing frequency or TX comparisons");
     s.stop();
+    std::cout<<"evidence trace "<<variant<<" "<<(trace.record?"record":"compare")
+             <<" "<<(repeat?"repeat":"single")<<" "<<(f==Fault::none?"source_loss":names[int(f)])
+             <<" "<<trace.frames<<std::endl;
 }
 
 #if ROOMTONE_LAUNCHER
@@ -1217,6 +1240,7 @@ void lifecycle(bool fault) {
                next.sink.applied==audio::Block{} && !next.guard.calibrated() &&
                !next.guard.snapshot().grants && !web::port.enabled && !web::port.pending();
     require(muted,"inherited permission");
+    unsigned quiet=1;
 #if !ROOMTONE_LAUNCHER
     if(fault) {
         require(update::first_boot(trial::flash,false,muted)==update::Boot::Normal &&
@@ -1230,10 +1254,12 @@ void lifecycle(bool fault) {
     ++at;
     next.step(Fault::none,false);
     require(next.guard.mode()==Mode::Muted && next.opens==1 && !next.sink.written,"open");
+    ++quiet;
     ++at;
     next.step(Fault::none,false);
     require(next.guard.mode()==Mode::Listening && !web::port.exclusive &&
             next.sink.written==1 && next.sink.applied==audio::Block{},"stale restart");
+    ++quiet;
     for(++at;at<300;++at) {
         if(at==80) {
             next.connect();
@@ -1249,20 +1275,22 @@ void lifecycle(bool fault) {
                 !next.guard.snapshot().grants && !next.out.ticket.enable &&
                 next.out.output==audio::Block{} && next.sink.applied==audio::Block{} &&
                 next.sink.written==at-1,"automatic output after reload");
+        ++quiet;
     }
     next.stop();
-    if(fault) {
+    std::cout<<"evidence reload "<<variant<<" "<<(fault?reason:"normal")<<" "
 #if ROOMTONE_LAUNCHER
-        std::cout<<"recovery "<<reason<<" null"<<std::endl;
+             <<"null"
 #else
-        std::cout<<"recovery "<<reason<<" "<<trial::flash.boot<<std::endl;
+             <<trial::flash.boot
 #endif
-    }
+             <<" "<<s.rejections<<" "<<next.rejections<<" "<<quiet<<std::endl;
 }
 }
-int main(int argc,char** argv) {
-    require(argc==2 || argc==3,"trace path");
-    Trace trace(argv[1],argc==3);
+int main(int argc,char** argv) try {
+    const bool record=!System::atom && !model.launcher;
+    require(record?(argc==3 && std::string_view(argv[2])=="record"):argc==2,"wrong trace role");
+    Trace trace(argv[1],record);
     startup_failures();
     stop_reports();
     withdrawal_exit();
@@ -1283,6 +1311,7 @@ int main(int argc,char** argv) {
     exercise(trace,Fault::gap,false);
     exercise(trace,Fault::stop,false);
     if(!trace.record) require(trace.file.peek()==std::char_traits<char>::eof(),"unread trace");
+    trace.file.close();
 #if ROOMTONE_LAUNCHER
     escape_during_start();
     reboot_held_key();
@@ -1290,5 +1319,9 @@ int main(int argc,char** argv) {
     lifecycle(false);
     lifecycle(true);
     std::cout<<"scheduled "<<model.board<<" launcher="<<model.launcher<<" blocks="<<duration
-             <<" TX, shutdown and reload passed"<<std::endl;
+             <<" TX, shutdown and reload complete"<<std::endl;
+    return 0;
+} catch(const std::exception& error) {
+    std::cerr<<variant<<" "<<error.what()<<std::endl;
+    return 1;
 }
