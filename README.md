@@ -8,6 +8,8 @@
 
 跟踪范围包含 90 Hz 和 110 Hz。以 93 Hz 为例，先在仅监听状态等主峰复核。出现候选或频谱亮条时仍可能有相近双音，读数不稳定就继续静音。**100 Hz 的校准不能用于 93 Hz。** 将来获准接入实机后，先退出旧授权，按[本机校准和复核流程](docs/modes.md)在当前频率重新确认。不要靠增大音量争取锁定。
 
+想先看懂频差，在仓库根目录运行 `python3 -m host.evaluate demo --peak-hz 93`。默认演练 ADV 独立版。Atom 在末尾加 `--variant atom`，Launcher 加 `--variant launcher`。同样的耳位降幅下，比较 93.050 Hz 和 93.051 Hz，再看邻点增噪时为什么先停测。全程[静默演练](docs/evaluate.md#按主频演练)，无需准备表格。
+
 可在主机运行 `python3 tests/tracker/run.py`，核对 [93 Hz 及两个端点的模拟读数](docs/tracker.md)。该检查只用合成数值，不会播放。
 
 ## 第一次使用
