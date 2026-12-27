@@ -184,6 +184,10 @@ void Tracker::clear() {
 }
 
 bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
+    return process(first, input, out, false);
+}
+
+bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, bool controlling) {
     bool report = first != next;
     next = first + input.size();
     if (report) {
@@ -216,7 +220,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
         sum = {};
         if (samples == rate / 10) {
             out = Estimate{first};
-            analyze(out);
+            analyze(out, controlling);
             samples = 0;
             energy = 0;
             report = true;
@@ -225,7 +229,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
     return report;
 }
 
-void Tracker::analyze(Estimate& out) {
+void Tracker::analyze(Estimate& out, bool controlling) {
     auto at = [&](int i) { return history[(head + capacity - count + i) % capacity]; };
     // A 100 ms sum at 100 Hz has nulls at 90 and 110 Hz. Test
     // each adjacent bin independently against the full raw energy.
@@ -400,11 +404,32 @@ void Tracker::analyze(Estimate& out) {
             }
             persistent = trend.moving(noise / (50 * 451));
         }
+        // R02: only a controller already driving a confirmed tone may
+        // tolerate small level trends. Anchor the entire five seconds to
+        // the original confirmation, never to a sliding reference.
+        // Require at least 97% coherent power even with phase curvature.
+        bool hold = controlling && peaks.resolved && out.confidence >= 0.97;
+        if (hold) {
+            const double anchor = peaks.span.mean();
+            double prior = envelope.front();
+            for (double level : envelope) {
+                if (std::abs(level - anchor) > 0.06 * anchor ||
+                    std::abs(level - prior) > 0.018 * anchor) hold = false;
+                prior = level;
+            }
+            // Check each 100 ms too: a half-second mean can hide a step.
+            for (int j = 0; j < 50 && hold; ++j) {
+                double level = 0;
+                for (int i = 0; i < 10; ++i) level += amplitudes[10*j + i] / 10;
+                if (std::abs(level - anchor) > 0.06 * anchor ||
+                    std::abs(level - envelope[j/5]) > 0.018 * anchor) hold = false;
+            }
+        }
+        const bool varying = spread > differences / (8 * 499) + 1e-8 * mean * mean;
         beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
-                  spread > differences / (8 * 499) + 1e-8 * mean * mean ||
-                  persistent ||
+                  (!hold && (varying || persistent)) ||
                   peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
-                                  short_trend);
+                                  short_trend && !hold);
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.

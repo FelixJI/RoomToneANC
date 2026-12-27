@@ -86,6 +86,8 @@ private:
     } peaks{};
 
     void clear();
-    void analyze(Estimate& out);
+    friend class Control;
+    bool process(std::uint64_t first, const Block& input, Estimate& out, bool controlling);
+    void analyze(Estimate& out, bool controlling);
 };
 }  // namespace roomtone

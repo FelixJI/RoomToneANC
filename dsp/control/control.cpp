@@ -7,6 +7,11 @@ namespace roomtone {
 namespace {
 constexpr double tau = 6.283185307179586;
 
+bool within_offset(double a, double b) {
+    constexpr double rounding = band_high_hz * std::numeric_limits<double>::epsilon();
+    return std::abs(a - b) <= Control::tolerance_hz + rounding;
+}
+
 IQ bound(IQ z, double max_amp) {
     const double a = std::abs(z);
     return a > max_amp ? z * (max_amp / a) : z;
@@ -43,10 +48,7 @@ void Control::select(Context current) {
 }
 
 bool Control::matches(double calibrated_hz, double tracked_hz) {
-    // Allow rounding of both binary64 inputs at the inclusive 50 mHz edge.
-    constexpr double rounding = band_high_hz * std::numeric_limits<double>::epsilon();
-    return in_band(calibrated_hz) && in_band(tracked_hz) &&
-           std::abs(calibrated_hz - tracked_hz) <= tolerance_hz + rounding;
+    return in_band(calibrated_hz) && in_band(tracked_hz) && within_offset(calibrated_hz, tracked_hz);
 }
 
 void Control::enable(Calibration model, bool timed_ramp) {
@@ -106,7 +108,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         reconstructed[i] = static_cast<float>(source);
     }
     head = (head + 1) % capacity;
-    if (!tracker.push(first, reconstructed, lock)) return false;
+    if (!tracker.process(first, reconstructed, lock, active)) return false;
     if (!active) return true;
 
     e = error_window.value();
@@ -120,14 +122,48 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         stop("frequency");
         return true;
     }
-    if (!updates) reference = d;
+    // The frequency fit describes the centre of a six-second window.
+    // Integrate its offset, then extrapolate the last three seconds.
+    // Only the phase of the reference moves; its original magnitude
+    // remains the baseline for disappearance and amplification.
+    constexpr double period = 0.1;
+    if (!updates) {
+        reference = last_source = d;
+        initial_hz = lock.raw_hz;
+    } else {
+        cycles = std::remainder(cycles + period * (lock.raw_hz - carrier_hz), 1.);
+    }
+    const IQ expected = reference * std::polar(1., tau * (cycles + 3 * (lock.raw_hz - initial_hz)));
     loud = std::norm(e) > 1.995262315 * std::norm(reference) ? loud + 1 : 0;
     if (loud >= 2) stop("amplification");
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
-    else if (std::abs(d - reference) > 0.45 * std::abs(reference)) stop("mismatch");
+    else if (std::max(std::abs(d - expected), std::abs(d - last_source)) >
+             0.45 * std::abs(reference)) stop("mismatch");
     else {
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
-        const IQ proposal = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
+        // Each pair of adjacent 96/104 ms projections has centres 100 ms
+        // apart. Lead the complex envelope by one report, not the oscillator.
+        constexpr double max_turn = tau * tolerance_hz * period;
+        const double turn = std::arg(d * std::conj(last_source));
+        // A long spectral fit can lag a real excursion. Check a second,
+        // one-second estimate using the full, unclamped phase increments.
+        turns[updates % turns.size()] = turn;
+        if (updates >= int(turns.size())) {
+            double sum = 0;
+            for (double value : turns) sum += value;
+            // Use the tracker's millihertz grid. The confirmed tracker
+            // checks the 90/110 Hz edges; this second check limits drift.
+            const double raw = carrier_hz + sum / (tau * period * turns.size());
+            const double recent = std::round(1000 * raw) / 1000;
+            if (!within_offset(path.hz, recent) || !within_offset(carrier_hz, recent)) {
+                stop("frequency");
+                return true;
+            }
+        }
+        advance += 0.2 * (std::clamp(turn, -max_turn, max_turn) - advance);
+        last_source = d;
+        const IQ corrected = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
+        const IQ proposal = corrected * std::polar(1., ramp * advance);
         const double ceiling = limit * std::min(ramp, std::min(++updates, 20) / 20.0);
         u += bound(bound(proposal, ceiling) - u, slew);
     }

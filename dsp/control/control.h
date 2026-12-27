@@ -69,6 +69,11 @@ private:
     const char* reason = nullptr;
     double block_power{};
     IQ u{}, e{}, d{}, reference{};
+    // Phase of the long-window frequency integral, in cycles. The short
+    // estimate steers the command only, never the calibration or guards.
+    IQ last_source{};
+    double cycles{}, initial_hz{}, advance{};
+    std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;
     std::uint64_t ramp_end = 0;
