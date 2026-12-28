@@ -1408,6 +1408,9 @@ int main(int argc,char** argv) try {
     coherent_withdrawal(93.,1.,.001035);
     // Balanced residue plus two millionths of the original source amplitude.
     coherent_withdrawal(99.6,.87,.001035395873125);
+    // The surviving tone is a few millionths either side of balance.
+    coherent_withdrawal(93.,4.05,.001035443873125);
+    coherent_withdrawal(101.25,1.74,.001035251873125);
     recurrence_boundary();
     operating_band();
     repeat_memory(false);

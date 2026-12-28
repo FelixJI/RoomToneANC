@@ -263,7 +263,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
 // it. Each report supplies its actual carrier projections to the observer.
 enum class Response { normal, flat, disconnected, finer, off_grid, reset, level, phase };
 
-void observe_response(unsigned bits, Response scene) {
+void observe_response(unsigned bits, Response scene, double fixed_codes = 0) {
     roomtone::QuantizedResponse observer;
     const double scale = 1u << (bits-1);
     const IQ tone = std::polar(.12, .7);
@@ -286,7 +286,9 @@ void observe_response(unsigned bits, Response scene) {
             if (r >= 60 && (scene == Response::level || scene == Response::phase)) {
                 // A gradual change in one quadrature can explain a flat mic.
                 const double amount = (n - 6*rate) * .05 / scale / rate;
-                predicted = residual - tone - std::polar(amount, scene == Response::level ? .7 : .7+tau/4);
+                const double direction = scene == Response::level ? .7 : .7+tau/4;
+                predicted = residual - tone - std::polar(amount, direction)
+                            - (fixed_codes/scale) * std::polar(1., direction+tau/4);
             }
             const double d = x - std::real(predicted * carrier);
             observer.observe(x, d, carrier);
@@ -621,6 +623,10 @@ int main() {
         for (auto scene : {Response::normal, Response::flat, Response::disconnected, Response::finer,
                            Response::off_grid, Response::reset, Response::level, Response::phase})
             observe_response(bits, scene);
+    // The fixed coordinate need not be zero, even for a valid slow ramp.
+    for (double offset : {-.07, .07})
+        for (auto scene : {Response::level, Response::phase})
+            observe_response(16, scene, offset);
     // Values close enough to leakage equilibrium that the valid carrier
     // and a disabled path can leave almost the same code pattern.
     struct Residue {
@@ -634,7 +640,11 @@ int main() {
                    Residue{97.8, .65, .6703*tau, .00168250674502, 1471, 90552, 16},
                    Residue{97.8, .65, .6703*tau, .00168250674502, 1471, 90552, 20},
                    Residue{99.1, .925, .1053*tau, .00239401178764, 972, 53128, 20},
-                   Residue{109., .45, .9003*tau, .00116479859270, 1228, 71640, 20}}) {
+                   Residue{109., .45, .9003*tau, .00116479859270, 1228, 71640, 20},
+                   Residue{90.05, 1.125, .6377*tau, .00291131432259, 945, 54960, 16},
+                   Residue{93., .625, .2163*tau, .00161738989598, 217, 45328, 16},
+                   Residue{99.1, 1.2, .6212*tau, .00310626740152, 227, 68792, 18},
+                   Residue{101.25, 1.4, .3477*tau, .00362311079651, 139, 27488, 16}}) {
         Variation v;
         v.noise = v.background = 0;
         v.phase = m.phase;

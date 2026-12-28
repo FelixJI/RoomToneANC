@@ -48,7 +48,8 @@ class QuantizedResponse {
                 else if (cut_high) high = limit / slope;
             }
         } rising, falling;
-        Edge lower{}, upper{};
+        struct Bounds { Edge lower{}, upper{}; };
+        Bounds past[2]{};
         bool excluded() const { return rising.empty() && falling.empty(); }
         void add(double p, double q, double value) {
             if (excluded() || std::abs(p) <= .02 * std::abs(q)) return;
@@ -59,12 +60,16 @@ class QuantizedResponse {
             }
             constexpr double margin = .50005;  // Slightly widen the rounding interval.
             const Edge lo{value - margin, p, q}, hi{value + margin, p, q};
-            if (lower.p) {
-                rising.require_order(lower, hi);
-                falling.require_order(lo, upper);
+            for (const auto& bounds : past) {
+                if (!bounds.lower.p) continue;
+                rising.require_order(bounds.lower, hi);
+                falling.require_order(lo, bounds.upper);
             }
-            // Retain just the tightest earlier witnesses at b = 0. Missing a
-            // constraint can leave a trend possible, never exclude one.
+            // Bounds with opposite slopes can trade places as b varies.
+            // Keep the tightest pair at b = 0 for each slope direction.
+            // Only actual earlier edges constrain b. A missing edge can
+            // leave a trend possible, never exclude one.
+            auto& [lower, upper] = past[q < 0];
             if (!lower.p || lower.value * p < lo.value * lower.p) lower = lo;
             if (!upper.p || upper.value * p > hi.value * upper.p) upper = hi;
         }
