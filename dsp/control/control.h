@@ -61,12 +61,27 @@ public:
 
 private:
     void stop(const char* why);
+    // The midpoint tracks a coherent residual only when the observed
+    // range is consistent with the power of bounded uniform noise.
+    struct Range {
+        double low{}, high{};
+        int count{};
+        void add(double x);
+        double center() const { return (low + high) / 2; }
+        bool matches(double half_width, int minimum) const;
+    };
     struct WeakInput {
         static constexpr int settle = 2;
         static constexpr double reduction = .04;
         double power{}, before{};
         int consecutive{}, remaining{};
-        bool failed(IQ ratio);
+        Range in_phase, quadrature;
+        IQ model{}, slope{};
+        int intervals{};
+        bool tracking{}, constant{}, pending{};
+        void observe(double x, IQ carrier);
+        bool displaced(IQ d, double background);
+        bool failed(IQ error, IQ source, double background);
     } weak;
     Tracker tracker;
     Estimate lock{};
@@ -80,21 +95,24 @@ private:
     struct Onset {
         enum class Decision { wait, match, reject };
         IQ phase{}, axis{};
-        double peak{}, sum{}, variance{}, low{}, high{}, centers{}, first_error{};
+        double peak{}, sum{}, variance{}, centers{}, first_error{};
         double rise{}, fall{};
-        int samples{}, reports{}, budget = 25;
+        Range folded;
+        std::array<double, 7> pairs{};
+        int continuous{}, reports{}, budget = 25;
         bool bounded = true, recheck = false;
         bool observing(int updates) const;
-        bool range_matches(double background) const;
         void observe(double x, IQ carrier);
+        void accumulate(double offset);
         Decision check(IQ z, bool partial, double noise, double background);
-        bool accepts_ramp(int updates, IQ z, double noise, double background);
+        bool accepts_fold(int updates, IQ z, double background);
+        bool accepts_active(int updates, IQ z, double noise, double background);
     } onset{};
     // Raw adjacent rotations are retained separately from the bounded lead.
     IQ last_source{};
     double advance{};
     int excursion{};
-    double mic_energy{};
+    double source_energy{};
     std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;

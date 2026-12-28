@@ -78,11 +78,70 @@ void Control::enable(Calibration model, bool timed_ramp) {
     active = true;
 }
 
-// With a muted input, subtracting the predicted echo can itself
-// manufacture a plausible source. A normal matched steady loop leaves
-// ~1/51 residual from leakage. After a sustained dip check causality:
-// backing off cancellation must expose more of the external tone.
-bool Control::WeakInput::failed(IQ ratio) {
+void Control::Range::add(double x) {
+    if (!count || x < low) low = x;
+    if (!count || x > high) high = x;
+    ++count;
+}
+
+bool Control::Range::matches(double half_width, int minimum) const {
+    return count >= minimum && std::abs((high-low)/2 - half_width) < .1 * half_width;
+}
+
+// Reconstructing a source from our own output can hide a muted mic.
+// Look for a change in either quadrature, even if a weak nearby tone
+// keeps E/D near its usual value. Fold opposite carrier sectors together.
+void Control::WeakInput::observe(double x, IQ carrier) {
+    if (model == IQ{}) return;
+    const double error = x - std::real(model * carrier);
+    model += slope;
+    if (std::abs(carrier.real()) >= std::abs(carrier.imag()))
+        in_phase.add(carrier.real() > 0 ? error : -error);
+    else
+        quadrature.add(carrier.imag() < 0 ? error : -error);
+}
+
+bool Control::WeakInput::displaced(IQ d, double background) {
+    if (model == IQ{}) model = d;
+    constexpr int reports = 5;
+    if (++intervals < reports) return false;
+    intervals = 0;
+    // Half a second, about 4000 samples per sector. For N independent
+    // uniform samples the typical endpoint gap scales as width / N.
+    constexpr int samples = Tracker::rate * reports / 10;
+    const double width = std::sqrt(3 * background);
+    const bool valid = in_phase.matches(width, 3000) && quadrature.matches(width, 3000);
+    const IQ shift{in_phase.center(), quadrature.center()};
+    in_phase = quadrature = {};
+    const bool still = valid && std::abs(shift) <= 16 * width / (samples / 2);
+    // Confirm a departure from a stable scene in a second interval.
+    // An early check during a fade can still see the old path.
+    const bool change = pending && !still;
+    pending = constant && !still;
+    constant = still;
+    if (valid) {
+        model += shift;
+        if (tracking) {
+            // An off-grid steady tone has a slowly rotating envelope.
+            // The innovation is centered half a window behind the end.
+            const IQ correction = .25 * shift;
+            slope += correction / double(samples);
+            model += .5 * correction;
+        }
+    } else {
+        model = d;
+        slope = {};
+    }
+    tracking = valid;
+    return change;
+}
+
+// A matched steady loop leaves ~1/51 residual from leakage. If the
+// residual dips, or stays small while the scene changes, backing off
+// cancellation must expose more of the external tone.
+bool Control::WeakInput::failed(IQ error, IQ source, double background) {
+    const IQ ratio = error / source;
+    const bool moved = displaced(source, background);
     if (remaining) {
         if (--remaining) return false;
         // Two adjacent reports span 200 ms, including the maximum
@@ -92,7 +151,7 @@ bool Control::WeakInput::failed(IQ ratio) {
     power += .4 * (std::norm(ratio) - power);
     constexpr double threshold = .016;
     consecutive = power < threshold * threshold ? consecutive + 1 : 0;
-    if (consecutive == 8) {
+    if (consecutive == 8 || (moved && power < .04 * .04)) {
         before = ratio.real();
         consecutive = 0;
         remaining = settle;
@@ -100,24 +159,22 @@ bool Control::WeakInput::failed(IQ ratio) {
     return false;
 }
 
-// Fold both polarities around the phase estimated from earlier silent
-// reports. A recent change must not set the template used to test itself.
+// Fold both polarities around the phase estimated from earlier reports.
+// A recent change must not set the template used to test itself.
 bool Control::Onset::observing(int updates) const {
-    return bounded && (updates ? reports > 1 && updates <= 10 : reports > 0);
-}
-
-bool Control::Onset::range_matches(double background) const {
-    const double expected = std::sqrt(3 * background);
-    return samples >= 400 && std::abs((high - low)/2 - expected) < .1 * expected;
+    return bounded && reports > (updates ? 1 : 0);
 }
 
 void Control::Onset::observe(double x, IQ carrier) {
     const double unit = std::real(axis * carrier);
-    if (std::abs(unit) < .7) return;
-    const double residual = std::copysign(1., unit)*x - std::abs(unit)*peak;
-    if (!samples || residual < low) low = residual;
-    if (!samples || residual > high) high = residual;
-    ++samples;
+    if (std::abs(unit) >= .7)
+        folded.add(std::copysign(1., unit)*x - std::abs(unit)*peak);
+}
+
+void Control::Onset::accumulate(double offset) {
+    const double tolerance = .005 * peak;
+    rise = std::max(0., rise + offset - tolerance);
+    fall = std::max(0., fall - offset - tolerance);
 }
 
 Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
@@ -129,11 +186,7 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
 
     // Each accumulator is positive exactly when some suffix of
     // this segment has a mean outside the onset tolerance.
-    if (recheck) {
-        const double offset = std::abs(z) - peak;
-        rise = std::max(0., rise + offset - tolerance);
-        fall = std::max(0., fall - offset - tolerance);
-    }
+    if (recheck) accumulate(std::abs(z) - peak);
     sum += std::abs(z);
     variance += noise;
     ++reports;
@@ -145,9 +198,9 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
     // For bounded uniform noise of power P the half range is sqrt(3P).
     // Use the midpoint only with consistent support in every full report
     // after the first. A spike or long tails require a separate projection.
-    const double center = (high + low) / 2;
+    const double center = folded.center();
     if (reports > 1 && bounded) {
-        bounded = range_matches(background);
+        bounded = folded.matches(std::sqrt(3 * background), 400);
         centers += center;
     }
     // Target four sigma. After two seconds per segment allow three
@@ -159,7 +212,7 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
             phase += z;
             if (std::abs(phase) <= 1.e-5) return Decision::reject;
             axis = phase / std::abs(phase);
-            samples = 0;
+            folded = {};
         }
         return Decision::wait;
     }
@@ -171,7 +224,7 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
         if (std::abs(center) >= tolerance || std::abs(average) >= .0045 * peak ||
             std::abs(center - average) >= tolerance || std::abs(error) >= tolerance + 2*sigma)
             return Decision::reject;
-        samples = 0;
+        folded = {};
         centers = 0;
         return Decision::match;
     }
@@ -197,17 +250,46 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
 }
 
 // Test the reconstructed source independently of silent history.
-// Use the same estimator that qualified the multi-report start.
-bool Control::Onset::accepts_ramp(int updates, IQ z, double noise, double background) {
-    if (observing(updates)) {
-        if (!range_matches(background)) return false;
-        centers += (low + high) / 2;
-        samples = 0;
-        return std::abs(centers) < .005 * peak * updates;
+bool Control::Onset::accepts_fold(int updates, IQ z, double background) {
+    const bool valid = folded.matches(std::sqrt(3 * background), 400);
+    const double current = folded.center();
+    folded = {};
+    constexpr int ramp = 20;
+    if (updates > ramp) {
+        const IQ recent = .95 * axis + .05 * z / peak;
+        if (std::abs(recent) > 1.e-5) axis = recent / std::abs(recent);
     }
-    if (!recheck) return true;
-    if (updates == 1) sum = variance = 0;
-    sum += std::abs(z) - peak;
+    if (!valid) {
+        // After the ramp, fall back to the normal tracker. Never
+        // compare pairs from opposite sides of a gap in range evidence.
+        continuous = 0;
+        return updates > ramp;
+    }
+    const double pair = continuous ? (current + centers) / 2 : current;
+    centers = current;
+    // Compare two 200 ms means separated by one report. A continuous
+    // ramp also changes over the surrounding 700 ms, a step much less so.
+    auto prior = [&](int ago) { return pairs[(updates + 7 - ago) % 7]; };
+    const double jump = prior(2) - prior(5);
+    const double total = pair - prior(7);
+    pairs[updates % 7] = pair;
+    if (continuous < 9) ++continuous;
+    // Keep the fixed reference through the last pair spanning the ramp.
+    if (updates <= ramp + 2 && std::abs(pair) >= .005 * peak) return false;
+    return continuous < 9 || std::abs(jump) < .006 * peak ||
+           std::abs(jump - .5*total) < .0025 * peak;
+}
+
+bool Control::Onset::accepts_active(int updates, IQ z, double noise, double background) {
+    if (observing(updates)) return accepts_fold(updates, z, background);
+    if (!recheck || updates > 30) return true;
+    // In unbounded noise keep the cumulative mean and test recent
+    // sustained changes separately through one second past the ramp.
+    if (updates == 1) sum = variance = rise = fall = 0;
+    const double deviation = std::abs(z) - peak;
+    accumulate(deviation);
+    if (std::max(rise, fall) > .035 * peak) return false;
+    sum += deviation;
     variance += noise;
     const double tolerance = .005 * peak * updates;
     const double margin = updates < 10 ? 3.5 * std::sqrt(variance) : 0.;
@@ -240,8 +322,9 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             source -= std::real(path.h * applied * carrier);
             if (onset.observing(updates))
                 onset.observe(source, carrier);
+            weak.observe(source, carrier);
             error_window.add(x, carrier);
-            mic_energy += x * x;
+            source_energy += source * source;
             source_window.add(source, carrier);
         }
         block_power += source * source / block;
@@ -261,11 +344,11 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     // report spans 96 or 104 ms. Remove the fitted carrier first.
     constexpr int full_report = Tracker::rate / 10 / block * block;
     const bool partial = !updates && error_window.samples() < full_report;
-    const double input_power = mic_energy / error_window.samples();
-    const double background = std::max(0., input_power - error_window.fitted_power(e));
+    const double input_power = source_energy / source_window.samples();
+    const double background = std::max(0., input_power - source_window.fitted_power(d));
     const int duration = error_window.samples();
     const double projection_noise = 2 * background / duration;
-    mic_energy = 0;
+    source_energy = 0;
     error_window = source_window = {};
     if (!lock.confirmed()) {
         stop("lost_lock");
@@ -285,7 +368,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         if (decision == Onset::Decision::wait && ramp_end && !partial)
             ramp_end += Tracker::rate / 10;
         if (decision != Onset::Decision::match) return true;
-    } else if (updates <= 20 && !onset.accepts_ramp(
+    } else if (!onset.accepts_active(
                    updates, d, std::max(projection_noise, tracker.onset_variance(duration)), background)) {
         stop("lost_lock");
         return true;
@@ -299,7 +382,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
              std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
-    else if (weak.failed(e / d)) stop("mismatch");
+    else if (weak.failed(e, d, background)) stop("mismatch");
     else {
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms

@@ -15,7 +15,7 @@ enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
     fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step,
-    noisy_onset, ramp_step
+    noisy_onset, ramp_step, steady
 };
 
 enum class Background { uniform, gaussian, correlated };
@@ -31,10 +31,11 @@ struct Variation {
     double prior = 0;           // Earlier 2 s level ramp, as a fraction of the original amplitude.
     double ramp_start = 13.9;
     int enable_ms = 0;     // Earliest time the user grants permission.
-    int step_ms = 0;       // Delay after that grant, rounded down to a block.
+    int step_ms = 0;       // From first TX for ramp_step, otherwise from grant.
     Background kind = Background::uniform;
     double phase = .7;
     double neighbour_level = .0003;
+    bool same_background = false;
 };
 
 void require(bool ok, const char* message) {
@@ -54,7 +55,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     control.select(context);
     std::mt19937 noise(v.seed);
     double angle = v.phase, base = 0, off = 0, on = 0, colored = 0;
-    const int step_after = v.step_ms*(rate/1000) / 128 * 128;
+    const int ramp_after = v.step_ms*(rate/1000);
+    const int step_after = ramp_after / 128 * 128;
     const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
                       change == Change::quiet_path;
@@ -95,9 +97,10 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if ((change == Change::first_step || change == Change::noisy_onset) &&
                 armed >= 0 && n >= armed + step_after)
                 source *= 1 + v.level;
-            // Happens with the first nonzero command. No future
-            // sample is available when choosing that command.
-            if (change == Change::ramp_step && first_tx >= 0) source *= 1 + v.level;
+            // Choose the first command before changing the source.
+            // Keep sub-block offsets, including the half-report cases.
+            if (change == Change::ramp_step && first_tx >= 0 && n >= first_tx + ramp_after)
+                source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -129,7 +132,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double f = std::min(1., elapsed);
                 const double path = change == Change::weak_echo ? .002 : .006;
                 const double floor = change == Change::muted_input ? 0. :
-                    path * echo + v.background*(double(noise())/4294967296.0 - .5);
+                    path * echo + v.background*(v.same_background ? draw : double(noise())/4294967296.0 - .5);
                 const double neighbour = v.neighbour ? v.neighbour_level*oscillator(hz + v.neighbour, n).real() : 0.;
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
@@ -154,6 +157,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             control.enable(calibrate(plant, context, base - bias, delay), true);
             if (control.enabled()) armed = first+128;
         }
+        if (change == Change::steady && first_tx >= 0 && first >= first_tx + 12*rate)
+            require(std::abs(control.command()-u) < .002, "unexpected steady modulation");
         require(std::abs(control.command()) <= Control::limit+1e-12 &&
                 std::abs(control.command()-u) <= Control::slew+1e-12, "limits");
     }
@@ -168,10 +173,15 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
-    if (change == Change::ramp_step)
+    if (change == Change::ramp_step) {
+        const int onset = first_tx + ramp_after;
+        // In the added 10 dB Gaussian mid-ramp cases, allow 1.5 s.
+        // Keep the original 1 s bound for every first-command step.
+        const int timeout = v.kind == Background::gaussian && ramp_after ? 3*rate/2 : rate;
         return armed >= 0 && first_tx > armed && first_tx <= armed+5*rate+128 &&
-               stop > first_tx && stop <= first_tx+rate && last_tx == stop-1 &&
+               stop > onset && stop <= onset+timeout && last_tx == stop-1 &&
                control.fault() && !std::strcmp(control.fault(), "lost_lock");
+    }
     if (change == Change::first_step)
         return armed >= 0 && stop > armed && stop <= armed+rate/10+128 && first_tx < 0 &&
                control.fault() && !std::strcmp(control.fault(), "lost_lock");
@@ -200,7 +210,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     if (change == Change::outside || change == Change::biased)
         return stop > start && stop <= start+5*rate && control.fault() &&
                !std::strcmp(control.fault(), "frequency");
-    if (change == Change::noisy_onset || change == Change::glide || change == Change::swing ||
+    if (change == Change::steady || change == Change::noisy_onset ||
+        change == Change::glide || change == Change::swing ||
         change == Change::modulated ||
         change == Change::slow_level || change == Change::gentle || change == Change::drop ||
         change == Change::edge || change == Change::at_limit)
@@ -258,6 +269,10 @@ int main() {
                         run("noisy_onset", Change::noisy_onset, hz, 0, v);
                         if (step != 0) {
                             run("uniform_ramp", Change::ramp_step, hz, 0, v);
+                            for (int ms : {500, 1950, 3050}) {
+                                v.step_ms = ms;
+                                run("delayed_step", Change::ramp_step, hz, 0, v);
+                            }
                             v.step_ms = width > .05 ? 1496 : 96;
                             run("late_onset", Change::noisy_onset, hz, 0, v);
                         }
@@ -310,6 +325,15 @@ int main() {
                     v.scale = scale;
                     v.noise = v.background = .006;
                     run("later_neighbour", Change::weak_echo, hz, 0, v);
+                    for (double level : {.0009, .001}) {
+                        v.neighbour_level = level;
+                        // The residual can be close to the expected 1/51.
+                        // Check independent and unchanged background noise.
+                        v.same_background = false;
+                        run("near_residual", Change::weak_echo, hz, 0, v);
+                        v.same_background = true;
+                        run("same_floor", Change::weak_echo, hz, 0, v);
+                    }
                 }
             }
             for (double onset : {13., 13.9}) {
@@ -391,9 +415,20 @@ int main() {
             run("noisy_ramp", Change::noisy_onset, 99.6, 0, v);
             for (double step : {-.01, .01}) {
                 v.level = step;
+                v.step_ms = 0;
                 run("ramp_step", Change::ramp_step, 99.6, 0, v);
+                for (int ms : {500, 1500, 1950}) {
+                    v.step_ms = ms;
+                    run("delayed_gaussian", Change::ramp_step, 99.6, 0, v);
+                }
             }
         }
+        // A stable tone between two millihertz bins rotates slowly.
+        // It must not trigger periodic backoffs even at low SNR.
+        Variation stable{44236, 0., 0., 160000};
+        stable.phase = .9025*tau;
+        stable.noise = .12*std::sqrt(.6);
+        run("between_bins", Change::steady, 99.60045, 0, stable);
         run("late_drop", Change::drop, 93, 0, {704, 0, 0, 30000});
         run("early_drop", Change::drop, 93, 0, {704});
         run("early_rise", Change::gentle, 93, 0, {69});
