@@ -193,6 +193,7 @@ async function replay(browser,width,failedUpload=false) {
   await page.waitForSelector('#stale');
   assert.doesNotMatch(await page.textContent('#source'),/原因码/);
   assert.equal(await page.textContent('#raw'),'—');
+  assert.match(await page.textContent('#exit'),/急停.*Esc.*短按屏幕键.*Lockout.*勿确认复位/);
   assert.equal(await page.textContent('#output'),'未知');
   await inView();
   offline=false;
@@ -998,20 +999,35 @@ async function delayedReplies(browser) {
   assert.equal(await page.textContent('#source'),'原因码 clipping');
   assert.match(await page.textContent('#exit'),/核实音箱/);
   assert.doesNotMatch(await page.textContent('#exit'),/屏幕键/);
+  const modeHelp=page.locator('[aria-label="模式请求"] .note');
+  assert(!await modeHelp.isVisible());
   await visibleStop();
   const stopWhileLocked=heldStop=gate();
   await stop.click();
   await stopWhileLocked.started;
   assert.equal(await page.textContent('#mode'),'停止请求中');
+  const conditional=/仍在运行或等待.*Lockout.*勿确认复位/;
+  assert.match(await page.textContent('#notice'),conditional);
+  assert.doesNotMatch(await modeHelp.innerText(),/按本机键/);
   assert.doesNotMatch(await page.textContent('#source'),/原因码/);
   assert.equal(await page.textContent('#raw'),'—');
   stopWhileLocked.release();
+  await page.locator('#source').filter({hasText:'原因码 clipping'}).waitFor();
+  // A lost stop cannot tell us whether the local panel is still on Reset.
+  dropped=offline=true;
+  await stop.click();
+  await page.locator('#notice').filter({hasText:'停止结果未知'}).waitFor();
+  assert.match(await page.textContent('#notice'),/仍在运行或等待/);
+  assert.match(await page.textContent('#exit'),/Esc.*短按屏幕键.*Lockout.*勿确认复位/);
+  await visibleStop();
+  dropped=offline=false;
   await page.locator('#source').filter({hasText:'原因码 clipping'}).waitFor();
   // Delay delivery (not the response) of single#1 and lose stop#2.
   // The device is still advertising next:1. No new mode may reuse it.
   for (const arrivesFirst of [true,false]) {
     revoke=true;
     await page.waitForSelector('#pair');
+    assert.match(await page.innerText('#local-stop'),/仍在运行或等待.*Esc.*短按屏幕键.*Lockout.*勿确认复位/s);
     revoke=false;
     Object.assign(s,{mode:'listen',cal:true,reason:'ok',pending:false,valid:true});
     await pair();

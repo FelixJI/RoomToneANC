@@ -56,7 +56,8 @@ const reasons = {
   expired:'单次复现窗口已结束', cancel:'已收到撤销请求',
   boot:'正在自检', reset:'正在重新自检', listen:'当前仅监听'
 };
-const localKeys = '本机急停：ADV 按 Esc，Atom 按屏幕键';
+const localKeys = '本机急停或退出等待：ADV 按 Esc，Atom 短按屏幕键。见 Lockout 勿确认复位';
+const exitAdvice = '若本机仍在运行或等待，请立即用本机键退出。';
 let session, pairing;
 
 function notice(text, warn=false) {
@@ -518,7 +519,7 @@ function stale(c) {
   if (c.exclusive) {
     show('explain',maintenanceWarning);
     notice('读数失效，输出未知。'+maintenanceWarning,true);
-  } else if (!stopping) notice(c.stopNotice || '读数失效，输出未知。请优先用本机键停止。',true);
+  } else if (!stopping) notice(c.stopNotice || '读数失效，输出未知。请立即核对本机。',true);
   controls();
 }
 
@@ -675,7 +676,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
       show('output','未知');
       show('explain','输出状态待核对，请勿确认此前的操作。');
     }
-    notice(stop?'正在请求停止，紧急时请按本机键。':'请求已发出，等待设备响应。',stop);
+    notice(stop?'正在请求停止。'+exitAdvice+'见 Lockout 勿确认复位。':'请求已发出，等待设备响应。',stop);
     try {
       // A lost stop may not have consumed a sequence. Until a valid state
       // or an acknowledgement arrives, repeat its number only on another click.
@@ -704,10 +705,10 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
       if (!current()) return;
       if (stop) {
         c.stopUncertain=true;
-        c.stopNotice='停止结果未知，请立即用本机键停止并核对。';
+        c.stopNotice='停止结果未知。'+exitAdvice;
       }
       stale(c);
-      notice(c.stopNotice || '执行结果未知，请在设备上核对。需要停机请用实体按键。',true);
+      notice(c.stopNotice || '执行结果未知，请在设备上核对。'+exitAdvice,true);
     } finally {
       if (current()) {
         c.command='';
