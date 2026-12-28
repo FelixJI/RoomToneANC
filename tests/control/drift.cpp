@@ -15,7 +15,7 @@ enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
     fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step,
-    noisy_onset, ramp_step, steady, noisy_steady
+    noisy_onset, ramp_step, steady, noisy_steady, coherent_echo, quiet_control
 };
 
 enum class Background { uniform, gaussian, correlated };
@@ -38,6 +38,7 @@ struct Variation {
     bool same_background = false;
     int before_event = 14;  // Seconds between start and withdrawal.
     bool pcm16 = false;
+    double modulation_hz = 0;
 };
 
 void require(bool ok, const char* message) {
@@ -62,9 +63,10 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     const int step_after = ramp_after / 128 * 128;
     const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
-                      change == Change::quiet_path;
+                      change == Change::quiet_path || change == Change::coherent_echo;
     int stop = end, first_tx = -1, last_tx = -1, armed = -1;
     int reductions = 0;
+    double peak_change = 0;
     for (int first = 0; first < end; first += 128) {
         if (first == start) {
             require(control.enabled() && std::abs(control.command()) > .08, "no control before drift");
@@ -106,6 +108,11 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if (change == Change::ramp_step && first_tx >= 0 && n >= first_tx + ramp_after)
                 source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
+            if (change == Change::quiet_control && v.level) {
+                if (v.prior)
+                    source *= 1 + v.prior*std::clamp((double(n)/rate-v.ramp_start)/2, 0., 1.);
+                source *= 1 + v.level*std::sin(tau*t*v.modulation_hz);
+            }
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
             if (change == Change::gentle) source *= 1 + .05*std::min(t/2, 1.);
@@ -134,10 +141,13 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             double sample = source + echo;
             if (fade && n >= event) {
                 const double f = std::min(1., elapsed);
-                const double path = change == Change::weak_echo ? .002 : .006;
+                const bool weak = change == Change::weak_echo || change == Change::coherent_echo;
+                const double path = weak ? .002 : .006;
                 const double floor = change == Change::muted_input ? 0. :
                     path * echo + v.background*(v.same_background ? draw : double(noise())/4294967296.0 - .5);
-                const double neighbour = v.neighbour ? v.neighbour_level*oscillator(hz + v.neighbour, n).real() : 0.;
+                const double neighbour = change == Change::coherent_echo
+                    ? v.neighbour_level*std::real(oscillator(hz, n)*std::polar(1., v.phase))
+                    : v.neighbour ? v.neighbour_level*oscillator(hz + v.neighbour, n).real() : 0.;
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
             if (v.pcm16) sample = std::round(32768*sample) / 32768;
@@ -162,6 +172,9 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             control.enable(calibrate(plant, context, base - bias, delay), true);
             if (control.enabled()) armed = first+128;
         }
+        if (change == Change::quiet_control && first >= start &&
+            (!v.prior || first+128 < v.ramp_start*rate))
+            peak_change = std::max(peak_change, std::abs(control.command()-u));
         if (change == Change::steady && first_tx >= 0 && first >= first_tx + 12*rate)
             require(std::abs(control.command()-u) < .002, "unexpected steady modulation");
         if (change == Change::swing && first >= start && std::abs(control.command()) < .97*std::abs(u))
@@ -177,9 +190,11 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
               << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
               << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
-              << " phase=" << v.phase << " neighbour_level=" << (v.neighbour ? v.neighbour_level : 0)
+              << " phase=" << v.phase << " pcm16=" << v.pcm16 << " modulation_hz=" << v.modulation_hz
+              << " neighbour_level=" << (v.neighbour || change == Change::coherent_echo ? v.neighbour_level : 0)
               << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
+    if (change == Change::quiet_control) std::cout << " peak_change=" << peak_change;
     if (stop >= event) std::cout << " residual=" << on/(event-scoring)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
@@ -212,6 +227,14 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                !std::strcmp(control.fault(), "lost_lock");
     if (change == Change::band_excursion)
         return stop > start && stop <= start+2*rate && control.fault();
+    if (change == Change::coherent_echo) return stop > event && stop < event+3*rate && control.fault();
+    if (change == Change::quiet_control) {
+        if (control.enabled() && !control.fault() && off > 2400*on &&
+            peak_change < (v.noise ? .00008 : .00001)) return true;
+        std::cerr << "FAILED " << name << " " << hz << " Hz seed=" << v.seed
+                  << " delay=" << delay << " ramp=" << v.prior << " peak_change=" << peak_change << '\n';
+        return false;
+    }
     if (fade) return stop > event && stop <= event+3*rate && control.fault();
     if (change == Change::swell)
         return stop > start && stop < event && control.fault() && !std::strcmp(control.fault(), "lost_lock");
@@ -240,6 +263,7 @@ int main() {
                           << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
                           << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
                           << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
+                          << " phase=" << v.phase << " pcm16=" << v.pcm16 << " neighbour_level=" << v.neighbour_level
                           << " prior=" << v.prior << " ramp_start=" << v.ramp_start << '\n';
                 ok = false;
             }
@@ -402,6 +426,21 @@ int main() {
                 run("quiet_down", Change::glide, hz, -.04, v);
                 run("quiet_rise", Change::gentle, hz, 0, v);
                 run("quiet_drop", Change::drop, hz, 0, v);
+                // Fade at 66 s after the command has settled. Choose the
+                // coherent residue to match the steady microphone error
+                // when the path has only 0.2% of its original gain left.
+                const double g2 = v.scale*v.scale;
+                const double cancelled = .05*g2 / (.001*(g2 + .000001) + .05*g2);
+                const double balanced = .12*v.scale*(1 - .998*cancelled);
+                v.start_ms = 52000;
+                for (bool rounded : {false, true}) {
+                    v.pcm16 = rounded;
+                    run("balanced_control", Change::quiet_control, hz, 0, v);
+                    for (double level : {.001035, .00104, .0011, .0012, .00215, .00220, balanced}) {
+                        v.neighbour_level = level;
+                        run("coherent_echo", Change::coherent_echo, hz, 0, v);
+                    }
+                }
             }
             for (double onset : {13., 13.9}) {
                 for (unsigned seed : {69u, 80u, 615u}) {
@@ -526,6 +565,44 @@ int main() {
         run("close_rival", Change::close_rival, 99.1, .03);
         run("step", Change::step, 99.1, .03);
     }
+    // Near-constant microphone levels also occur under normal slow
+    // modulation. Some checks can initiate a series of much larger dips.
+    struct Modulation {
+        unsigned seed;
+        double hz, scale, phase, depth, rate_hz;
+        int delay, start_ms, seconds;
+    };
+    for (auto m : {Modulation{615, 93., .4, .7, 8.e-6, 1., 1557, 48000, 44},
+                   Modulation{675, 100., 1.25, .8198*tau, 5.61048e-7, .020558906, 221, 57416, 36},
+                   Modulation{16581, 100., .57, .2324*tau, .00010519619, .01552387, 591, 41688, 36},
+                   Modulation{7902, 93., 1.46, .6564*tau, 8.55067e-6, .11455129, 336, 46784, 36},
+                   Modulation{889, 100., 1.13, .9712*tau, std::pow(10., -5.311), std::pow(10., -.988),
+                              1161, 71160, 36},
+                   Modulation{12520, 100., .44, .7103*tau, std::pow(10., -4.509), std::pow(10., -1.483),
+                              182, 59472, 36}}) {
+        Variation v{m.seed, m.depth, 0., m.start_ms};
+        v.phase = m.phase;
+        v.scale = m.scale;
+        v.noise = 0;
+        v.pcm16 = true;
+        v.before_event = m.seconds;
+        v.modulation_hz = m.rate_hz;
+        if (!trial(m.hz, 0, m.delay, Change::quiet_control, "slight_modulation", v)) ok = false;
+    }
+    // A normal 0.5% ramp can start during a suspected plateau. Without
+    // the ramp, rounding alone must not introduce a command dip.
+    for (double ramp : {0., -.005, .005}) {
+        Variation v{2697, std::pow(10., -4.86), 0., 43352};
+        v.phase = .2487*tau;
+        v.scale = .87;
+        v.noise = 0;
+        v.pcm16 = true;
+        v.before_event = 36;
+        v.modulation_hz = std::pow(10., -1.221);
+        v.prior = ramp;
+        v.ramp_start = 46.4;
+        if (!trial(101., 0, 1295, Change::quiet_control, "overlapping_ramp", v)) ok = false;
+    }
     // Rounding and carrier mismatch can each look like repeated motion.
     Variation quiet{1887, 0., 0., 160000};
     quiet.phase = .8322*tau;
@@ -536,5 +613,11 @@ int main() {
     rounded.noise = .000001;
     rounded.pcm16 = true;
     if (!trial(99.6, 0, 170, Change::steady, "rounded_steady", rounded)) ok = false;
+    Variation settled{615, 0., 0., 52000};
+    settled.scale = .4;
+    settled.noise = 0;
+    settled.pcm16 = true;
+    settled.before_event = 122;
+    if (!trial(93., 0, 1557, Change::quiet_control, "coherent_steady", settled)) ok = false;
     return ok ? 0 : 1;
 }

@@ -63,6 +63,9 @@ struct System : Fixture {
     std::mt19937 noise{6200};
     double frequency=tone, noise_level=.0002, scale=1;
     bool missing{}, gap{}, joined{}, faint{};
+    // The quiet test starts quantization after the probe and its tail.
+    static constexpr unsigned fade_at=66*audio::rate;
+    bool quiet_pcm{}, fade{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
         [](void* p,unsigned n){static unsigned serial;std::memset(p,++serial,n);return true;}}};
@@ -187,10 +190,17 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double x=(faint?.005:.12)*scale
-                *std::cos(simulation::tau*frequency*n/audio::rate+.7)
+            const double carrier=std::cos(simulation::tau*frequency*n/audio::rate+(quiet_pcm?1.:.7));
+            const double x=(faint?.005:.12)*scale*carrier
                 +(double(noise())/4294967296.0-.5)*(faint?0.:noise_level);
-            sink.input[i]=float((missing?0:x)+plant.sample({job->output[i],analytic.imag()}));
+            const double echo=plant.sample({job->output[i],analytic.imag()});
+            double mic=(missing?0:x)+echo;
+            if (fade && n>=fade_at) {
+                const double f=std::min(1.,double(n-fade_at)/audio::rate);
+                mic=(1-f)*mic+f*(.002*echo+.001035*carrier);
+            }
+            if (quiet_pcm && at>=verified) mic=std::round(mic*32768)/32768;
+            sink.input[i]=float(mic);
         }
         const auto writes=sink.written;
         const bool ok=owner.capture(backend(),t,job->permit,job->output,epoch(),in);
@@ -894,6 +904,51 @@ void dark_exit() {
 }
 #endif
 
+// With repeat explicitly granted, a coherent residue must cause a
+// lockout, not a quiet pause followed by automatic resumption.
+void coherent_withdrawal() {
+    for (bool fade : {false,true}) {
+        scenario=fade?"coherent withdrawal":"matched quiet input";
+        at=0;
+        System s;
+        s.continuous=true;
+        s.frequency=93;
+        s.scale=.4;
+        s.plant.transfer=std::polar(s.scale,.8);
+        s.noise_level=0;
+        s.quiet_pcm=true;
+        s.fade=fade;
+        require(s.scheduler.start(),"boot");
+        bool locked=false, visible=false;
+        for (;at*block<System::fade_at+7*audio::rate;++at) {
+            if (at==80) s.connect();
+            s.step();
+            const auto state=s.guard.snapshot();
+            const bool tx=s.sink.applied!=audio::Block{};
+            if (at==enable) require(state.grants==1 && !state.single,"repeat not confirmed");
+            if (at*block<System::fade_at-10*audio::rate) continue;
+            if (!fade || at*block<System::fade_at) {
+                require(tx && state.mode==Mode::Controlling && state.grants==1,"missing stable control");
+                continue;
+            }
+            if (!locked) {
+                require(at*block<System::fade_at+3*audio::rate,"late withdrawal");
+                locked=state.mode==Mode::Locked;
+            }
+            if (!locked) {
+                require(tx && state.mode==Mode::Controlling,"unverified withdrawal");
+                continue;
+            }
+            require(state.mode==Mode::Locked && !state.calibrated && !tx && !s.out.ticket.enable &&
+                    s.output_port.status().digital_clear && state.grants==1 &&
+                    std::string_view(state.reason)=="mismatch","coherent residue rearmed");
+            if (s.out.draw && std::strstr(ui::render(s.out.frame).lines,"mismatch")) visible=true;
+        }
+        require(!fade || (locked && visible),"missing lockout or visible reason");
+        s.stop();
+    }
+}
+
 void withdrawal_exit() {
     // A source returning during the raw-mic check is a mismatch even
     // when the user stops on the same tick. A quiet check is not a fault.
@@ -1294,6 +1349,7 @@ int main(int argc,char** argv) try {
     startup_failures();
     stop_reports();
     withdrawal_exit();
+    coherent_withdrawal();
     recurrence_boundary();
     operating_band();
     repeat_memory(false);
