@@ -251,14 +251,22 @@ function pressure(cm) {
   return {off, on, db: off === 0 ? null : 20 * Math.log10(off / on)};
 }
 
+function describe(db) {
+  if (db === null) return '增噪，无法比较 dB';
+  if (db === 0) return '无变化';
+  const amount = Math.abs(db);
+  const rounded = amount.toFixed(2);
+  // Two positions can look identical at display precision on opposite sides of 3 dB.
+  if (db < 0 && rounded === '3.00' && amount !== 3)
+    return amount > 3 ? '增噪略高于 3 dB' : '增噪略低于 3 dB';
+  return (db < 0 ? '增噪 ' : '降噪 ') + (amount < .01 ? '<0.01' : rounded) + ' dB';
+}
+
 function readout(element, {off, on, db}) {
   element.querySelector('.off').textContent = off.toFixed(3);
   element.querySelector('.on').textContent = on.toFixed(3);
   element.classList.toggle('louder', on > off);
-  const amount = Math.abs(db);
-  element.querySelector('.change').textContent =
-    db === null ? '增噪，无法比较 dB' : db === 0 ? '无变化' :
-    (db < 0 ? '增噪 ' : '降噪 ') + (amount < .01 ? '<0.01' : amount.toFixed(2)) + ' dB';
+  element.querySelector('.change').textContent = describe(db);
 }
 
 const inset = 30;
@@ -329,7 +337,7 @@ function render() {
   finding.textContent = uniform ? '横向一致时，左右邻点都变安静了。选一个驻波节点，比较同一耳位降幅下的两侧。' :
     near.db === null ? side + '邻点恰在原声节点上。开控制后，这里从无声变为有声，分贝比值没有定义。' :
     near.db < 0 ? side + '邻点的原声很弱，加入控制声后反而更响。' + (near.db < -3 ? '模拟增噪已超过 3 dB。' : '') :
-    '两侧邻点都有改善。把节点移到距耳位 20 厘米处，看看哪边会变响。';
+    'PL、PR 两个固定邻点都有改善。把节点移到距耳位 20 厘米处，看看哪边会变响。';
   draw(cm);
 }
 

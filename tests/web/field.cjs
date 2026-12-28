@@ -22,6 +22,8 @@ function expected(f, node, position) {
   if (off > 0) {
     const db = 10*Math.log10(off/on), magnitude = Math.abs(db);
     change = (db > 0 ? '降噪' : '增噪') + (magnitude < 0.01 ? '<0.01' : magnitude.toFixed(2)) + 'dB';
+    if (change === '增噪3.00dB' && magnitude !== 3)
+      change = magnitude > 3 ? '增噪略高于3dB' : '增噪略低于3dB';
   }
   return [Math.sqrt(2*off).toFixed(3), Math.sqrt(2*on).toFixed(3), change];
 }
@@ -106,6 +108,13 @@ async function replay(browser, width) {
     for (const id of ['#freq','#node','#position']) await page.press(id,key);
     await check(f,node,x);
   }
+  // Both amplitudes and the two-decimal change round identically across 3 dB.
+  await page.fill('#node','33');
+  await page.fill('#position','24');
+  await page.fill('#freq','90');
+  await check(90,33,24);
+  await page.press('#freq','ArrowRight');
+  await check(90.1,33,24);
   await page.fill('#freq','101.9');
   await page.fill('#node','38');
   await page.fill('#position','26');
