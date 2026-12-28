@@ -66,6 +66,7 @@ struct System : Fixture {
     // The quiet test starts quantization after the probe and its tail.
     static constexpr unsigned fade_at=66*audio::rate;
     bool quiet_pcm{}, fade{};
+    double phase=.7, residue{};
     web::Service site{web::port,model,{
         [](web::Str,web::Str){return true;}, [](){},
         [](void* p,unsigned n){static unsigned serial;std::memset(p,++serial,n);return true;}}};
@@ -190,14 +191,14 @@ struct System : Fixture {
         for(unsigned i=0;i<block;++i) {
             const auto n=t.first+i;
             const auto analytic=t.applied*simulation::oscillator(t.hz,n);
-            const double carrier=std::cos(simulation::tau*frequency*n/audio::rate+(quiet_pcm?1.:.7));
+            const double carrier=std::cos(simulation::tau*frequency*n/audio::rate+phase);
             const double x=(faint?.005:.12)*scale*carrier
                 +(double(noise())/4294967296.0-.5)*(faint?0.:noise_level);
             const double echo=plant.sample({job->output[i],analytic.imag()});
             double mic=(missing?0:x)+echo;
             if (fade && n>=fade_at) {
                 const double f=std::min(1.,double(n-fade_at)/audio::rate);
-                mic=(1-f)*mic+f*(.002*echo+.001035*carrier);
+                mic=(1-f)*mic+f*(.002*echo+residue*carrier);
             }
             if (quiet_pcm && at>=verified) mic=std::round(mic*32768)/32768;
             sink.input[i]=float(mic);
@@ -906,13 +907,15 @@ void dark_exit() {
 
 // With repeat explicitly granted, a coherent residue must cause a
 // lockout, not a quiet pause followed by automatic resumption.
-void coherent_withdrawal() {
+void coherent_withdrawal(double hz, double phase, double residue) {
     for (bool fade : {false,true}) {
         scenario=fade?"coherent withdrawal":"matched quiet input";
         at=0;
         System s;
         s.continuous=true;
-        s.frequency=93;
+        s.frequency=hz;
+        s.phase=phase;
+        s.residue=residue;
         s.scale=.4;
         s.plant.transfer=std::polar(s.scale,.8);
         s.noise_level=0;
@@ -1349,7 +1352,9 @@ int main(int argc,char** argv) try {
     startup_failures();
     stop_reports();
     withdrawal_exit();
-    coherent_withdrawal();
+    coherent_withdrawal(93.,1.,.001035);
+    // Balanced residue plus two millionths of the original source amplitude.
+    coherent_withdrawal(99.6,.87,.001035395873125);
     recurrence_boundary();
     operating_band();
     repeat_memory(false);
