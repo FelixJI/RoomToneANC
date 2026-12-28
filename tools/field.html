@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>挪开 20 厘米，还安静吗？ · RoomToneANC</title>
+<style>
+:root {
+  --ink: #162e35; --soft: #506268; --rule: #d5dedb; --paper: #fffefa;
+  --teal: #00695f; --mint: #e1f2eb; --rust: #a13c1c; --apricot: #fff0e6;
+  accent-color: var(--teal);
+  font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+  color: var(--ink); background: #f4f5ef; font-variant-numeric: tabular-nums;
+}
+* {box-sizing: border-box}
+body {margin: 0 auto; max-width: 1220px; padding: 0 4% 2rem}
+h1, h2, p {margin: 0}
+h1 {font-size: clamp(1.5rem, 3.1vw, 2.55rem); line-height: 1.3; letter-spacing: -.035em}
+h2 {font-size: 1.1rem}
+button, input {font: inherit; color: inherit; cursor: pointer; margin: 0}
+button {
+  min-height: 44px; border-radius: 8px; border: 1px solid var(--rule);
+  padding: .35rem .8rem; font-weight: 600; background: var(--paper);
+}
+button:hover {border-color: var(--teal); background: var(--mint)}
+button[aria-pressed=true] {background: var(--ink); color: white; border-color: var(--ink)}
+:focus-visible {outline: 3px solid #226aba; outline-offset: 3px}
+input[type=range] {display: block; width: 100%; height: 36px}
+:disabled {opacity: .65; cursor: default}
+small, .note, .legend, summary, #reset {font-size: .875rem}
+.note, small, .legend {color: var(--soft)}
+.row {display: flex; align-items: center; justify-content: space-between; gap: .6rem}
+header {flex-wrap: wrap; white-space: nowrap; padding: 1rem 0; border-bottom: 1px solid var(--rule)}
+.wordmark {letter-spacing: -.025em; font-size: 1.125rem; gap: .5rem}
+header small {margin-right: auto; border-left: 1px solid #b8c6c2; padding-left: .8rem; margin-left: .3rem}
+#reset {background: transparent; border-color: transparent; color: var(--teal); padding: .3rem}
+#reset:hover {text-decoration: underline}
+.intro {padding: 1.8rem 0 1.35rem}
+.intro p {color: var(--soft); margin-top: .55rem}
+.board, .compare {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 32%);
+}
+.board {
+  background: var(--paper); border-radius: 18px; border: 1px solid var(--rule);
+  box-shadow: 0 6px 14px #182f3405;
+}
+.chart, .controls {min-width: 0; padding: 1.4rem 1.55rem}
+.chart {display: flex; flex-direction: column}
+.row.wrap, .legend {flex-wrap: wrap}
+.legend {display: flex; gap: .45rem 1rem}
+.legend span {display: flex; align-items: center; gap: .35rem}
+.legend span::before {content: ""; width: 22px; border-top: 2px dashed #596876}
+.legend .active::before {border-top: 3px solid var(--teal)}
+.legend .rise::before {border: 1px solid #d79370; background: #ffd9be; height: 10px}
+#plot {
+  display: block; width: 100%; height: clamp(230px, 22vw, 304px); flex: 1 0 auto;
+  margin: .5rem 0 .2rem; cursor: crosshair; touch-action: pan-y;
+}
+#plot text {fill: var(--soft); font-size: 13px; text-anchor: middle}
+#plot .picked {font-weight: bold; fill: var(--ink)}
+.move {margin-top: .3rem; font-size: .94rem}
+#place {color: var(--teal)}
+#position {width: calc(100% - 44px); margin-inline: auto}
+#selected {
+  background: var(--mint); border-radius: 10px; padding: .7rem 1rem;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .4rem;
+}
+#selected.louder {background: var(--apricot)}
+#selected .change {font-size: 1.28rem; letter-spacing: -.015em}
+.change {font-weight: 700; color: var(--teal)}
+.louder .change {color: var(--rust)}
+.values {display: flex; gap: .5rem; align-items: center; font-size: .93rem}
+.values b {font-weight: 600}
+.controls {border-left: 1px solid var(--rule); display: flex; flex-direction: column; justify-content: space-between; gap: 1.2rem}
+.group + .group {padding-top: 1.05rem; border-top: 1px solid var(--rule)}
+.choices {display: flex; gap: .4rem; margin: .65rem 0}
+.choices button {flex: 1; font-size: .91rem; padding: .5rem .2rem}
+.choices svg {display: block; width: 48px; height: 30px; margin: 0 auto .3rem; fill: none; stroke: currentColor; stroke-width: 2}
+#right svg {transform: scaleX(-1)}
+output {font-size: 1.1rem; color: var(--teal); font-weight: 700}
+.ends {font-size: .82rem; color: var(--soft)}
+.presets {display: flex; gap: .6rem; margin-top: .45rem}
+.presets button {flex: 1; font-size: .94rem}
+.compare {margin-top: 1.8rem}
+.points {padding-right: 1.55rem}
+table {width: 100%; font-size: .94rem; text-align: right; border-collapse: collapse; margin: .7rem 0}
+tr {border-bottom: 1px solid var(--rule)}
+th, td {font-weight: normal; padding: .2rem .5rem}
+th:first-child {text-align: left}
+thead th {font-size: .86rem; color: var(--soft); padding-bottom: .45rem}
+tbody th {padding-left: 0}
+tbody button {padding: .35rem .6rem; white-space: nowrap; background: transparent; border-color: transparent; color: var(--teal)}
+tbody button[aria-pressed=true] {color: var(--teal); border-color: var(--teal); background: var(--mint)}
+.lessons {padding-left: 1.55rem}
+#finding {margin: .75rem 0; font-weight: 600}
+#finding.louder {color: var(--rust)}
+details {border-top: 1px solid var(--rule); margin-top: 1rem; padding-top: .85rem}
+summary {cursor: pointer; font-weight: 600; color: var(--teal); padding: .5rem 0}
+details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
+@media (max-width: 880px) {
+  .board, .compare {grid-template-columns: 1fr}
+  .controls {border-left: 0; border-top: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1fr}
+  .group + .group {border: none; padding: 0}
+  .group:first-child {grid-row: span 2}
+  .points {padding: 0}
+  .lessons {padding: 1rem 0 0}
+  #plot {height: 270px}
+}
+@media (max-width: 580px) {
+  body {padding-inline: 12px}
+  header {padding: .4rem 0; gap: .2rem}
+  .wordmark {font-size: .94rem; gap: .28rem}
+  .wordmark svg {width: 25px; height: 25px}
+  #reset {font-size: .82rem; padding: .15rem}
+  header small {border: none; padding: 0; font-size: .78rem}
+  .intro {padding: 1.1rem 0 .85rem}
+  .intro p {font-size: .9rem; text-wrap: pretty}
+  .chart, .controls {padding: 1rem .8rem}
+  #plot {height: 212px}
+  #plot text {font-size: 12px}
+  .legend {font-size: .8rem; gap: .7rem}
+  .legend span::before {width: 17px}
+  #selected {padding: .6rem .75rem; gap: .15rem}
+  #selected .change {font-size: 1.1rem}
+  .values {font-size: .87rem}
+  .controls {display: flex; gap: 1rem}
+  .compare {margin-top: 1.2rem}
+  table, thead th {font-size: .82rem}
+  th, td {padding: .2rem}
+  tbody button {padding: .2rem .15rem}
+  td.change {max-width: 7.4rem}
+}
+</style>
+</head>
+<body>
+<header class="row">
+  <b class="row wordmark">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#00695f"/>
+      <path d="M6 16h4l3-10 5 20 4-15 2 5h2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+    </svg>
+    RoomToneANC
+  </b>
+  <small>静默演示</small>
+  <button id="reset">↺ 恢复初始</button>
+</header>
+<main>
+  <div class="intro">
+    <h1>挪开 20 厘米，还安静吗？</h1>
+    <p>控制麦和音箱固定，只移动虚拟测点。单音模拟，不采音、不播放、不接设备。</p>
+  </div>
+  <noscript>请在本地浏览器中启用 JavaScript 查看合成声场。</noscript>
+  <div class="board">
+    <section class="chart">
+      <div class="row wrap">
+        <h2>相对声压幅值</h2>
+        <div class="legend"><span>关</span><span class="active">开</span><span class="rise">增噪区域</span></div>
+      </div>
+      <svg id="plot" role="img" aria-label="横轴为相对耳位的厘米数。实线高于虚线处增噪，读数见下方测点和表格"></svg>
+      <div class="row move">
+        <label for="position">测点横移（cm）</label>
+        <b id="place"></b>
+      </div>
+      <input id="position" type="range" min="-40" max="40" value="20">
+      <div id="selected" role="status">
+        <span class="values">关 <b class="off"></b> → 开 <b class="on"></b></span>
+        <strong class="change"></strong>
+      </div>
+    </section>
+    <section class="controls" aria-label="模拟条件">
+      <div class="group">
+        <h2 id="scene">原始声场</h2>
+        <div class="choices" role="group" aria-labelledby="scene">
+          <button id="plane">
+            <svg viewBox="0 0 48 30" aria-hidden="true"><path d="M3 14H45"/><path d="M24 24V4" stroke-dasharray="2 3"/></svg>
+            横向一致
+          </button>
+          <button id="left">
+            <svg viewBox="0 0 48 30" aria-hidden="true"><path d="M3 21L11 26Q28 12 45 5"/><circle cx="11" cy="26" r="2"/></svg>
+            左侧节点
+          </button>
+          <button id="right">
+            <svg viewBox="0 0 48 30" aria-hidden="true"><path d="M3 21L11 26Q28 12 45 5"/><circle cx="11" cy="26" r="2"/></svg>
+            右侧节点
+          </button>
+        </div>
+        <p id="hint" class="note"></p>
+      </div>
+      <div class="group">
+        <div class="row"><label for="freq">嗡声频率</label><output id="hz" for="freq"></output></div>
+        <input id="freq" type="range" min="90" max="110" step="0.1" value="93">
+        <div class="row ends"><span>90 Hz</span><span>110 Hz</span></div>
+        <div class="presets"><button id="f93">93 Hz</button><button id="f996">99.6 Hz</button></div>
+      </div>
+      <div class="group">
+        <div class="row"><label for="node">节点距耳位</label><output id="distance" for="node"></output></div>
+        <input id="node" type="range" min="15" max="40" value="25">
+        <div class="row ends"><span>15 cm</span><span>40 cm</span></div>
+      </div>
+    </section>
+  </div>
+  <div class="compare">
+    <section class="points">
+      <h2 id="compare">同一次控制，三个位置</h2>
+      <table aria-labelledby="compare">
+        <thead><tr><th scope="col">点击定位</th><th scope="col">关</th><th scope="col">开</th><th scope="col">模拟变化</th></tr></thead>
+        <tbody>
+          <tr id="PL"><th scope="row"><button>PL 左 20 cm</button></th><td class="off"></td><td class="on"></td><td class="change"></td></tr>
+          <tr id="P0"><th scope="row"><button>P0 耳位</button></th><td class="off"></td><td class="on"></td><td class="change"></td></tr>
+          <tr id="PR"><th scope="row"><button>PR 右 20 cm</button></th><td class="off"></td><td class="on"></td><td class="change"></td></tr>
+        </tbody>
+      </table>
+      <p class="note">以耳位关闭控制时的幅值为 1。分贝按未舍入的功率比计算。原声压为零时，没有可比较的分贝值。</p>
+    </section>
+    <section class="lessons">
+      <h2>只看耳位会漏掉什么？</h2>
+      <p id="finding" aria-live="polite"></p>
+      <p class="note">演示不能用于现场放行。真实复测如有明显增噪、疑似超限或保护触发，应先停测，保持静音并保留记录。</p>
+    </section>
+  </div>
+  <details>
+    <summary>模型怎么算？真实房间还缺哪些证据？</summary>
+    <p>取声速 343 m/s，横移 x 和带符号的节点位置 s 都用米，波数 k = 2πf / 343。平面波垂直于横轴传播，线上原声压为 1。驻波由两个反向波叠加，原声压为 sin(k(s − x)) / sin(ks)，越过节点会反相。</p>
+    <p>音箱简化为正对耳位、相距 0.55 m 的自由场点声源，至测点距离 r = √(0.55² + x²)。它在耳位产生幅值 0.75 的反相声，在测点再乘 0.55 / r 并滞后 k(r − 0.55) 弧度。先按相位相加，再取幅值。衰减为 10 log₁₀(关功率 / 开功率)，单音功率与幅值平方成正比。负衰减在图中显示为增噪。</p>
+    <p>这里单独设定每种声场的耳位幅值，忽略反射对音箱的影响、背景、头部、校准和控制误差。图中没有实际房间的安静区边界。</p>
+    <p>现场需另获授权。还要测另一常用位置 P1。四点各需至少三组有效的关–开–关记录，耳位须覆盖至少两次独立事件。PL、PR 和 P1 每组的窄带和 80–200 Hz 宽带增噪都不得超过 3 dB。</p>
+  </details>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const points = {PL: -20, P0: 0, PR: 20};
+const plot = byId('plot');
+const position = byId('position');
+const frequency = byId('freq');
+const node = byId('node');
+let scene = 'right';
+
+// Superpose signed pressures. Taking magnitudes before adding loses the phase flip at a node.
+function pressure(cm) {
+  const x = cm / 100;
+  const k = 2 * Math.PI * frequency.valueAsNumber / 343;
+  const s = (scene === 'left' ? -1 : 1) * node.valueAsNumber / 100;
+  const source = scene === 'plane' ? 1 : Math.sin(k * (s - x)) / Math.sin(k * s);
+  const r = Math.hypot(.55, x);
+  const a = .75 * .55 / r;
+  const phase = k * (r - .55);
+  const off = Math.abs(source);
+  const on = Math.hypot(source - a * Math.cos(phase), a * Math.sin(phase));
+  return {off, on, db: off === 0 ? null : 20 * Math.log10(off / on)};
+}
+
+function readout(element, {off, on, db}) {
+  element.querySelector('.off').textContent = off.toFixed(3);
+  element.querySelector('.on').textContent = on.toFixed(3);
+  element.classList.toggle('louder', on > off);
+  const amount = Math.abs(db);
+  element.querySelector('.change').textContent =
+    db === null ? '增噪，无法比较 dB' : db === 0 ? '无变化' :
+    (db < 0 ? '增噪 ' : '降噪 ') + (amount < .01 ? '<0.01' : amount.toFixed(2)) + ' dB';
+}
+
+const inset = 30;
+function draw(cm) {
+  const width = plot.clientWidth, height = plot.clientHeight;
+  const top = 32, bottom = height - 27;
+  const X = x => inset + (x + 40) / 80 * (width - 2 * inset);
+  // Eighth-centimetre grid includes every selectable point and every possible node.
+  const samples = Array.from({length: 641}, (_, i) => {
+    const x = i / 8 - 40;
+    return {x, ...pressure(x)};
+  });
+  const limit = Math.ceil(2.1 * Math.max(...samples.map(p => Math.max(p.off, p.on)))) / 2;
+  const Y = y => bottom - y / limit * (bottom - top);
+  const xy = (x, y) => X(x).toFixed(2) + ',' + Y(y).toFixed(2);
+  const path = (list, key) => list.map(p => xy(p.x, p[key])).join(' ');
+  let svg = '';
+  for (let v = 0; v <= limit; v += .5) {
+    svg += `<path d="M${inset} ${Y(v)}H${width-inset}" stroke="#dce2df"/>
+            <text x="11" y="${Y(v)+4}">${v}</text>`;
+  }
+  for (let x = -40; x <= 40; x += 20) {
+    svg += `<text x="${X(x)}" y="${height-5}">${x>0?'+':''}${x}</text>`;
+  }
+  for (const [id, x] of Object.entries(points)) {
+    svg += `<path d="M${X(x)} 24V${bottom}" stroke="#acb9b8" stroke-dasharray="3 4"/>
+            <text x="${X(x)}" y="17" class="${x===cm?'picked':''}">${id}</text>`;
+  }
+  const rise = samples.filter(p => p.on > p.off);
+  if (rise.length) {
+    // The one-node field has a single rise interval on the node side.
+    svg += `<polygon points="${path(rise,'off')} ${path(rise.reverse(),'on')}" fill="#ffd9be"/>`;
+  }
+  svg += `<polyline points="${path(samples,'off')}" fill="none" stroke="#596876" stroke-width="2.4" stroke-dasharray="7 5"/>
+          <polyline points="${path(samples,'on')}" fill="none" stroke="#00695f" stroke-width="3" stroke-linejoin="round"/>
+          <path d="M${X(cm)} 24V${bottom}" stroke="#162e35" stroke-width="1.5"/>`;
+  const {off, on} = pressure(cm);
+  svg += `<rect x="${X(cm)-4.5}" y="${Y(off)-4.5}" width="9" height="9" fill="#fff" stroke="#596876" stroke-width="2"/>
+          <circle cx="${X(cm)}" cy="${Y(on)}" r="5" fill="#00695f" stroke="#fff" stroke-width="1.5"/>`;
+  plot.innerHTML = svg;
+}
+
+function render() {
+  const cm = position.valueAsNumber;
+  const uniform = scene === 'plane';
+  const side = scene === 'left' ? '左' : '右';
+  for (const id of ['left', 'right', 'plane']) {
+    byId(id).setAttribute('aria-pressed', scene === id);
+  }
+  byId('hint').textContent = uniform ? '沿这条线，原声压处处相同。音箱到各点的距离仍不同。' :
+    '驻波在' + side + '侧节点处的声压为零。越过节点，原声的相位会反转。';
+  byId('hz').textContent = frequency.value + ' Hz';
+  byId('distance').textContent = uniform ? '无节点' : side + '侧 ' + node.value + ' cm';
+  node.disabled = uniform;
+  node.setAttribute('aria-valuetext', byId('distance').textContent);
+  frequency.setAttribute('aria-valuetext', byId('hz').textContent);
+  const where = cm === 0 ? '耳位 P0' : (cm < 0 ? '左移 ' : '右移 ') + Math.abs(cm) + ' cm';
+  byId('place').textContent = where;
+  position.setAttribute('aria-valuetext', where);
+  readout(byId('selected'), pressure(cm));
+  for (const [id, x] of Object.entries(points)) {
+    readout(byId(id), pressure(x));
+    byId(id).querySelector('button').setAttribute('aria-pressed', x === cm);
+  }
+  const finding = byId('finding');
+  const near = pressure(scene === 'left' ? -20 : 20);
+  finding.classList.toggle('louder', near.on > near.off);
+  finding.textContent = uniform ? '横向一致时，左右邻点都变安静了。选一个驻波节点，比较同一耳位降幅下的两侧。' :
+    near.db === null ? side + '邻点恰在原声节点上。开控制后，这里从无声变为有声，分贝比值没有定义。' :
+    near.db < 0 ? side + '邻点的原声很弱，加入控制声后反而更响。' + (near.db < -3 ? '模拟增噪已超过 3 dB。' : '') :
+    '两侧邻点都有改善。把节点移到距耳位 20 厘米处，看看哪边会变响。';
+  draw(cm);
+}
+
+function move(cm) {
+  position.value = cm;
+  render();
+}
+for (const [id, cm] of Object.entries(points)) {
+  byId(id).querySelector('button').onclick = () => {
+    move(cm);
+    if (plot.getBoundingClientRect().top < 0) {
+      position.focus({preventScroll: true});
+      plot.closest('section').scrollIntoView({block: 'start'});
+    }
+  };
+}
+plot.onclick = event => {
+  const pixel = event.clientX - plot.getBoundingClientRect().left;
+  move(Math.round(80 * (pixel - inset) / (plot.clientWidth - 2 * inset) - 40));
+};
+for (const id of ['left', 'right', 'plane']) {
+  byId(id).onclick = () => {scene = id; render();};
+}
+for (const input of [frequency, node, position]) input.oninput = render;
+byId('f93').onclick = () => {frequency.value = 93; render();};
+byId('f996').onclick = () => {frequency.value = 99.6; render();};
+byId('reset').onclick = () => {
+  scene = 'right';
+  frequency.value = 93;
+  node.value = 25;
+  move(20);
+};
+new ResizeObserver(() => draw(position.valueAsNumber)).observe(plot);
+render();
+</script>
+</body>
+</html>

@@ -8,6 +8,8 @@
 
 跟踪范围包含 90 Hz 和 110 Hz。以 93 Hz 为例，先在仅监听状态等主峰复核。出现候选或频谱亮条时仍可能有相近双音，读数不稳定就继续静音。**100 Hz 的校准不能用于 93 Hz。** 将来获准接入实机后，先退出旧授权，按[本机校准和复核流程](docs/modes.md)在当前频率重新确认。不要靠增大音量争取锁定。
 
+想知道耳位变安静后旁边会不会更响，下载仓库后直接用浏览器打开 [tools/field.html](tools/field.html)。先看右移 20 cm 的读数，再切到“横向一致”。[声场演示](docs/resonance.md#移动虚拟测点)只用合成数值，不需要联网、播放或采音。
+
 想先看懂频差，在仓库根目录运行 `python3 -m host.evaluate demo --peak-hz 93`。默认演练 ADV 独立版。Atom 在末尾加 `--variant atom`，Launcher 加 `--variant launcher`。同样的耳位降幅下，比较 93.050 Hz 和 93.051 Hz，再看邻点增噪时为什么先停测。全程[静默演练](docs/evaluate.md#按主频演练)，无需准备表格。
 
 想看[为什么校准做完了还要复核](docs/evaluate.md#为什么校准做完了还要复核)，运行 `python3 -m host.evaluate probe --peak-hz 93`。需要现有 C++17 编译器。用虚拟声路比较拍频干扰、同频背景和跨 ±180° 的三次读数，不接设备或播放声音。

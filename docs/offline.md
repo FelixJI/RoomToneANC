@@ -17,6 +17,8 @@ python3 tests/evaluate/run.py -v
 python3 tests/integration/run.py
 ```
 
+只复算[静默声场演示](resonance.md#移动虚拟测点)时，沿用工作流中的 Playwright Core、`NODE_PATH` 和 `CHROME_BIN`，在根目录运行 `node tests/web/field.cjs`。测试直接打开本地页面，按一个周期的 128 个时刻独立叠加声压，复核三种视口的读数、触摸和键盘操作，无需启动服务。
+
 [调度回放](../tests/integration/scheduled.cpp)与固件共用 [Scheduler::start、tick、process、stop](../firmware/runtime/scheduler.h)。主机替换分配、任务、时钟和外设，在按键扫描预热后从零开始。固件与主机共用[启动编排](../firmware/main/startup.h)，先做静音内存自检，再由[本机证据](../firmware/main/local_proof.h)核对当前轮次的按键释放、屏幕绘制回执与声路自检。仅主机替身提供模拟授权，固件始终不签发实物授权。
 
 第 0 块显示静音，第 1 块通过保护检查后由串行任务在定时作业外执行 [AudioStart](../firmware/main/audio_start.h) 启动，第 2 块开始监听。缺少回执、自检或授权时不打开端口。启动自检失败或模拟总线打开失败时保持静音。通过模拟按键确认校准和控制，检查授权前的静音、校准探测及授权后的受控非零输出。另在调度队列仍有非零待播帧时复位，验证旧许可失效、校准清除、待播帧未写入及重新自检后只监听。
