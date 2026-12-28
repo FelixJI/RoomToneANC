@@ -1,4 +1,5 @@
 #pragma once
+#include "quantized.h"
 #include "../tracker/tracker.h"
 #include <cstring>
 
@@ -104,6 +105,7 @@ private:
     struct WeakInput {
         PhaseResponse phase;
         QuietResponse quiet;
+        QuantizedResponse quantized;
         static constexpr int settle = 2;
         static constexpr double reduction = .04;
         static constexpr double small = .00025;

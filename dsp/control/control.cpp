@@ -281,10 +281,12 @@ bool Control::WeakInput::failed(IQ error, IQ source, double background,
     // Equilibrium of the leaky correction below, including regularization.
     const double target = 1 / (1 + adaptation / leakage / (1 + regularization / gain2));
     const double noise = std::max(variance, 2 * background / Tracker::rate);
-    if (major || quiet.suspect(error, source, noise, ratio - target, tracking)) {
+    if (major || quiet.suspect(error, source, noise, ratio - target, tracking) ||
+        quantized.suspect(error, source, ratio - target)) {
         small_check = !major;
         confirming = false;
         quiet = {};
+        quantized.reset();
         phase = {};
         before = ratio.real();
         consecutive = 0;
@@ -466,6 +468,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
 #endif
             if (onset.observing(updates))
                 onset.observe(source, carrier);
+            weak.quantized.observe(x, source, carrier);
             weak.observe(source, carrier);
             error_window.add(x, carrier);
             source_energy += source * source;
