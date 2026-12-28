@@ -124,6 +124,44 @@ void mixed_readings() {
     reject(15,5,1800);  // A MIX1 record must not carry a delta.
 }
 
+void companions() {
+    // Previous releases' records can stay in place beside the new format.
+    Store store;
+    Journal current, reboot;
+    store.disk[1] = Words{0x334d5548,1,9000,9025,9050,1812};
+    store.disk[2] = Words{0x52494150,2,9300,9400,0,100};
+    store.disk[3] = Words{0x3158494d,3,9980,9980,9980,0};
+    assert(current.load(store));
+    for (unsigned i = 4; i <= 3*slots; ++i) {
+        const hum::Companions extra{i%3 != 0, i%3 != 1};
+        const int change = i%2 ? -1800 : 1800;
+        const Reading value{{9300,9300,9300},change,0,false,extra};
+        assert(current.save(store,value) && reboot.load(store));
+        const auto& restored = reboot.at(0)->value;
+        assert(restored.hz100 == value.hz100 && restored.delta10 == change);
+        assert(restored.companions.half == extra.half && restored.companions.twice == extra.twice);
+        if (i == 4) {
+            assert(reboot.at(1)->value.uncertain && reboot.at(2)->value.period100 == 100);
+            assert(reboot.at(3)->value.delta10 == 12);
+        }
+    }
+    for (const auto& bad : {Reading{{9300,9300,9300},0,0,true}, Reading{{9300,9400,0},0,100},
+                            Reading{{9300,0,9300}}, Reading{{9300,9300,9400}}}) {
+        auto entry = bad;
+        entry.companions = {true, true};
+        assert(!current.keep(entry) && !current.save(store,entry));
+    }
+    assert(store.writes == 3*slots-3 && reboot.size() == slots);
+    for (auto payload : {0u, 1800u, 0x1000u+3601, 0x4000u+0x2000, UINT32_MAX}) {
+        auto damaged = store;
+        (*damaged.disk[0])[5] = payload;
+        assert(!reboot.load(damaged) && reboot.at(0)->id == 3*slots);
+    }
+    (*store.disk[0])[3] = 0;
+    (*store.disk[0])[5] = 0x1000u+1800; // Zero delta cannot excuse a missing anchor.
+    assert(!reboot.load(store));
+}
+
 void rotation() {
     Journal ram, persistent;
     Store store;
@@ -230,6 +268,7 @@ void overflow() {
 int main() {
     boundaries();
     mixed_readings();
+    companions();
     rotation();
     corruption();
     powerLoss();
