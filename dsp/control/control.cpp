@@ -77,6 +77,34 @@ void Control::enable(Calibration model, bool timed_ramp) {
     active = true;
 }
 
+// A faded microphone can reconstruct a plausible source from the
+// delayed command alone. A steady matched loop normally leaves
+// ~1/51 residual from leakage. Allow brief crossings through a null.
+bool Control::weak_input(double input_power) {
+    constexpr double weak = .012;
+    const IQ ratio = e / d;
+    // A weak adjacent tone rotates in the complex plane. Monitor total
+    // microphone power *before* self reconstruction and energy in the
+    // quadrature component. A real level ramp through a null stays
+    // mostly in phase. Average 16 reports, then give each new report
+    // 1/16 weight while the microphone remains faint.
+    if (input_power < .5 * weak * weak * std::norm(reference)) {
+        faint = std::min(16, faint + 1);
+        quadrature += (ratio.imag() * ratio.imag() - quadrature) / faint;
+        if (faint == 16 && quadrature > .001 * .001) return true;
+    } else {
+        faint = 0;
+        quadrature = 0;
+    }
+
+    if (std::abs(ratio) >= weak) quiet_residual = 0;
+    else if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
+        weak_ratio = ratio;
+        quiet_residual = 1;
+    } else if (++quiet_residual >= 12) return true;
+    return false;
+}
+
 bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     static_assert(block == std::tuple_size<Tracker::Block>::value);
     if (reason) return false;
@@ -102,6 +130,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
             source -= std::real(path.h * applied * carrier);
             error_window.add(x, carrier);
+            mic_energy += x * x;
             source_window.add(source, carrier);
         }
         block_power += source * source / block;
@@ -113,6 +142,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
 
     e = error_window.value();
     d = source_window.value();
+    const double input_power = mic_energy / error_window.samples();
+    mic_energy = 0;
     error_window = source_window = {};
     if (!lock.confirmed()) {
         stop("lost_lock");
@@ -131,22 +162,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
              std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
+    else if (weak_input(input_power)) stop("mismatch");
     else {
-        // A faded microphone can reconstruct a plausible external tone
-        // from our own delayed command alone. A matched, stationary tone
-        // leaves about 1/51 residual from leakage. Reject a persistently
-        // weak, nearly constant residual fraction, but allow a level ramp
-        // to pass briefly through a null. Never re-arm on this evidence.
-        const IQ ratio = e / d;
-        if (std::abs(ratio) >= .012) quiet_residual = 0;
-        else if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
-            weak_ratio = ratio;
-            quiet_residual = 1;
-        } else if (++quiet_residual >= 12) {
-            stop("mismatch");
-            return true;
-        }
-
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms
         // apart. Lead the complex envelope by one report, not the oscillator.

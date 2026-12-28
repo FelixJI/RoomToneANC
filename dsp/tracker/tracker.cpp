@@ -133,6 +133,69 @@ bool Tracker::PeakCheck::changed(double unmatched, double short_jitter,
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
 
+// Check the shape, not just the size, of a level change after confirmation.
+// All samples still refer to the first confirmed peak throughout the event.
+bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
+                                       const std::array<double, capacity>& amplitudes,
+                                       double spread, double jitter, double shift) const {
+    const double anchor = span.mean();
+    double prior = envelope.front();
+    for (double level : envelope) {
+        if (std::abs(level - anchor) > .06 * anchor ||
+            std::abs(level - prior) > .018 * anchor) return false;
+        prior = level;
+    }
+    // A step can straddle a report. Compare every adjacent pair of
+    // 150 ms means at 10 ms spacing. At 2.5% per second the expected
+    // change is 0.375%, leaving room for noise below the 0.8% veto.
+    constexpr int span_cycles = 15;
+    double jump = 0;
+    for (int i = 0; i < 500; ++i) {
+        jump += amplitudes[i];
+        if (i >= span_cycles) jump -= 2 * amplitudes[i-span_cycles];
+        if (i >= 2*span_cycles) jump += amplitudes[i-2*span_cycles];
+        if (i+1 >= 2*span_cycles && std::abs(jump) > .008 * span_cycles * anchor)
+            return false;
+    }
+
+    const double rms_jitter = std::sqrt(jitter);
+    const double change = std::max(.0045 * anchor, 1.6 * rms_jitter);
+    std::array<double, 3> earlier{};
+    double last_rise = 0;
+    int last_ramp = -1;
+    for (int j = 0; j < 50; ++j) {
+        double front = 0, back = 0;
+        for (int i = 0; i < 5; ++i) {
+            front += amplitudes[10*j + i] / 5;
+            back += amplitudes[10*j + i + 5] / 5;
+        }
+        const double level = (front + back) * .5;
+        if (std::abs(level - anchor) > .06 * anchor ||
+            std::abs(level - envelope[j/5]) > .018 * anchor) return false;
+
+        // A ramp is visible within one report on a quiet background.
+        // For 300 ms changes require supporting motion in the same
+        // direction. The oldest pair has no predecessor and must pass
+        // the separate four-second trend veto below.
+        const double rise = j >= 3 ? level - earlier[j%3] : 0.;
+        const bool sustained = j == 3 || rise * last_rise > .5 * change * change;
+        if (std::abs(back - front) > std::max(.00075 * anchor, 3 * rms_jitter) ||
+            (std::abs(rise) > change && sustained)) last_ramp = j;
+        last_rise = rise;
+        earlier[j%3] = level;
+    }
+    if (std::abs(shift) >= .002 && spread < 1e-6 * anchor * anchor) return true;
+    if (last_ramp < 0) return false;
+    if (last_ramp >= 12) return true;
+
+    // Motion confined to the start of this window cannot justify a
+    // new trend in its final four seconds. Tighten the noise allowance
+    // when admitting a hold solely on this older evidence.
+    Envelope tail;
+    for (int j = 2; j < 10; ++j) tail.add(envelope[j]);
+    return !tail.moving(.5 * jitter);
+}
+
 bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained,
                                    bool short_trend) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
@@ -404,45 +467,9 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
             }
             persistent = trend.moving(noise / (50 * 451));
         }
-        // R02: only a controller already driving a confirmed tone may
-        // tolerate small level trends. Anchor the entire five seconds to
-        // the original confirmation, never to a sliding reference.
-        // Require at least 97% coherent power even with phase curvature.
-        bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= 0.97;
-        if (hold) {
-            const double anchor = peaks.span.mean();
-            // A slow split at a beat maximum has the same phase and
-            // nearly the same amplitude as the previous single tone.
-            // The old trend veto still applies unless there is evidence
-            // of a frequency change or a distinct, bounded level ramp.
-            const double noise = std::sqrt(jitter);
-            const double change = std::max(0.0045 * anchor, 1.6 * noise);
-            bool moving = std::abs(out.hz - carrier_hz) >= .002 && spread < 1e-6 * anchor * anchor;
-            double prior = envelope.front();
-            for (double level : envelope) {
-                if (std::abs(level - anchor) > 0.06 * anchor ||
-                    std::abs(level - prior) > 0.018 * anchor) hold = false;
-                prior = level;
-            }
-            // Check each 100 ms too: a half-second mean can hide a step.
-            // Compare to the mean 300 ms earlier within this same window.
-            std::array<double, 3> earlier{};
-            for (int j = 0; j < 50 && hold; ++j) {
-                double front = 0, back = 0;
-                for (int i = 0; i < 5; ++i) {
-                    front += amplitudes[10*j + i] / 5;
-                    back += amplitudes[10*j + i + 5] / 5;
-                }
-                const double level = (front + back) * .5;
-                // On a quiet background a ramp is visible within one report.
-                if (std::abs(back - front) > std::max(0.00075 * anchor, 3 * noise) ||
-                    (j >= 3 && std::abs(level - earlier[j%3]) > change)) moving = true;
-                earlier[j%3] = level;
-                if (std::abs(level - anchor) > 0.06 * anchor ||
-                    std::abs(level - envelope[j/5]) > 0.018 * anchor) hold = false;
-            }
-            hold = hold && moving;
-        }
+        // Only a controller already driving a confirmed tone may hold.
+        const bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= .97 &&
+                          peaks.allows_change(envelope, amplitudes, spread, jitter, out.hz - carrier_hz);
         const bool varying = spread > differences / (8 * 499) + 1e-8 * mean * mean;
         beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   (!hold && (varying || persistent)) ||

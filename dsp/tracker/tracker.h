@@ -81,6 +81,9 @@ private:
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
         bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
+        bool allows_change(const std::array<double, 10>& envelope,
+                           const std::array<double, capacity>& amplitudes,
+                           double spread, double jitter, double shift) const;
         bool competing(const Envelope& window, double newest, double jitter, double sustained,
                        bool short_trend);
     } peaks{};

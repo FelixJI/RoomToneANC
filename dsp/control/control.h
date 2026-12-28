@@ -9,6 +9,7 @@ using IQ = std::complex<double>;
 struct Projection {
     void add(double x, IQ carrier);
     IQ value() const;
+    int samples() const { return count; }
     double fitted_power(IQ z) const {
         return count ? std::real(z * std::conj(sum)) / count : 0;
     }
@@ -60,6 +61,7 @@ public:
 
 private:
     void stop(const char* why);
+    bool weak_input(double input_power);
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
@@ -72,7 +74,8 @@ private:
     // Raw adjacent rotations are retained separately from the bounded lead.
     IQ last_source{}, weak_ratio{};
     double advance{};
-    int excursion{}, quiet_residual{};
+    int excursion{}, quiet_residual{}, faint{};
+    double mic_energy{}, quadrature{};
     std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;
