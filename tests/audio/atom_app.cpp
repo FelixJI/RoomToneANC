@@ -75,7 +75,7 @@ struct Bus {
     audio::Block block{};
     unsigned opened{}, writes{}, closes{}, gap_at{};
     bool live{}, ready = true, clear_ok = true;
-    double hz = 93.;
+    double hz = 93., second{}, ratio = 1.;
     bool open(std::uint64_t generation) {
         assert(!live && generation == 1);
         ++opened;
@@ -87,8 +87,11 @@ struct Bus {
     }
     audio::Completion read() {
         constexpr double tau = 6.283185307179586;
-        for (unsigned i = 0; i < block.size(); ++i)
-            block[i] = float(.12*std::cos(tau*hz*(writes*block.size()+i)/audio::rate));
+        for (unsigned i = 0; i < block.size(); ++i) {
+            const double t = tau*(writes*block.size()+i)/audio::rate;
+            const double other = second ? ratio*std::cos(second*t) : 0.;
+            block[i] = float(.12*(std::cos(hz*t) + other));
+        }
         return {1, writes + unsigned(writes+1 == gap_at), &block, audio::Reason::none};
     }
     bool overflowed() const { return false; }
@@ -174,6 +177,40 @@ void use_meter() {
     std::puts("Boot held, bounce, 93 Hz, cancel, 100 Hz, newest first, timeout, gap, init: TX zero");
 }
 
+void beats() {
+    Rig<Store> r;
+    auto& d = r.screen;
+    assert(r.owner.start(d,true));
+    r.bus.second = 94;
+    assert(r.press() && d.is(0,"RX/TX OFF") && d.is(1,"TWO PEAKS") && d.steps == 9);
+    assert(d.is(2,"1  93.00HZ") && d.is(3,"2  94.00HZ") && d.is(4,"RISE-FALL"));
+    assert(d.is(5,"1.00 SEC") && d.is(6,"SAVED") && d.is(7,"TAP TEST"));
+    r.cancel_at = 799;
+    assert(r.press() && d.is(3,"CANCELLED") && d.is(5,"NOT SAVED") && Store::writes == 1);
+    r.cancel_at = 0;
+    r.late_at = 800;
+    assert(r.press() && d.is(3,"TOO LATE") && Store::writes == 1);
+    r.late_at = 0;
+    r.bus.second = 0;
+    assert(r.press() && d.is(1,"REPEATED") && d.is(4,"3  93.00HZ"));
+    r.bus.hz = 99.6;
+    r.bus.second = 100;
+    r.bus.ratio = .4;
+    assert(r.press() && d.is(1,"UNCERTAIN") && d.is(5,"RECHECK") && d.is(6,"SAVED"));
+    assert(!r.bus.live && Store::writes == 3);
+    Rig<Store> reboot;
+    auto& log = reboot.screen;
+    assert(reboot.owner.start(log,true) && reboot.press(true));
+    assert(log.is(0,"LOG1/3 OFF") && log.is(1,"UNCERTAIN") && log.is(5,"RECHECK"));
+    assert(reboot.press() && log.is(0,"LOG2/3 OFF") && log.is(1,"REPEATED"));
+    assert(reboot.press() && log.is(0,"LOG3/3 OFF") && log.is(1,"TWO PEAKS"));
+    assert(log.is(2,"1  93.00HZ") && log.is(3,"2  94.00HZ") && log.is(5,"1.00 SEC"));
+    assert(log.is(6,"HOLD BACK") && log.is(7,"TAP BACK") && !reboot.bus.opened);
+    Store::opens = Store::writes = 0;
+    for (auto& entry : Store::records) entry = {};
+    std::puts("93/94 Hz, cancel, timeout, single retest, uncertain, reboot and mixed log: TX zero");
+}
+
 void faults() {
     Rig<> no_key, init, before, last, checking, complete, fatal, both;
     assert(!no_key.owner.start(no_key.screen,false) && no_key.screen.is(1,"KEY ERROR"));
@@ -255,5 +292,6 @@ int main() {
     use_meter();
     faults();
     pulses();
+    beats();
     persistence();
 }

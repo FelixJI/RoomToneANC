@@ -136,10 +136,18 @@ void run() {
                     report.high > report.low ? unsigned((report.high-report.low)*1000000) : 0u);
 #if ATOM_HUM
         if (report.result == mic::Result::complete) {
-            std::printf(" | %s", result.stable ? "REPEATED" : result.hits ? "VARIABLE" : "UNCLEAR");
-            for (const auto& p : result.peaks) {
-                if (p.candidate) std::printf(" %.2fHz", double(p.frequency));
-                else std::printf(" --");
+            const auto& beat = result.beat;
+            if (beat.detected()) {
+                std::printf(" | TWO PEAKS %.2fHz %.2fHz | RISE-FALL %.2fs",
+                            beat.low100/100., beat.high100/100., beat.period100/100.);
+            } else {
+                std::printf(" | %s", beat.uncertain ? "UNCERTAIN" : result.stable ? "REPEATED" :
+                                    result.hits ? "VARIABLE" : "UNCLEAR");
+                for (const auto& p : result.peaks) {
+                    if (p.candidate) std::printf(" %.2fHz", double(p.frequency));
+                    else std::printf(" --");
+                }
+                if (!result.stable) std::printf(" RECHECK");
             }
             if (result.stable)
                 std::printf(" last-first=%+.1fdB", double(result.peaks[2].level_db-result.peaks[0].level_db));

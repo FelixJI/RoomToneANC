@@ -85,6 +85,45 @@ void boundaries() {
     }
 }
 
+void mixed_readings() {
+    const Reading beat{{9960,10000,0},0,250};
+    const Reading uncertain{{9980,9980,9980},0,0,true};
+    assert(!comparable(beat) && !comparable(uncertain));
+    for (const Reading& invalid : {Reading{{9300,9400,0},1,100}, Reading{{9300,9400,0},0,100,true},
+                                   Reading{{9300,9300,9300},1,0,true},
+                                   Reading{{0,9400,0},0,100}, Reading{{9400,9300,0},0,100},
+                                   Reading{{9300,9400,9500},0,100}, Reading{{9300,9400,0},0,250},
+                                   Reading{{9300,9400,0},0,UINT32_MAX}}) {
+        Store store;
+        Journal journal;
+        assert(!journal.keep(invalid) && !journal.save(store, invalid) && !store.writes);
+    }
+    Store store;
+    Journal current, reboot;
+    // The old HUM3 layout must work alongside both new records.
+    store.disk[1] = Words{0x334d5548,1,9000,9025,9050,1812};
+    assert(current.load(store) && current.at(0)->value.delta10 == 12);
+    for (unsigned i = 2; i <= 2*slots; ++i) {
+        const Reading value = i%3 == 2 ? beat : i%3 == 0 ? uncertain : sample(i);
+        assert(current.save(store,value) && reboot.load(store));
+        const auto& restored = reboot.at(0)->value;
+        assert(restored.hz100 == value.hz100 && restored.delta10 == value.delta10);
+        assert(restored.period100 == value.period100 && restored.uncertain == value.uncertain);
+        if (i == 3) assert(reboot.at(2)->value.delta10 == 12);
+    }
+    assert(reboot.at(1)->value.uncertain && reboot.at(2)->value.period100 == 250);
+    auto reject = [&](unsigned id, unsigned word, unsigned bad) {
+        auto damaged = store;
+        (*damaged.disk[id % slots])[word] = bad;
+        assert(!reboot.load(damaged) && reboot.at(0)->id == 2*slots);
+    };
+    reject(14,2,10000); // Equal peaks.
+    reject(14,4,9300);  // Third frequency in a pair.
+    reject(14,5,0);
+    reject(14,5,100);   // Wrong period for a 0.4 Hz gap.
+    reject(15,5,1800);  // A MIX1 record must not carry a delta.
+}
+
 void rotation() {
     Journal ram, persistent;
     Store store;
@@ -190,6 +229,7 @@ void overflow() {
 
 int main() {
     boundaries();
+    mixed_readings();
     rotation();
     corruption();
     powerLoss();
