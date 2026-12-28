@@ -10,6 +10,8 @@
 
 想先看懂频差，在仓库根目录运行 `python3 -m host.evaluate demo --peak-hz 93`。默认演练 ADV 独立版。Atom 在末尾加 `--variant atom`，Launcher 加 `--variant launcher`。同样的耳位降幅下，比较 93.050 Hz 和 93.051 Hz，再看邻点增噪时为什么先停测。全程[静默演练](docs/evaluate.md#按主频演练)，无需准备表格。
 
+想看[为什么校准做完了还要复核](docs/evaluate.md#为什么校准做完了还要复核)，运行 `python3 -m host.evaluate probe --peak-hz 93`。需要现有 C++17 编译器。用虚拟声路比较拍频干扰、同频背景和跨 ±180° 的三次读数，不接设备或播放声音。
+
 可在主机运行 `python3 tests/tracker/run.py`，核对 [93 Hz 及两个端点的模拟读数](docs/tracker.md)。该检查只用合成数值，不会播放。
 
 [Atom 静音测量工具](tools/bench/atom_mic/README.md)有独立的主机回放。模拟按键后，可在 6.4 秒合成数据上查看三窗读数或双峰与起伏周期，例如 93/94 Hz 约每秒变强一次。可检查中止、复测和历史回看，整个流程无需设备。单麦结果不能定位声源。
