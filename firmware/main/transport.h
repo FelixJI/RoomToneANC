@@ -29,11 +29,13 @@ struct Device {
         return i2c_master_transmit(handle, data, sizeof(data), 20) == ESP_OK;
     }
 
+    bool read(uint8_t reg, uint8_t& actual) {
+        return i2c_master_transmit_receive(handle, &reg, 1, &actual, 1, 20) == ESP_OK;
+    }
+
     bool set(uint8_t reg, uint8_t value) {
         uint8_t actual{};
-        return write(reg, value) &&
-               i2c_master_transmit_receive(handle, &reg, 1, &actual, 1, 20) == ESP_OK &&
-               actual == value;
+        return write(reg, value) && read(reg, actual) && actual == value;
     }
 
     void wait_reset() { vTaskDelay(pdMS_TO_TICKS(20) + 1); }
@@ -67,7 +69,9 @@ struct Channel {
     }
 };
 
-template<class Board>
+// A separate bench target can qualify VMID with the clocks running.
+// Existing boards always use the original, strict readback.
+template<class Board, bool (*start_channels)(Channel&, Channel&, Device&) = es8311::start>
 class I2s {
     static constexpr unsigned descriptors = 3;
     // FreeRTOS runs at 1 kHz. Every blocking transfer must stay well inside
@@ -131,7 +135,7 @@ public:
         generation_ = generation;
         sequence_ = 0;
         overflow_.store(false);
-        if (!es8311::start(rx_, tx_, codec_)) return false;
+        if (!start_channels(rx_, tx_, codec_)) return false;
         // Prime the RX ring with one block so every later read can use the
         // short timeout. The TX ring is zero-filled and stays silent meanwhile.
         vTaskDelay(pdMS_TO_TICKS(audio::period_us / 1000) + 1);

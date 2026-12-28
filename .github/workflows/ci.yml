@@ -7,8 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  required:
-    name: required
+  host:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -19,6 +18,15 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audio -Ifirmware/board tests/audio/test.cpp -o /tmp/audio-test
           /tmp/audio-test
+      - name: 验证 Atom 静音采样、屏显、按键、频谱、存储和故障退出
+        run: |
+          for check in atom_probe atom_mic atom_hum atom_spectrum atom_history atom_app; do
+            c++ -std=c++17 -O2 -Wall -Wextra -Werror -Ifirmware/board -Ifirmware/audio -Itools/bench/atom/main \
+              "tests/audio/$check.cpp" -o "$RUNNER_TEMP/$check"
+            "$RUNNER_TEMP/$check"
+          done
+          c++ -std=c++17 -Wall -Wextra -Werror -Itests/audio/nvs_fake tests/audio/atom_storage.cpp -o "$RUNNER_TEMP/atom_storage"
+          "$RUNNER_TEMP/atom_storage"
       - name: V17 独立版维护互斥、备用槽与首启回滚
         run: c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/update/test.cpp firmware/web/service.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-update && /tmp/test-update
       - name: 验证 Web 会话、实体确认、临时 TLS 与双视口
@@ -45,17 +53,6 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/scheduler/test.cpp firmware/runtime/runtime.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-scheduler
           /tmp/test-scheduler
-      - name: V7 / V16 双板三形态默认与集成构建、内存预算和失败路径
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware dsp
-          docker pull espressif/idf:v5.4.3
-          docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
-            -v "$RUNNER_TEMP/source.tar:/source.tar:ro" -e GITHUB_SHA \
-            espressif/idf:v5.4.3 bash -ec '
-              cd "$(mktemp -d)"
-              python3 /checks/build_matrix.py "$GITHUB_SHA" /source.tar
-              python3 /checks/test_build_matrix.py "$GITHUB_SHA"'
       - name: 用隔离的临时仓库验证合法与非法输入
         run: python3 .github/test_check_repository.py -v
       - name: 检查文档、记录表与公开文件边界
@@ -82,3 +79,54 @@ jobs:
           TMPDIR="$RUNNER_TEMP" python3 -m host.evaluate report --commit "$GITHUB_SHA" --templates --recovery "$RUNNER_TEMP/roomtone-recovery.json" --output "$RUNNER_TEMP/roomtone-report.json"
           python3 tests/integration/test_replay.py -v
           jq -e '(.variants | keys == ["adv","atom","launcher"]) and all(.variants[]; .recovery.verdict == "SIMULATED_PASS" and .gates.V8.simulated == "SIMULATED_PASS" and .real == "EVIDENCE_MISSING")' "$RUNNER_TEMP/roomtone-report.json"
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: V7 / V16 双板三形态默认与集成构建、内存预算和失败路径
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware dsp
+          docker pull espressif/idf:v5.4.3
+          docker run --pull never --rm --network none -v "${PWD}/.github:/checks:ro" \
+            -v "$RUNNER_TEMP/source.tar:/source.tar:ro" -e GITHUB_SHA \
+            espressif/idf:v5.4.3 bash -ec '
+              cd "$(mktemp -d)"
+              python3 /checks/build_matrix.py "$GITHUB_SHA" /source.tar
+              python3 /checks/test_build_matrix.py "$GITHUB_SHA"'
+  meter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 仅离线编译 Atom 地址检查、静音采样、诊断与两种频谱工具
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git archive --format=tar --output="$RUNNER_TEMP/source.tar" "$GITHUB_SHA" firmware/board firmware/main firmware/audio firmware/ui tools/bench/atom tools/bench/atom_mic
+          docker pull espressif/idf:v5.4.3
+          docker run --pull never --rm --network none -v "$RUNNER_TEMP/source.tar:/source.tar:ro" \
+            espressif/idf:v5.4.3 bash -ec '
+              cd "$(mktemp -d)"
+              tar xf /source.tar
+              (cd tools/bench/atom && idf.py -DIDF_TARGET=esp32s3 build)
+              (cd tools/bench/atom_mic && idf.py -DIDF_TARGET=esp32s3 build)
+              (cd tools/bench/atom_mic && idf.py -B build-diag -DIDF_TARGET=esp32s3 -DATOM_INIT_DIAG=ON build)
+              (cd tools/bench/atom_mic && idf.py -B build-hum -DIDF_TARGET=esp32s3 -DATOM_HUM=ON build)
+              (cd tools/bench/atom_mic && idf.py -B build-flash -DIDF_TARGET=esp32s3 -DATOM_HUM_FLASH=ON build)'
+  required:
+    name: required
+    needs: [host, firmware, meter]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 三组验证均须成功
+        run: |
+          test "${{ needs.host.result }}" = success
+          test "${{ needs.firmware.result }}" = success
+          test "${{ needs.meter.result }}" = success
