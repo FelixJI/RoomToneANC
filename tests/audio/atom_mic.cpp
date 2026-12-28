@@ -23,6 +23,39 @@ struct Fake {
     bool clear() { assert(stopped); cleared = true; return clean; }
 };
 
+struct SimClock {
+    std::uint32_t tick;
+    unsigned late, missed;
+    unsigned calls{};
+    std::uint32_t now() const { return tick; }
+    bool delay_until(std::uint32_t& next, unsigned period) {
+        assert(period == 8);
+        next += period;
+        ++calls;
+        tick = next + (calls == late ? 1u : 0u);
+        return calls != missed;
+    }
+};
+
+void deadlines() {
+    auto check = [](std::uint32_t start, unsigned wake_late, unsigned missed, unsigned expected) {
+        Fake bus;
+        bus.input[1] = .3f;
+        mic::Cadence<SimClock> wait{{start,wake_late,missed}};
+        const auto r = mic::collect<800,mic::hum_settle>(bus, []{return false;}, wait,
+            [](unsigned, const audio::Block&){});
+        assert(r.received == expected && bus.cleared);
+        if (wake_late || missed)
+            assert(r.result == mic::Result::fault && r.reason == audio::Reason::timeout);
+        else assert(r.result == mic::Result::complete);
+    };
+    check(13,800,0,800);
+    check(13,1,0,1);
+    check(13,0,799,799);
+    check(UINT32_MAX-7,0,0,800);
+    check(UINT32_MAX-7,1,0,1);
+}
+
 struct Checked : Fake {
     inline static unsigned committed{};
     audio::Reason write_checked(const audio::Block& data, const audio::Permit* p,
@@ -113,6 +146,7 @@ void qualify() {
 
 int main() {
     mute_before_start();
+    deadlines();
     reject_output();
     qualify();
     diag::Trace vmid;

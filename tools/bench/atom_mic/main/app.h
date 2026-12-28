@@ -49,12 +49,13 @@ public:
 
         if (!paint(screen, measuring())) return false;
         bool visible = true;
-        static_assert(hum::settle == mic::hum_settle && hum::total == 32*25);
+        static_assert(hum::settle == mic::hum_settle);
         const auto report = mic::collect<hum::total, hum::settle>(bus,
             [&] { return !visible || pressed(); }, wait,
             [&](unsigned i, const audio::Block& input) {
                 scan.add(i, input);
-                if (i%25 == 24) visible = screen.progress(i/25);
+                if (i+1 < hum::total && (i+1) % step_blocks == 0)
+                    visible = screen.progress(i / step_blocks);
             });
         // Always consume/reset the partial scan before another press.
         const auto result = scan.finish();

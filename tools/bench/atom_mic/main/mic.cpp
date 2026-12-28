@@ -47,18 +47,13 @@ bool configure_key() {
 }
 
 #if !ATOM_INIT_DIAG
-struct Wait {
-    TickType_t next{};
-    bool first = true;
-    bool operator()() {
-        if (first) {
-            next = xTaskGetTickCount();
-            first = false;
-            return true;
-        }
-        return xTaskDelayUntil(&next, pdMS_TO_TICKS(audio::period_us / 1000)) == pdTRUE;
+struct Ticks {
+    TickType_t now() const { return xTaskGetTickCount(); }
+    bool delay_until(TickType_t& next, unsigned ms) const {
+        return xTaskDelayUntil(&next, pdMS_TO_TICKS(ms)) == pdTRUE;
     }
 };
+using Wait = mic::Cadence<Ticks>;
 #endif
 
 #if ATOM_HUM_FLASH

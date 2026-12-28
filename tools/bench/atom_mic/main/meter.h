@@ -7,6 +7,11 @@
 #include <cstring>
 
 namespace meter {
+// At most two progress updates a second. The tenth interval ends
+// with the result page, only after shutdown has been confirmed.
+constexpr unsigned steps = 9, step_blocks = hum::total / (steps + 1);
+static_assert(step_blocks * (steps + 1) == hum::total && step_blocks * audio::period_us >= 500000);
+
 enum class Action { none, measure, latest, next, back };
 
 class Key {
@@ -94,7 +99,7 @@ inline Page standby(bool persistent) {
 }
 
 inline Page measuring() {
-    // Leave row 5 empty for the 32 progress segments.
+    // Leave row 5 empty for the progress segments.
     return {{"OUT OFF", "MIC TEST", "", "MEASURING", "6.4 SEC", "", "", "PRESS STOP"}};
 }
 

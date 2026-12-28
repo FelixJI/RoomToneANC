@@ -35,6 +35,7 @@ struct Store {
 struct Display {
     meter::Page page{};
     unsigned paints{}, steps{}, fail_on{}, fail_step{};
+    const unsigned* received{};
     bool blanked{}, clear_on_blank{};
     bool show(const meter::Page& p) {
         unsigned rows = 0;
@@ -50,7 +51,7 @@ struct Display {
     }
     bool progress(unsigned index) {
         assert(is(0, "OUT OFF") && is(7, "PRESS STOP"));
-        assert(index == steps && index < 32);
+        assert(index == steps && index < 9 && *received == 80*(index+1));
         return ++steps != fail_step;
     }
     void blank(bool cleared) { blanked = true; clear_on_blank = cleared; }
@@ -91,11 +92,22 @@ struct Rig {
     meter::App<Backend> owner;
     Display screen;
     Bus bus;
+    Rig() { screen.received = &bus.writes; }
     unsigned cancel_at{}, late_at{};
+    struct Ticks {
+        unsigned late{};
+        unsigned tick = 13, sleeps{};
+        unsigned now() const { return tick; }
+        bool delay_until(unsigned& next, unsigned period) {
+            next += period;
+            tick = next + (++sleeps == late ? 1u : 0u);
+            return true; // Able to block, but may not run on the due tick.
+        }
+    };
     bool sample(bool down, unsigned times) {
         while (times--) {
             auto pressed = [&]{ return down || (bus.live && cancel_at && bus.writes == cancel_at); };
-            auto wait = [&]{ return !late_at || bus.writes != late_at; };
+            mic::Cadence<Ticks> wait{{late_at}};
             if (!owner.poll(screen, bus, pressed, wait)) return false;
         }
         return true;
@@ -118,7 +130,7 @@ void use_meter() {
     assert(r.press(true) && d.is(1,"NO LOG") && r.press() && d.is(7,"TAP TEST"));
     assert(!r.bus.opened);
     assert(r.sample(false,4) && r.sample(true,10) && r.sample(false,2) && !r.bus.opened);
-    assert(r.sample(false,1) && d.steps == 32 && r.bus.writes == 800);
+    assert(r.sample(false,1) && d.steps == 9 && r.bus.writes == 800);
     assert(!r.bus.live && d.is(0,"RX/TX OFF") && d.is(1,"REPEATED") && d.is(2,"1  93.00HZ"));
     assert(d.is(6,"RAM ONLY") && d.is(7,"TAP TEST"));
     r.cancel_at = 400;
@@ -126,7 +138,7 @@ void use_meter() {
     assert(r.sample(true,100) && r.sample(false,7) && r.bus.opened == 2);
     r.cancel_at = 0;
     r.bus.hz = 100;
-    assert(r.press() && d.is(2,"1 100.00HZ") && d.is(4,"3 100.00HZ") && d.steps == 32);
+    assert(r.press() && d.is(2,"1 100.00HZ") && d.is(4,"3 100.00HZ") && d.steps == 9);
     assert(r.press(true) && d.is(0,"LOG1/2 OFF") && d.is(2,"1 100.00HZ"));
     assert(r.press() && d.is(0,"LOG2/2 OFF") && d.is(2,"1  93.00HZ"));
     assert(r.press() && d.is(7,"TAP TEST"));
@@ -151,8 +163,8 @@ void faults() {
     before.screen.fail_on = 2;
     assert(before.owner.start(before.screen) && !before.press() && before.screen.blanked);
     before.stopped(0);
-    last.screen.fail_step = 32;
-    assert(last.owner.start(last.screen) && !last.press() && last.screen.clear_on_blank);
+    last.screen.fail_step = 9;
+    assert(last.owner.start(last.screen) && !last.press() && last.screen.clear_on_blank && last.bus.writes == 720);
     last.stopped(1);
     complete.screen.fail_on = 3;
     assert(complete.owner.start(complete.screen) && !complete.press() && complete.screen.blanked);
@@ -162,7 +174,7 @@ void faults() {
     assert(fatal.screen.is(0,"STOP FAIL") && fatal.screen.is(7,"UNPLUG USB"));
     fatal.stopped(1);
     both.bus.clear_ok = false;
-    both.screen.fail_step = 9;
+    both.screen.fail_step = 4;
     assert(both.owner.start(both.screen) && !both.press());
     assert(both.screen.blanked && !both.screen.clear_on_blank);
     both.stopped(1);
@@ -173,6 +185,10 @@ void persistence() {
     Rig<Store> first, reboot, broken;
     assert(first.owner.start(first.screen) && first.screen.is(5,"LOCAL LOG"));
     assert(!Store::opens && !Store::writes);
+    first.late_at = 800;
+    assert(first.press() && first.screen.is(3,"TOO LATE") && first.screen.is(5,"NOT SAVED"));
+    assert(!first.bus.live && !Store::opens && !Store::writes);
+    first.late_at = 0;
     first.cancel_at = 799;
     assert(first.press() && !Store::opens && !Store::writes);
     first.cancel_at = 0;

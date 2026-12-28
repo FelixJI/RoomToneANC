@@ -62,11 +62,12 @@ public:
     }
     // Each segment is a single 60-byte SPI data transfer on the meter.
     bool progress(unsigned segment) {
-        if (segment >= 32) return false;
-        const unsigned left = 2 + 4*segment;
+        if (segment >= steps) return false;
+        const unsigned left = 5 + 14*segment;
+        static_assert(3 + (steps-1)*14 + 10 <= Display::width);
         std::uint16_t pixels[30];
         for (auto& pixel : pixels) pixel = 0xff07;
-        return window(0x2a, left, left+2) && window(0x2b, 86, 95) &&
+        return window(0x2a, left, left+9) && window(0x2b, 89, 91) &&
                command(0x2c) && send(true, pixels, sizeof pixels);
     }
     bool line(unsigned y, const std::uint16_t* pixels, unsigned width) {

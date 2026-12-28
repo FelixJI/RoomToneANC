@@ -14,6 +14,26 @@ struct Summary {
     float low = 1, high = -1;
 };
 
+// At 1 kHz a timely call to delay-until only proves the task blocked.
+// Check the tick it actually resumed on as well, including the final
+// wait where there is no subsequent frame to expose a late wake-up.
+template<class Clock>
+struct Cadence {
+    Clock clock{};
+    decltype(clock.now()) next{};
+    bool first = true;
+
+    bool operator()() {
+        static_assert(audio::period_us % 1000 == 0);
+        if (first) {
+            next = clock.now();
+            first = false;
+            return true;
+        }
+        return clock.delay_until(next, audio::period_us / 1000) && clock.now() == next;
+    }
+};
+
 // wait() anchors the schedule on its first call, then checks every 8 ms
 // deadline, including the work on the last block. No output offers.
 template<unsigned total, unsigned settle, class Bus, class Stop, class Wait, class Observe>
