@@ -93,11 +93,23 @@ private:
         bool suspect(bool eligible);
         double rotation(double turn, double mean, double nominal, double maximum);
     };
+    struct QuietResponse {
+        struct Pair { IQ error, echo; };
+        std::array<Pair, 10> history{};
+        std::size_t next{};
+        int stable{}, ready{}, repeats{};
+        double bias{};
+        bool suspect(IQ error, IQ source, double variance, IQ deviation, bool tracking);
+    };
     struct WeakInput {
         PhaseResponse phase;
+        QuietResponse quiet;
         static constexpr int settle = 2;
         static constexpr double reduction = .04;
+        static constexpr double small = .00025;
         double power{}, before{};
+        bool small_check{}, confirming{};
+        double decrease() const { return small_check ? small : reduction; }
         int consecutive{}, remaining{};
         Range in_phase, quadrature;
         IQ model{}, slope{};
@@ -105,7 +117,7 @@ private:
         bool tracking{}, constant{}, pending{};
         void observe(double x, IQ carrier);
         bool displaced(IQ d, double background);
-        bool failed(IQ error, IQ source, double background);
+        bool failed(IQ error, IQ source, double background, double variance, double gain2);
     } weak;
     Tracker tracker;
     Estimate lock{};

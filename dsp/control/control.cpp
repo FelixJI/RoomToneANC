@@ -6,6 +6,9 @@
 namespace roomtone {
 namespace {
 constexpr double tau = 6.283185307179586;
+constexpr double leakage = .001;
+constexpr double adaptation = .05;
+constexpr double regularization = 1.e-6;
 
 bool within_offset(double a, double b) {
     constexpr double rounding = band_high_hz * std::numeric_limits<double>::epsilon();
@@ -206,13 +209,47 @@ double Control::PhaseResponse::rotation(double turn, double mean, double nominal
     return nominal + change;
 }
 
+// At a very quiet fixed tone, a weak coherent residue can imitate the
+// expected steady error. Look for natural changes of the predicted echo
+// without a corresponding microphone response. Compare like-length
+// reports a second apart so that 96/104 ms alternation is not motion.
+bool Control::QuietResponse::suspect(IQ error, IQ source, double variance,
+                                     IQ deviation, bool tracking) {
+    const IQ echo = error - source;
+    const Pair previous = history[next];
+    history[next] = {error, echo};
+    next = (next + 1) % history.size();
+    const double movement = std::norm(echo - previous.echo);
+    const double power = std::norm(source);
+    // Estimated one-second projection noise, with a floor for rounding.
+    const double sigma = std::max(1.e-7, std::sqrt(variance / power));
+    // Require two settled seconds before a departure. Expire the
+    // reference after three seconds so a slow ramp cannot keep probing.
+    bias += .2 * (deviation.real() - bias);
+    if (sigma < 4.e-6 && std::abs(bias) < sigma) {
+        if (stable < 20) ++stable;
+        if (stable == 20) ready = 30;
+    } else stable = 0;
+    // Rounded level modulation alone can look stationary for several
+    // reports. Require quadrature evidence as well as in-phase drift.
+    const bool eligible = ready && tracking && sigma < 4.e-6 && std::abs(bias) > 4 * sigma
+                       && std::abs(deviation.real()) < WeakInput::small / 5
+                       && std::abs(deviation.imag()) > 2 * sigma;
+    if (ready) --ready;
+    const bool changed = movement > 4 * sigma * sigma * power;
+    const bool flat = std::norm(error - previous.error) < .1 * .1 * movement;
+    repeats = eligible && changed && flat ? repeats + 1 : 0;
+    return repeats >= 5;
+}
+
 // A matched steady loop leaves ~1/51 residual from leakage. If the
 // residual dips, or stays small while the scene changes, backing off
 // cancellation must expose more of the external tone.
-bool Control::WeakInput::failed(IQ error, IQ source, double background) {
+bool Control::WeakInput::failed(IQ error, IQ source, double background,
+                                double variance, double gain2) {
     const IQ ratio = error / source;
     const bool moved = displaced(source, background);
-    if (remaining) {
+    if (remaining && !small_check) {
         if (--remaining) return false;
         // Two adjacent reports span 200 ms, including the maximum
         // path delay (100 ms) and almost a full settled report.
@@ -226,7 +263,28 @@ bool Control::WeakInput::failed(IQ error, IQ source, double background) {
     // as that leakage rises, can miss a fade during convergence.
     const bool suppressed = power < .1;
     const bool suspect = phase.suspect(!tracking && suppressed);
-    if (consecutive == 8 || (moved && suppressed) || suspect) {
+    const bool major = consecutive == 8 || (moved && suppressed) || suspect;
+    // Never postpone a full check while testing the smaller decrease.
+    if (!major && remaining) {
+        if (--remaining) return false;
+        const double rise = ratio.real() - before;
+        if (confirming) return std::abs(rise) < .3 * small;
+        // A clear rise is a response. A fall can be external motion.
+        // Only a weak response followed by a flat report vetoes output.
+        if (rise < small / 2 && rise >= -.3 * small) {
+            before = ratio.real();
+            remaining = 1;
+            confirming = true;
+        }
+        return false;
+    }
+    // Equilibrium of the leaky correction below, including regularization.
+    const double target = 1 / (1 + adaptation / leakage / (1 + regularization / gain2));
+    const double noise = std::max(variance, 2 * background / Tracker::rate);
+    if (major || quiet.suspect(error, source, noise, ratio - target, tracking)) {
+        small_check = !major;
+        confirming = false;
+        quiet = {};
         phase = {};
         before = ratio.real();
         consecutive = 0;
@@ -468,7 +526,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
              std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
-    else if (weak.failed(e, d, background)) stop("mismatch");
+    else if (weak.failed(e, d, background, tracker.onset_variance(Tracker::rate), std::norm(path.h))) stop("mismatch");
     else {
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms
@@ -508,14 +566,16 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         }
         advance += 0.2 * (std::clamp(turn, -max_turn, max_turn) - advance);
         last_source = d;
-        const IQ corrected = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
+        const IQ corrected = (1 - leakage) * u
+                           - ramp * adaptation * std::conj(path.h) * e / (std::norm(path.h) + regularization);
         const double rotation = weak.phase.rotation(turn, advance, ramp * advance, max_turn);
         const IQ proposal = corrected * std::polar(1., rotation);
         const double ceiling = limit * std::min(ramp, std::min(++updates, 20) / 20.0);
         // Reduce only a command that was already active. Keep that
         // exact command through the delay, without a compensating boost.
         static_assert(WeakInput::reduction * limit <= slew);
-        if (weak.remaining == WeakInput::settle) u *= 1 - WeakInput::reduction;
+        static_assert(WeakInput::small < WeakInput::reduction);
+        if (weak.remaining == WeakInput::settle) u *= 1 - weak.decrease();
         else if (!weak.remaining) {
             const IQ delta = bound(proposal, ceiling) - u;
             if (std::abs(delta) > slew) weak.phase = {};
