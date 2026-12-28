@@ -12,6 +12,8 @@
 
 想看[为什么校准做完了还要复核](docs/evaluate.md#为什么校准做完了还要复核)，运行 `python3 -m host.evaluate probe --peak-hz 93`。需要现有 C++17 编译器。用虚拟声路比较拍频干扰、同频背景和跨 ±180° 的三次读数，不接设备或播放声音。
 
+校准通过后仍可能失锁。运行 `python3 -m host.evaluate resonance --peak-hz 93`，查看[空调噪声、共振与控制退出](docs/resonance.md)的五个静默示例。可分别复核声路拖尾、增益和延迟误差，模拟值不代表实测降噪。
+
 可在主机运行 `python3 tests/tracker/run.py`，核对 [93 Hz 及两个端点的模拟读数](docs/tracker.md)。该检查只用合成数值，不会播放。
 
 [Atom 静音测量工具](tools/bench/atom_mic/README.md)有独立的主机回放。模拟按键后，可在 6.4 秒合成数据上查看三窗读数或双峰与起伏周期，例如 93/94 Hz 约每秒变强一次。可检查中止、复测和历史回看，整个流程无需设备。单麦结果不能定位声源。

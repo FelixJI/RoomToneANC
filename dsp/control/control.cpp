@@ -398,7 +398,14 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             const IQ predicted = path.h * history[slot];
             const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
             weak.phase.observe(x, carrier, predicted, phase_history[slot]);
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+            // Change only the reconstruction. Keep the actual microphone
+            // input, phase-response check and error projection untouched.
+            const IQ echo = study ? study->shape(predicted) : predicted;
+            source -= std::real(echo * carrier);
+#else
             source -= std::real(predicted * carrier);
+#endif
             if (onset.observing(updates))
                 onset.observe(source, carrier);
             weak.observe(source, carrier);

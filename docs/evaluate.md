@@ -66,6 +66,10 @@ python3 -m host.evaluate probe --peak-hz 99.1
 
 运行 `python3 tests/plant/run.py -v` 可复现[旧时序对照](../tests/plant/legacy.cpp)和[配对回放](../tests/plant/worker.cpp)。旧候选每 2.48 秒重复相同的两段反相测量。两音间距为 4/2.48 Hz 时，每轮恰有四个拍频周期，即使没有响应，也可能连续三次误过。该反例只说明固定时序的局限。新回放不涉及板端调度、实际 DAC、声学拖尾、物理急停或实机声路验收。
 
+## 校准通过后为什么仍会退出
+
+用同一套 C++17 工具链运行 `python3 -m host.evaluate resonance --peak-hz 93`。对比纯延迟、噪声源未恢复、15 ms 拖尾和两种 100 ms 路径。只对运行到计分末尾的完整窗口给出衰减。改用 `--matrix` 查看 444 条路径，`--reference` 单独比较已知模型下的数字停机与模拟余响。详见[空调噪声、共振与校准后的失锁](resonance.md)。
+
 ## 1. 功率复算（AC1）
 
 根目录运行 `python3 -m host.evaluate recompute 记录.csv`，或用 `-` 从 stdin 读取。输入沿用原表头，每行一组关–开–关记录：
@@ -285,7 +289,7 @@ python3 -m host.evaluate report --commit "$rev" --bench adv "$tmp/adv-1.json" --
 
 - 报告正文默认写到 stdout。分板报告遇到停测项或指定输出文件时，还会在 stderr 给出[行动提示](offline.md#生成分板报告)。请分开两个流，以免非 JSON 文本混入正文。`--output` 仅允许在系统临时目录排他新建文件，拒绝空路径、已有文件、docs/ 与任何 measurements.csv。原表保持只有表头。
 - `--json` 输出结构化结果。
-- 退出码 0 仅表示计算完成，须另看结论。1 表示输入被拒绝或主机回放无法完成。2 表示用法错误或输出路径被拒绝。`bench` 的 `--board`、`--issue`、`--commit` 和 `demo`、`probe`、`bench`、`recompute` 的 `--peak-hz` 各只能指定一次。
+- 退出码 0 仅表示计算完成，须另看结论。1 表示输入被拒绝或主机回放无法完成。2 表示用法错误或输出路径被拒绝。`bench` 的 `--board`、`--issue`、`--commit` 和 `demo`、`probe`、`resonance`、`bench`、`recompute` 的 `--peak-hz` 各只能指定一次。
 
 ## 5. 验证与证据缺口
 
