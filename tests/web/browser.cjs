@@ -113,11 +113,11 @@ async function replay(browser,width,failedUpload=false) {
   assert.match(history,/连续锁定段数/);
   assert.match(history,/同一次嗡声可能有多段锁定/);
   const stop=page.locator('[data-cmd=stop]');
-  const inView=async()=>{
+  const inView=async(exit=/Esc/)=>{
     const rect=await stop.boundingBox();
     assert(rect && rect.y>=0 && rect.y+rect.height<=844 && rect.height>=44);
     assert(await stop.isEnabled());
-    assert.match(await page.textContent('#exit'),/Esc/);
+    assert.match(await page.textContent('#exit'),exit);
   };
   await inView();
   if (s.variant==='Launcher') {
@@ -167,8 +167,9 @@ async function replay(browser,width,failedUpload=false) {
   // A compatible snapshot can report either side of the calibration limit.
   // Real lockout can instead end the session. Do not depend on another command.
   for (const [reason,advice] of [['weak_path',/不要调高音量/],['mismatch',/声路/],
+                                 ['lost_lock',/嗡声/],['control',/核对原因码/],['quiet',/核对原因码/],
                                  ['unknown_fault',/核对原因码/],['stop',/音箱/]]) {
-    s.reason=reason;
+    Object.assign(s,{reason,pending:reason==='control'});
     await page.locator('#raw').filter({hasText:reason}).waitFor({state:'attached'});
     assert.equal(await page.textContent('#source'),'原因码 '+reason);
     assert(await page.isVisible('#source') && !await page.isVisible('#hz') && !await page.isVisible('#peak'));
@@ -179,8 +180,14 @@ async function replay(browser,width,failedUpload=false) {
       assert.match(await page.textContent('#reason'),/超出可信范围/);
       assert.doesNotMatch(await page.textContent('#reason'),/太弱/);
     } else assert.doesNotMatch(help,/不要调高音量/);
+    if (reason==='lost_lock') assert.match(await page.textContent('#reason'),/控制确认未通过/);
+    if (['quiet','control','unknown_fault'].includes(reason)) {
+      assert.match(await page.textContent('#reason'),/请在本机核对原因/);
+      assert.match(await page.textContent('#confirm'),/勿确认旧请求/);
+      assert.doesNotMatch(await page.textContent('#notice'),/确认预期/);
+    }
     assert(await page.isDisabled('[data-cmd=single]') && await page.isDisabled('[data-cmd=continuous]'));
-    await inView();
+    await inView(/核实音箱/);
   }
   offline=true;
   await page.waitForSelector('#stale');
@@ -989,6 +996,9 @@ async function delayedReplies(browser) {
   assert.deepEqual(commands.filter(c=>c.session===2).map(c=>[c.cmd,c.seq]),
     [['stop',1],['single',2],['stop',3],['stop',3],['stop',3],['stop',3]]);
   assert.equal(await page.textContent('#source'),'原因码 clipping');
+  assert.match(await page.textContent('#exit'),/核实音箱/);
+  assert.doesNotMatch(await page.textContent('#exit'),/屏幕键/);
+  await visibleStop();
   const stopWhileLocked=heldStop=gate();
   await stop.click();
   await stopWhileLocked.started;

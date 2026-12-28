@@ -789,17 +789,24 @@ void startup_failures() {
     System s;
     require(s.scheduler.start(),"boot");
     s.sink.fail_open=true;
+    bool visible=false;
     for(;at<180;++at) {
         s.display_ok=at>=10;
         s.authorize_open=at<10 || at>=80;
         s.path=at<80 || at>=100;
         s.step();
         if(at<100) require(!s.opens && s.guard.mode()==Mode::Muted,"open without proof");
+        if (s.guard.mode()==Mode::Locked && s.out.draw && s.out.frame.lit) {
+            const auto text=ui::render(s.out.frame);
+            visible=std::strstr(text.lines,"transport") && std::strstr(text.lines,"Audio link fault") &&
+                    std::strstr(text.lines,"Verify speaker mute");
+        }
         require(!s.sink.written && s.sink.applied==audio::Block{} &&
                 s.output_port.status().digital_clear && !s.guard.calibrated() &&
                 !s.guard.snapshot().grants,"failed open leaked");
     }
     require(s.opens==1 && s.resets && s.guard.mode()==Mode::Locked,"startup fault ignored");
+    require(visible,"open failure needs link and mute checks");
     require(s.guard.reason()==std::string("transport") && s.guard.summary().faults==1 &&
             !s.guard.summary().drops,"failed open has no capture block");
     s.stop();

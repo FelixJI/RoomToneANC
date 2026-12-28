@@ -197,11 +197,11 @@ inline const char* lockout_hint(std::string_view why) {
     if (why == "unstable_probe") return "Cal not stable\nCheck for changes\nin sound or setup";
     if (why == "background") return "Background changed\nCheck nearby sounds";
     if (why == "mismatch") return "Signal mismatch\nCheck hum and path\nVerify speaker mute";
-    if (why == "lost_lock") return "Lost tone lock\nCheck hum stability\nCheck for two peaks";
-    if (why == "frequency") return "Frequency changed\nCheck hum and cal";
+    if (why == "lost_lock") return "Tone check failed\nCheck hum stability\nCheck for two peaks";
+    if (why == "frequency") return "Freq check failed\nCheck hum and cal";
     if (why == "amplification") return "Level increased\nKeep speaker muted\nCheck mic + speaker";
     if (why == "clipping") return "Mic input clipped\nCheck input gain\nDo not raise volume";
-    if (why == "transport") return "Audio interrupted\nCheck audio link";
+    if (why == "transport") return "Audio link fault\nCheck audio link\nVerify speaker mute";
     if (why == "deadline" || why == "clock") return "Timing fault\nCheck timing and load";
     if (why == "stale" || why == "sequence" || why == "gap")
         return "Audio out of sync\nCheck stream order";

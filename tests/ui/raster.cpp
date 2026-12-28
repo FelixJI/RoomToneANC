@@ -130,12 +130,13 @@ void lockout(bool atom) {
     };
     check("weak_path","Do not raise volume");
     check("mismatch","Check hum and path");
-    check("lost_lock","Check hum stability");
+    check("lost_lock","Tone check failed");
+    check("frequency","Freq check failed");
     check("unstable_probe","Check for changes");
     check("background","Check nearby sounds");
     check("amplification","Keep speaker muted");
     check("clipping","Check input gain");
-    check("transport","Check audio link");
+    check("transport","Audio link fault");
     check("deadline","Check timing");
     check("stop","Stop requested");
     check("unfamiliar_fault","Keep test stopped");

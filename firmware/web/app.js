@@ -25,7 +25,20 @@ function graph(id, history, axis, low, high) {
   });
 }
 
+const lockReasons = {
+  frequency:'主频与控制条件不符', verify:'校准复核异常', stop:'收到停止信号',
+  panel:'本机按键或显示未就绪', transport:'采放通道异常', sequence:'音频块序号中断',
+  deadline:'音频块未按时完成', clock:'时钟异常', changed:'配置已变化', config:'配置无效',
+  lost_lock:'控制确认未通过', clipping:'输入出现削波', amplification:'检测到异常放大',
+  weak_path:'校准响应超出可信范围', unstable_probe:'校准响应不稳定', background:'校准时背景发生变化',
+  mismatch:'声路或外源不再匹配', output:'输出许可失效', nonfinite:'采样值异常',
+  gap:'数据流中断', invalid_sample:'无效采样', probe_index:'校准探测顺序异常', invalid:'输出值异常',
+  stale_model:'校准模型已失效', invalid_path:'声路模型无效', enable:'控制启动失败', mode:'控制状态不一致',
+  history:'输出历史不一致', stale:'读数已失效'
+};
+
 const reasons = {
+  ...lockReasons,
   warmup:'正在积累样本', silence:'当前未检出目标嗡声', weak_tone:'带内信号太弱',
   low_prominence:'主峰与背景不够分明', ambiguous:'证据不足，无法确认唯一主峰',
   unstable:'主频还不稳定', out_of_band:`主峰超出 ${bandLow}–${bandHigh} Hz`, stabilizing:'正在确认稳定性',
@@ -40,15 +53,8 @@ const reasons = {
   probe:'本机已确认校准探测', verify:'正在静音核验校准', relock:'正在重新锁定',
   wait:'等待符合条件的嗡声', recheck:'正在重新核对主频', control:'已进入控制',
   source_lost:'外源可能已消失', quiet:'已检测到停声', recur:'等待同一事件复现',
-  expired:'单次复现窗口已结束', cancel:'已收到撤销请求', stop:'收到停止信号',
-  panel:'本机按键或显示未就绪', transport:'采放通道异常', sequence:'音频块序号中断',
-  deadline:'音频块未按时完成', clock:'时钟异常', changed:'配置已变化', config:'配置无效',
-  lost_lock:'主频失锁', clipping:'输入出现削波', amplification:'检测到异常放大',
-  weak_path:'校准响应超出可信范围', unstable_probe:'校准响应不稳定', background:'校准时背景发生变化',
-  mismatch:'声路或外源不再匹配', output:'输出许可失效', nonfinite:'采样值异常',
-  gap:'数据流中断', invalid_sample:'无效采样', probe_index:'校准探测顺序异常', invalid:'输出值异常',
-  stale_model:'校准模型已失效', invalid_path:'声路模型无效', enable:'控制启动失败', mode:'控制状态不一致',
-  history:'输出历史不一致', stale:'读数已失效', boot:'正在自检', reset:'正在重新自检', listen:'当前仅监听'
+  expired:'单次复现窗口已结束', cancel:'已收到撤销请求',
+  boot:'正在自检', reset:'正在重新自检', listen:'当前仅监听'
 };
 const localKeys = '本机急停：ADV 按 Esc，Atom 按屏幕键';
 let session, pairing;
@@ -224,7 +230,9 @@ function showState(s) {
   const atom=s.board==='AtomS3R V1B + A166';
   const launcher=s.variant==='Launcher';
   const waiting=['wait','recur'].includes(s.mode);
-  show('exit',atom?(waiting?'本机按屏幕键取消等待':'本机急停请按屏幕键'):
+  const locked=s.mode==='locked';
+  show('exit',locked?'请核实音箱已停声，查看本机':
+    atom?(waiting?'本机按屏幕键取消等待':'本机急停请按屏幕键'):
     s.board!=='Cardputer ADV'?localKeys:!waiting?'本机急停请按 Esc':
     launcher?'本机 Esc 急停并锁止':'本机按 Esc 取消等待');
   for (const key of ['board','variant','version','events','drops','faults']) show(key,s[key]);
@@ -233,15 +241,15 @@ function showState(s) {
   show('raw',s.reason || '—');
   // Older snapshots use one code for both recurrence references.
   const reference=s.calibrationHz ?? s.previousHz;
+  const labels=locked?lockReasons:reasons;
   const reason=oldLock?'正核对截止前的候选，当前主峰未知':
     waiting && s.reason==='warmup'?'正在积累样本。幅度初筛若中断，将重新取样':
     s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
     s.afterQuiet && s.reason==='quiet'?'停声复核完成':
-    s.mode==='locked' && s.reason==='frequency'?'主频超出本次控制范围':
-    s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因';
+    Object.hasOwn(labels,s.reason)?labels[s.reason]:'请在本机核对原因';
   show('reason',reference===undefined?reason:reason+'（'+formatHz(reference)+'）');
   show('explain',explain(s)+(reference===undefined?'':'频差超过 0.05 Hz。'));
-  el('desk').toggleAttribute('data-alert',s.mode==='locked');
+  el('desk').toggleAttribute('data-alert',locked);
   show('output',s.output?'是':'否');
   show('cal',oldLock?'已有，待核对':calibrationText(s));
   show('hz',s.valid?formatHz(s.hz):'—');
@@ -257,8 +265,8 @@ function showState(s) {
   el('maintenance').hidden = !s.target || launcher;
   show('target',s.target && !launcher ? s.board+' · 目标 '+s.target:'');
   show('confirm',s.mode==='listen' && s.reason==='frequency'?'主频与校准不符，暂不确认单次或持续。不确定时请取消。':
+    locked?'仅监听和取消都不能解除锁止，请在本机排查。勿确认旧请求。':
     s.pending?'只确认本机显示且符合预期的操作。若不确定，请取消。':
-    s.mode==='locked'?'仅监听和取消都不能解除锁止，请在本机排查。':
     s.mode!=='listen'?'停止可撤销控制，进入监听后才可申请新模式。':
     checkingCalibration(s)?'正在复核校准，结果出来后再选择模式。':
     !s.cal?'未校准，单次与持续不可用。':
@@ -566,8 +574,8 @@ function receive(c,s,requested) {
     else if (c.superseded) {
       show('confirm','先核对本机。旧请求仍可能到达，请勿确认此前的操作。');
       notice('请求结果未知，可点击停止撤销旧请求。',true);
-    } else notice(s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':
-      s.mode==='locked'?'已报告锁止，请在本机核对。':'已连接 · 约每秒更新一次');
+    } else notice(s.mode==='locked'?'已报告锁止，请在本机核对。':
+      s.pending?'仅在本机核对并确认预期的操作。不确定时取消。':'已连接 · 约每秒更新一次');
   }
   el('check-maintenance').hidden=el('recovery').hidden=el('stale').hidden=true;
   el('recovery').open=false;
