@@ -52,7 +52,8 @@ public:
 template<class Source>
 Measurement measure(const runtime::Config& config, double hz, Source&& source) {
     using namespace runtime;
-    if (!roomtone::in_band(hz) || !config.gain || !config.format || !config.path || !config.revision ||
+    if (!roomtone::in_band(hz) || !config.gain || config.format != audio::rate ||
+        !config.path || !config.revision ||
         config.delay < 0 || config.delay > roomtone::Control::max_delay)
         return {"invalid_config", 0};
     Worker worker{};

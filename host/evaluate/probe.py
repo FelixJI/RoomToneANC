@@ -1,4 +1,5 @@
 """Rehearse a calibration on synthetic blocks. No device or record input."""
+import os
 import subprocess
 
 from host.plant.build import run_cpp
@@ -95,7 +96,8 @@ def rehearse(peak_hz=None):
         raise bench.Refused(INVALID)
     answers = iter(lines)
     scenes = {s: _scene(s, peak, rows, answers) for s, rows in groups.items()}
-    command = f'python3 -m host.evaluate bench --board {bench.ATOM} --issue "#7" --peak-hz {peak}'
+    python = "python" if os.name == "nt" else "python3"
+    command = f'{python} -m host.evaluate bench --board {bench.ATOM} --issue "#7" --peak-hz {peak}'
     return dict(mode=bench.SIMULATED, real="EVIDENCE_MISSING", scope=SCOPE, peak_hz=peak,
                 scenes=scenes, next_step="模拟读数不能填入实测表。查看逐点计划和合成记录样例请运行\n" + command)
 

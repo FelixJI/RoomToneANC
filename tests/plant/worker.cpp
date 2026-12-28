@@ -6,7 +6,7 @@
 
 namespace {
 using namespace simulation;
-constexpr runtime::Config route{runtime::Board::Atom, 1, 1, 1, 1, 37};
+constexpr runtime::Config route{runtime::Board::Atom, 1, audio::rate, 1, 1, 37};
 
 void rejected(const Measurement& m, const char* expected) {
     assert(m.failure && !std::strcmp(m.failure, expected));
@@ -22,6 +22,7 @@ void sequence() {
         unsigned next = 0;
         auto out = measure(direct, 93, [&](const runtime::Ticket& t, audio::Block& mic) {
             assert(t.first == next*128 && !t.enable && t.config == direct);
+            assert(t.config.format == 16000);
             const IQ commands[] = {{.04,0},{-.04,0},{0,.04},{0,-.04},{}};
             const auto command = commands[std::min(4u,next/55)];
             assert(t.applied == command && t.probe_index == std::min(next,220u));
@@ -44,6 +45,9 @@ void sequence() {
     rejected(measure(route,93,clip), "clipping");
     for (double hz : {89.999,110.001}) rejected(measure(route,hz,clip), "invalid_config");
     auto changed = route;
+    changed.format = 1;
+    rejected(measure(changed,93,clip), "invalid_config");
+    changed = route;
     changed.revision = 0;
     rejected(measure(changed,93,clip), "invalid_config");
 }
@@ -80,6 +84,13 @@ void controls() {
     }
 }
 
+void check_refusal(const Measurement& m) {
+    assert(!std::strcmp(m.failure,"weak_path") ||
+           !std::strcmp(m.failure,"unstable_probe") ||
+           !std::strcmp(m.failure,"background"));
+    assert(m.gain == IQ{} && !m.prominence_db);
+}
+
 void beats(bool offset) {
     int pairs = 0, false_accept = 0, response = 0;
     for (double hz : {93.,99.1,100.}) {
@@ -91,10 +102,9 @@ void beats(bool offset) {
                     const auto present = replay(hz,gap,level,angle,true,offset,offset);
                     ++pairs;
                     if (!absent.failure) ++false_accept;
-                    else assert(!std::strcmp(absent.failure,"weak_path") ||
-                                !std::strcmp(absent.failure,"unstable_probe") ||
-                                !std::strcmp(absent.failure,"background"));
-                    if (!present.failure) {
+                    else check_refusal(absent);
+                    if (present.failure) check_refusal(present);
+                    else {
                         ++response;
                         assert(present.blocks == 289 && std::isfinite(present.prominence_db));
                     }
@@ -104,7 +114,8 @@ void beats(bool offset) {
     }
     std::printf("Offset %d: %d paired backgrounds, %d false accepts, %d linked calibrations, %d rejected\n",
                 int(offset), pairs, false_accept, response, pairs-response);
-    assert(pairs == 288 && !false_accept && response > 0 && response < pairs);
+    // Preserve at least the linked results observed on both reference builds.
+    assert(pairs == 288 && !false_accept && response >= (offset ? 45 : 76) && response < pairs);
 }
 }
 

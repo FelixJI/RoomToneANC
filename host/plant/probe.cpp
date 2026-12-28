@@ -7,7 +7,7 @@
 
 namespace {
 using namespace simulation;
-constexpr runtime::Config config{runtime::Board::Atom, 1, 1, 1, 1, 37};
+constexpr runtime::Config config{runtime::Board::Atom, 1, audio::rate, 1, 1, 37};
 
 Measurement run(const std::string& scene, double hz, unsigned trial) {
     double gain = 1, phase = .8, ambient = .003, split = 0;

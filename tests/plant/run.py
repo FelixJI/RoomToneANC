@@ -1,5 +1,6 @@
 """Real offline calibration command, measured boundaries and broken replies."""
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -57,7 +58,8 @@ class Replay(unittest.TestCase):
             self.assertIn(phrase, view)
         # Run the suggested next step. Its real calibration cells must stay empty.
         args = shlex.split(view.splitlines()[-1])
-        follow = cli(*args[3:], "--json")
+        self.assertEqual(args[:3], ["python" if os.name == "nt" else "python3", "-m", "host.evaluate"])
+        follow = subprocess.run([*args, "--json"], cwd=ROOT, capture_output=True, timeout=60)
         self.assertEqual(follow.returncode, 0, follow.stderr)
         blank = json.loads(follow.stdout)["precheck"]["calibration"]
         self.assertEqual([(r["hz"], r["trial"]) for r in blank],
