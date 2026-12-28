@@ -7,7 +7,7 @@ namespace {
 constexpr double tau = 6.283185307179586;
 
 template<class Wave>
-void expect(const char* title, Wave wave, bool pcm = false) {
+meter::Page expect(const char* title, Wave wave, bool pcm = false) {
     hum::Scan scan;
     for (unsigned n = 0; n < hum::total; ++n) {
         audio::Block block{};
@@ -22,6 +22,7 @@ void expect(const char* title, Wave wave, bool pcm = false) {
     const auto value = meter::reading(scan.finish());
     const auto page = meter::result(value, meter::Saved::memory);
     assert(!std::strcmp(page.rows[1], title));
+    return page;
 }
 
 constexpr const char* labels[]{"REPEATED", "ALSO 0.5X", "ALSO 2X", "0.5X + 2X"};
@@ -118,6 +119,28 @@ int main() {
     expect("REPEATED", [](double t, unsigned) {
         return std::round(.4+.2*std::sin(96*t))/32768.;
     });
+    for (bool pcm : {false,true}) {
+        // With a null at the boundary, each 2 s window has an apparently
+        // narrow line but the two observations are opposite in phase.
+        for (double side : {.16, .20, .22}) {
+            expect("REPEATED", [=](double t, unsigned) {
+                const double u = t - .4*tau;
+                return .08*std::cos(99.6*u) + .04*std::sin(side*(u-4*tau)) *
+                       (std::cos(49.8*u)+std::cos(199.2*u));
+            }, pcm);
+        }
+        // A broken 2x line must not discard the continuous half-frequency.
+        expect("ALSO 0.5X", [](double t, unsigned w) {
+            return .08*std::cos(93*t)+.03*std::cos(46.5*t)+(w == 2 ? -.03 : .03)*std::cos(186*t);
+        }, pcm);
+        // Keep near matches despite sub-bin motion. Quantize the small
+        // negative change once so the display and serial output agree.
+        const auto page = expect(labels[3], [](double t, unsigned w) {
+            return (w == 2 ? .997 : 1.)*.08*std::cos(99.6*t) +
+                   .03*(std::cos(49.88*t)+std::cos(199.12*t));
+        }, pcm);
+        assert(!std::strcmp(page.rows[5], "+0.0 DB"));
+    }
     // A gently drifting set of three lines under changing amplitude.
     expect(labels[3], [](double t, unsigned) {
         const double phase = t * (99.4 + .03*t/tau);

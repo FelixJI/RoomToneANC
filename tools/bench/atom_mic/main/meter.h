@@ -134,8 +134,7 @@ inline history::Reading reading(const hum::Scan::Result& scan) {
         const auto& p = scan.peaks[i];
         if (p.candidate) out.hz100[i] = unsigned(std::lround(p.frequency * 100));
     }
-    if (history::comparable(out))
-        out.delta10 = int(std::lround((scan.peaks[2].level_db - scan.peaks[0].level_db)*10));
+    if (history::comparable(out)) out.delta10 = scan.delta10();
     return out;
 }
 

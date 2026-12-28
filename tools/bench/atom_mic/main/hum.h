@@ -17,6 +17,7 @@ class CompanionBand {
     Local band;
     float first{};
     std::array<Local::Powers, 2> spectra{};
+    std::array<Local::Line, 2> lines{};
 public:
     void aim(float center) {
         first = center - 2;
@@ -24,12 +25,12 @@ public:
     }
     void add(float value) { band.add(value); }
     void save(unsigned part) {
-        spectra[part-1] = band.finish();
+        spectra[part-1] = band.finish(&lines[part-1]);
         band.reset();
     }
     bool matches(unsigned part, float target, float main_power, float floor) const {
         const auto& p = spectra[part-1];
-        const unsigned k = unsigned(std::max_element(p.begin(), p.end()) - p.begin());
+        const unsigned k = lines[part-1].bin;
         // In 16-bit replay, half a step of error per sample can project
         // up to one step of sine amplitude after Hann normalization.
         constexpr float step = length / (4.f * 32768);
@@ -43,6 +44,12 @@ public:
         for (unsigned i = 0; i < p.size(); ++i)
             if ((i+4 <= k || k+4 <= i) && p[k] < 10*p[i]) return false;
         return std::abs(Local::peak(p, k, first).frequency - target) <= .10f;
+    }
+    bool continuous(float cycles) const {
+        // A pair of unresolved sidebands can switch sign between windows.
+        // Require less than a quarter turn of unexplained phase change.
+        const float advance = lines[1].center_phase(first, length) - lines[0].center_phase(first, length);
+        return std::cos(advance - tau*cycles) > 0;
     }
 };
 
@@ -117,6 +124,7 @@ public:
         bool stable = false;
         Beat beat{};
         Companions companions{};
+        int delta10() const { return int(std::lround((peaks[2].level_db - peaks[0].level_db)*10)); }
     };
     Result finish() {
         Result result{};
@@ -150,7 +158,12 @@ public:
         result.stable = result.hits == 3 && high-low <= 0.5f;
         result.beat = beat.finish(energy[0]+energy[1]+energy[2], result.stable);
         if (result.beat.detected() || result.beat.uncertain) result.stable = false;
-        if (result.stable) result.companions = found;
+        if (result.stable) {
+            // Trapezoidal estimate over the two seconds between centers.
+            const float cycles = result.peaks[1].frequency + result.peaks[2].frequency;
+            result.companions.half = found.half && half.continuous(.5f*cycles);
+            result.companions.twice = found.twice && twice.continuous(2*cycles);
+        }
         reset();
         return result;
     }

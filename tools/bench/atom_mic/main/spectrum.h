@@ -44,10 +44,29 @@ public:
             prev[k] = next;
         }
     }
+    // Keep just the strongest bin's Goertzel state for an optional
+    // phase comparison after the microphone has stopped.
+    struct Line {
+        unsigned bin;
+        float last, before;
+        float center_phase(float first, unsigned length) const {
+            const float w = tau * hz(bin, first) / rate;
+            // The terminal phasor refers to sample length-1. The periodic
+            // Hann window is centered at length/2.
+            return std::atan2(before*std::sin(w), last-before*std::cos(w)) - w*(length/2-1);
+        }
+    };
     // Reuse the state array. Consume or copy the result before reset().
-    const Powers& finish() {
-        for (unsigned k = 0; k < bins; ++k)
-            prev[k] = power(prev[k], older[k], coeff[k]);
+    const Powers& finish(Line* line = nullptr) {
+        float highest = -1;
+        for (unsigned k = 0; k < bins; ++k) {
+            const float level = power(prev[k], older[k], coeff[k]);
+            if (line && level > highest) {
+                *line = {k, prev[k], older[k]};
+                highest = level;
+            }
+            prev[k] = level;
+        }
         return prev;
     }
     void reset() {

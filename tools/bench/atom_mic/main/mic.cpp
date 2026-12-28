@@ -150,7 +150,7 @@ void run() {
                 if (!result.stable) std::printf(" RECHECK");
             }
             if (result.stable)
-                std::printf(" last-first=%+.1fdB", double(result.peaks[2].level_db-result.peaks[0].level_db));
+                std::printf(" last-first=%+.1fdB", result.delta10()/10.);
         }
 #endif
         std::puts("");
