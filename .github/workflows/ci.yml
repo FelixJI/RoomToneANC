@@ -20,7 +20,7 @@ jobs:
           /tmp/audio-test
       - name: 验证 Atom 静音采样、屏显、按键、频谱、存储和故障退出
         run: |
-          for check in atom_probe atom_mic atom_hum atom_spectrum atom_beat atom_history atom_app; do
+          for check in atom_probe atom_mic atom_hum atom_spectrum atom_beat atom_harmonic atom_history atom_app; do
             c++ -std=c++17 -O2 -Wall -Wextra -Werror -Ifirmware/board -Ifirmware/audio -Itools/bench/atom/main \
               "tests/audio/$check.cpp" -o "$RUNNER_TEMP/$check"
             "$RUNNER_TEMP/$check"

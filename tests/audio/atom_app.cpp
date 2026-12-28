@@ -75,7 +75,7 @@ struct Bus {
     audio::Block block{};
     unsigned opened{}, writes{}, closes{}, gap_at{};
     bool live{}, ready = true, clear_ok = true;
-    double hz = 93., second{}, ratio = 1.;
+    double hz = 93., second{}, ratio = 1., third{};
     bool open(std::uint64_t generation) {
         assert(!live && generation == 1);
         ++opened;
@@ -90,7 +90,8 @@ struct Bus {
         for (unsigned i = 0; i < block.size(); ++i) {
             const double t = tau*(writes*block.size()+i)/audio::rate;
             const double other = second ? ratio*std::cos(second*t) : 0.;
-            block[i] = float(.12*(std::cos(hz*t) + other));
+            const double extra = third ? .5*std::cos(third*t) : 0.;
+            block[i] = float(.12*(std::cos(hz*t) + other + extra));
         }
         return {1, writes + unsigned(writes+1 == gap_at), &block, audio::Reason::none};
     }
@@ -211,6 +212,38 @@ void beats() {
     std::puts("93/94 Hz, cancel, timeout, single retest, uncertain, reboot and mixed log: TX zero");
 }
 
+void companions() {
+    Rig<Store> r;
+    auto& d = r.screen;
+    assert(r.owner.start(d,true));
+    r.bus.second = 46.5;
+    assert(r.press() && d.is(1,"ALSO 0.5X") && d.is(0,"RX/TX OFF") && d.steps == 9);
+    r.bus.third = 186;
+    assert(r.press() && d.is(1,"0.5X + 2X") && d.is(2,"1  93.00HZ") && d.is(3,"2  93.00HZ"));
+    assert(d.is(4,"3  93.00HZ") && d.is(5,"+0.0 DB") && d.is(6,"SAVED") && d.is(7,"TAP TEST"));
+    r.cancel_at = 790; // A partial third window must never be reused.
+    assert(r.press() && d.is(3,"CANCELLED") && d.is(5,"NOT SAVED") && Store::writes == 2);
+    r.cancel_at = 0;
+    r.bus.second = 0;
+    assert(r.press() && d.is(1,"ALSO 2X"));
+    r.bus.gap_at = 680;
+    assert(r.press() && d.is(3,"DATA GAP") && !r.bus.live && Store::writes == 3);
+    r.bus.gap_at = 0;
+    r.bus.third = 0;
+    assert(r.press() && d.is(1,"REPEATED") && Store::writes == 4);
+
+    Rig<Store> reboot;
+    auto& log = reboot.screen;
+    assert(reboot.owner.start(log,true) && reboot.press(true) && log.is(0,"LOG1/4 OFF"));
+    assert(log.is(1,"REPEATED") && reboot.press() && log.is(1,"ALSO 2X"));
+    assert(reboot.press() && log.is(1,"0.5X + 2X") && log.is(5,"+0.0 DB"));
+    assert(reboot.press() && log.is(1,"ALSO 0.5X") && log.is(7,"TAP BACK"));
+    assert(reboot.press() && log.is(7,"TAP TEST") && !reboot.bus.opened);
+    Store::opens = Store::writes = 0;
+    for (auto& entry : Store::records) entry = {};
+    std::puts("0.5x / 2x, interrupted scans, clean retest and log replay: TX zero");
+}
+
 void faults() {
     Rig<> no_key, init, before, last, checking, complete, fatal, both;
     assert(!no_key.owner.start(no_key.screen,false) && no_key.screen.is(1,"KEY ERROR"));
@@ -293,5 +326,6 @@ int main() {
     faults();
     pulses();
     beats();
+    companions();
     persistence();
 }

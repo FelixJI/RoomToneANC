@@ -141,7 +141,7 @@ void run() {
                 std::printf(" | TWO PEAKS %.2fHz %.2fHz | RISE-FALL %.2fs",
                             beat.low100/100., beat.high100/100., beat.period100/100.);
             } else {
-                std::printf(" | %s", beat.uncertain ? "UNCERTAIN" : result.stable ? "REPEATED" :
+                std::printf(" | %s", beat.uncertain ? "UNCERTAIN" : result.stable ? result.companions.label() :
                                     result.hits ? "VARIABLE" : "UNCLEAR");
                 for (const auto& p : result.peaks) {
                     if (p.candidate) std::printf(" %.2fHz", double(p.frequency));

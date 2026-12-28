@@ -1,4 +1,5 @@
 #pragma once
+#include "companions.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -17,6 +18,7 @@ struct Reading {
     int delta10{};
     unsigned period100{}; // For two peaks, hz100 holds low, high and zero.
     bool uncertain{};
+    hum::Companions companions{};
 };
 
 inline bool comparable(const Reading& value) {
@@ -37,12 +39,15 @@ class Journal {
     // PAIR uses the final word for the period. MIX1 preserves three
     // inconclusive windows with no delta. Never reinterpret HUM3.
     static constexpr std::uint32_t pair = 0x52494150, mixed = 0x3158494d;
+    // HARM stores flags in bits 12 and 13 above the biased delta (0..3600).
+    static constexpr std::uint32_t related = 0x4d524148, half = 1u<<12, twice = 1u<<13;
     std::array<Entry, slots> entries{};
     std::uint32_t latest{};
 
     static bool valid(const Reading& value) {
         for (unsigned f : value.hz100)
             if (f && (f < 9000 || f > 11000)) return false;
+        if ((value.companions.half || value.companions.twice) && !comparable(value)) return false;
         const unsigned period = value.period100;
         if (period) {
             const auto& hz = value.hz100;
@@ -81,7 +86,12 @@ public:
             if (data[0] == format && data[5] <= 3600) value.delta10 = int(data[5]) - 1800;
             else if (data[0] == pair && data[5]) value.period100 = data[5];
             else if (data[0] == mixed && !data[5]) value.uncertain = true;
-            else return false;
+            else if (data[0] == related && (data[5] & (half | twice))) {
+                const auto delta = data[5] & ~(half | twice);
+                if (delta > 3600) return false;
+                value.delta10 = int(delta) - 1800;
+                value.companions = {bool(data[5] & half), bool(data[5] & twice)};
+            } else return false;
             if (!valid(value)) return false;
             next.entries[slot] = {data[1], value};
             if (data[1] > next.latest) next.latest = data[1];
@@ -99,9 +109,11 @@ public:
         if (latest == UINT32_MAX || !valid(value)) return false;
         const auto id = latest + 1;
         const unsigned slot = id % slots;
-        const auto tag = value.period100 ? pair : value.uncertain ? mixed : format;
-        const Words data{tag, id, value.hz100[0], value.hz100[1], value.hz100[2],
-                         tag == format ? std::uint32_t(value.delta10 + 1800) : value.period100};
+        const auto flags = (value.companions.half ? half : 0u) | (value.companions.twice ? twice : 0u);
+        const auto tag = value.period100 ? pair : value.uncertain ? mixed : flags ? related : format;
+        const auto payload = tag == pair || tag == mixed ? value.period100 :
+                             flags | std::uint32_t(value.delta10 + 1800);
+        const Words data{tag, id, value.hz100[0], value.hz100[1], value.hz100[2], payload};
         Words check{};
         if (!store.write(slot, data) || !store.commit() ||
             store.read(slot, check) != Fetch::found || check != data) return false;

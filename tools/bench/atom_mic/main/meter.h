@@ -129,6 +129,7 @@ inline history::Reading reading(const hum::Scan::Result& scan) {
         return {{scan.beat.low100, scan.beat.high100, 0}, 0, scan.beat.period100};
     history::Reading out{};
     out.uncertain = scan.beat.uncertain;
+    out.companions = scan.companions;
     for (unsigned i = 0; i < out.hz100.size(); ++i) {
         const auto& p = scan.peaks[i];
         if (p.candidate) out.hz100[i] = unsigned(std::lround(p.frequency * 100));
@@ -158,7 +159,7 @@ inline Page result(const history::Reading& value, Saved saved) {
     } else if (value.uncertain) {
         std::strcpy(p.rows[1], "UNCERTAIN");
     } else if (history::comparable(value)) {
-        std::strcpy(p.rows[1], "REPEATED");
+        std::strcpy(p.rows[1], value.companions.label());
         std::snprintf(p.rows[5], 11, "%+.1f DB", value.delta10/10.);
     } else std::strcpy(p.rows[1], any ? "VARIABLE" : "UNCLEAR");
     std::strcpy(p.rows[6], saved == Saved::stored ? "SAVED" :
