@@ -60,7 +60,8 @@ public:
 // Eight rows of ten 2x glyphs. A failed transfer aborts the entire page.
 struct Page {
     char rows[8][11]{};
-    bool alert{}, values{};
+    bool alert{};
+    unsigned values{};
     template<class Draw>
     bool paint(Draw draw) const {
         // RGB565 in SPI byte order. Keep window indices in a separate
@@ -68,7 +69,7 @@ struct Page {
         constexpr std::uint16_t white=0xffff, cyan=0xff07, amber=0xc0fb, muted=0x74a4;
         constexpr std::uint16_t warning_bar=0x8130, action_bar=0x4401;
         for (unsigned r = 0; r < 8; ++r) {
-            const bool window = values && r >= 2 && r <= 4;
+            const bool window = r >= 2 && r < 2+values;
             unsigned length = 0;
             while (length <= 10 && rows[r][length]) ++length;
             if (length > 10) return false;
@@ -124,7 +125,10 @@ inline Page stopped(const mic::Summary& report) {
 }
 
 inline history::Reading reading(const hum::Scan::Result& scan) {
+    if (scan.beat.detected())
+        return {{scan.beat.low100, scan.beat.high100, 0}, 0, scan.beat.period100};
     history::Reading out{};
+    out.uncertain = scan.beat.uncertain;
     for (unsigned i = 0; i < out.hz100.size(); ++i) {
         const auto& p = scan.peaks[i];
         if (p.candidate) out.hz100[i] = unsigned(std::lround(p.frequency * 100));
@@ -136,16 +140,24 @@ inline history::Reading reading(const hum::Scan::Result& scan) {
 
 inline Page result(const history::Reading& value, Saved saved) {
     Page p{{"RX/TX OFF", "", "", "", "", "RECHECK", "", "TAP TEST"}};
-    p.values = true;
+    const bool pair = history::valid_period(value.period100);
+    p.values = pair ? 2 : 3;
     bool any = false;
     for (unsigned i = 0; i < value.hz100.size(); ++i) {
+        if (i == p.values) break;
         const unsigned f = value.hz100[i];
         if (f >= 9000 && f <= 11000) {
             std::snprintf(p.rows[2+i], 11, "%u %3u.%02uHZ", i+1, f/100, f%100);
             any = true;
         } else std::snprintf(p.rows[2+i], 11, "%u    --", i+1);
     }
-    if (history::comparable(value)) {
+    if (pair) {
+        std::strcpy(p.rows[1], "TWO PEAKS");
+        std::strcpy(p.rows[4], "RISE-FALL");
+        std::snprintf(p.rows[5], 11, "%u.%02u SEC", value.period100/100%10, value.period100%100);
+    } else if (value.uncertain) {
+        std::strcpy(p.rows[1], "UNCERTAIN");
+    } else if (history::comparable(value)) {
         std::strcpy(p.rows[1], "REPEATED");
         std::snprintf(p.rows[5], 11, "%+.1f DB", value.delta10/10.);
     } else std::strcpy(p.rows[1], any ? "VARIABLE" : "UNCLEAR");

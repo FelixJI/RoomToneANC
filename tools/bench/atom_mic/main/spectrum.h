@@ -1,0 +1,81 @@
+#pragma once
+#include "duplex.h"
+#include <algorithm>
+#include <cmath>
+
+namespace hum {
+constexpr unsigned rate = audio::rate / 8;
+constexpr float tau = 6.283185307f;
+
+inline float hann(unsigned i, unsigned n) {
+    return .5f - .5f * std::cos(tau * i / n);
+}
+
+inline float power(float a, float b, float coeff) {
+    return std::max(0.f, a*a + b*b - coeff*a*b);
+}
+
+// A sine of amplitude A has Hann peak power ~(A*N/4)^2, while its
+// pre-decimation energy is ~4*N*A^2. A pure alias may look prominent
+// locally but carries very little of this energy.
+inline float alias_floor(float energy, unsigned length) {
+    constexpr float minimum = .0006f;
+    return energy * (length / 64.f) * minimum * minimum;
+}
+
+// Streaming Goertzel bank shared by the 2 s and 6 s observations.
+template<unsigned steps_per_hz>
+class Spectrum {
+public:
+    static constexpr unsigned bins = 28 * steps_per_hz + 1;
+    using Powers = std::array<float, bins>;
+    struct Peak { float frequency, level; };
+    static constexpr float hz(unsigned k) { return 86.f + float(k) / steps_per_hz; }
+
+    Spectrum() {
+        for (unsigned k = 0; k < bins; ++k)
+            coeff[k] = 2.f * std::cos(tau * hz(k) / rate);
+    }
+    void add(float value) {
+        for (unsigned k = 0; k < bins; ++k) {
+            const float next = value + coeff[k] * prev[k] - older[k];
+            older[k] = prev[k];
+            prev[k] = next;
+        }
+    }
+    // Reuse the state array. Consume or copy the result before reset().
+    const Powers& finish() {
+        for (unsigned k = 0; k < bins; ++k)
+            prev[k] = power(prev[k], older[k], coeff[k]);
+        return prev;
+    }
+    void reset() {
+        prev.fill(0);
+        older.fill(0);
+    }
+    static float background(const Powers& p) {
+        float sum = 0;
+        for (unsigned i = 0; i < bins; ++i)
+            if (hz(i) <= 89 || hz(i) >= 111) sum += p[i];
+        return sum / (2 * (3 * steps_per_hz + 1));
+    }
+    static float db(float p) { return 10.f * std::log10(p + 1e-20f); }
+
+    // Quadratic interpolation of log power at the local maximum.
+    static Peak peak(const Powers& p, unsigned k) {
+        Peak result{hz(k), db(p[k])};
+        if (k && k+1 < bins) {
+            const float left = db(p[k-1]), right = db(p[k+1]);
+            const float curve = 2*result.level - left - right;
+            if (curve > 0) {
+                const float delta = std::clamp((right-left)/(2*curve), -.5f, .5f);
+                result.frequency += delta / steps_per_hz;
+                result.level += .25f * (right-left) * delta;
+            }
+        }
+        return result;
+    }
+private:
+    Powers coeff{}, prev{}, older{};
+};
+}
