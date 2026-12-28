@@ -133,6 +133,145 @@ bool Tracker::PeakCheck::changed(double unmatched, double short_jitter,
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
 
+// Compare a continuous ramp with a ramp that settles before a step.
+// Test only the ten new edges per report, with 1.5 s of history and
+// 0.5 s after each edge. The 150 ms veto below need not wait for this.
+bool Tracker::PeakCheck::has_step(const std::array<double, capacity>& amplitudes,
+                                  double anchor, double jitter) {
+    constexpr int bins = 20, split = 15, stride = 10;  // 100 ms bins
+    constexpr int last = 500 - bins * stride;
+    for (int begin = last - stride + 1; begin <= last; ++begin) {
+        const int edge = begin + split * stride;
+        double before = 0, after = 0;
+        for (int i = 0; i < 20; ++i) {
+            before += amplitudes[edge-1-i];
+            after += amplitudes[edge+i];
+        }
+        if (std::abs(after - before) < .006 * 20 * anchor) continue;
+
+        std::array<double, bins> y{};
+        double mean = 0;
+        for (int j = 0; j < bins; ++j) {
+            for (int i = 0; i < stride; ++i)
+                y[j] += amplitudes[begin + j*stride + i] / stride;
+            mean += y[j] / bins;
+        }
+        for (double& value : y) value -= mean;
+
+        // After centring, two independent levels explain this much
+        // squared error. The mean of the last bins follows from the first.
+        double initial = 0;
+        for (int i = 0; i < split; ++i) initial += y[i] / split;
+        const double levels = initial*initial*bins*split/(bins-split);
+        double smooth = 0, prior = 0;
+        double left = 0, right = 0, head = 0, tail = 0;
+        for (int n = 1; n < bins; ++n) {
+            // Summing prefixes gives the dot product with (n,...,1,0,...).
+            // Its reversal models a flat lead-in followed by a ramp.
+            head += y[n-1];
+            tail += y[bins-n];
+            left += head;
+            right += tail;
+            const double sum = n*(n+1)/2.;
+            const double squares = sum*(2*n+1)/3.;
+            const double energy = std::max(left*left, right*right);
+            smooth = std::max(smooth, energy / (squares - sum*sum/bins));
+            if (n < split) {
+                // Let the ramp settle anywhere before the candidate step.
+                const double dot = left - initial*sum;
+                prior = std::max(prior, dot*dot / (squares - sum*sum/split));
+            }
+        }
+        // Strong evidence over just 100 ms needs less corroboration
+        // from the longer fit. A continuous 5% ramp in 2 s changes
+        // by 0.25% in 100 ms, half the first threshold.
+        const double local = std::abs(y[split] - y[split-1]);
+        const double gain = levels + prior - smooth;
+        const double threshold = std::max(jitter, 8.e-6 * anchor*anchor);
+        if ((local > .005 * anchor && gain > threshold) ||
+            (local > .0075 * anchor && gain > .75 * threshold)) return true;
+    }
+    return false;
+}
+
+// Check the shape, not just the size, of a level change after confirmation.
+// All samples still refer to the first confirmed peak throughout the event.
+bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
+                                       const std::array<double, capacity>& amplitudes,
+                                       double spread, double jitter, double shift) const {
+    const double anchor = span.mean();
+    double prior = envelope.front();
+    for (double level : envelope) {
+        if (std::abs(level - anchor) > .06 * anchor ||
+            std::abs(level - prior) > .018 * anchor) return false;
+        prior = level;
+    }
+    // A step can straddle a report. Compare every adjacent pair of
+    // 150 ms means at 10 ms spacing. At 2.5% per second the expected
+    // change is 0.375%, leaving room for noise below the 1% veto.
+    constexpr int span_cycles = 15;
+    double jump = 0;
+    for (int i = 0; i < 500; ++i) {
+        jump += amplitudes[i];
+        if (i >= span_cycles) jump -= 2 * amplitudes[i-span_cycles];
+        if (i >= 2*span_cycles) jump += amplitudes[i-2*span_cycles];
+        if (i+1 >= 2*span_cycles && std::abs(jump) > .010 * span_cycles * anchor)
+            return false;
+    }
+
+    if (has_step(amplitudes, anchor, jitter)) return false;
+    const double rms_jitter = std::sqrt(jitter);
+    const double change = std::max(.00075 * anchor, 1.6 * rms_jitter);
+    std::array<double, 3> earlier{};
+    double last_rise = 0;
+    int first_up = -1, first_down = -1, last_ramp = -1;
+    for (int j = 0; j < 50; ++j) {
+        double front = 0, back = 0;
+        for (int i = 0; i < 5; ++i) {
+            front += amplitudes[10*j + i] / 5;
+            back += amplitudes[10*j + i + 5] / 5;
+        }
+        const double level = (front + back) * .5;
+        if (std::abs(level - anchor) > .06 * anchor ||
+            std::abs(level - envelope[j/5]) > .018 * anchor) return false;
+
+        // A ramp is visible within one report on a quiet background.
+        // A single step can affect three overlapping 300 ms differences.
+        // Once the leading edge has been visible for four reports, only
+        // disjoint intervals can establish sustained motion. Evidence at
+        // the old edge must pass a separate trend check below.
+        const double rise = j >= 3 ? level - earlier[j%3] : 0.;
+        const bool recent = j >= 46;
+        const bool supported = j == 3 || recent || rise * last_rise > .5 * change * change;
+        const bool local = std::abs(back - front) > std::max(.00075 * anchor, 3 * rms_jitter);
+        if (local || (std::abs(rise) > change && supported)) {
+            int& first = (local ? back - front : rise) > 0 ? first_up : first_down;
+            if (first < 0) first = j;
+            if (j - first >= 4 || recent || j < 12) last_ramp = j;
+        }
+        last_rise = rise;
+        earlier[j%3] = level;
+    }
+    if (std::abs(shift) >= .002 && spread < 1e-6 * anchor * anchor) return true;
+    // A ramp can enter or leave the window with less than 300 ms
+    // visible. Compare the edge 200 ms with a separate half second.
+    double leading = 0, trailing = 0;
+    for (int i = 0; i < 20; ++i) {
+        leading += amplitudes[i] / 20;
+        trailing += amplitudes[499-i] / 20;
+    }
+    const double edge_change = std::max(.00075 * anchor, rms_jitter);
+    if (std::abs(trailing - envelope[8]) > edge_change) return true;
+    if (last_ramp < 0 && std::abs(leading - envelope[1]) <= edge_change) return false;
+    if (last_ramp >= 12) return true;
+
+    // Exclude the ramp itself, including any partially covered bin.
+    // Require the remaining 3.5 to 4 seconds to have no new trend.
+    Envelope tail;
+    for (int j = std::max(2, last_ramp / 5 + 1); j < 10; ++j) tail.add(envelope[j]);
+    return !tail.moving(.5 * jitter);
+}
+
 bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained,
                                    bool short_trend) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
@@ -176,6 +315,23 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
 }
 
+// The coherent fit used to place the crest sectors can predate the
+// completed peak check by many seconds. Use the complete, disjoint
+// half-second history for the initial level. For a strong sinusoid
+// E[|A+n|]^2 is approximately A^2 plus one quadrature variance.
+double Tracker::confirmed_level(double frequency) const {
+    if (!peaks.span.bins) return 0;
+    const double offset = frequency - center;
+    const double x = tau * offset / (2 * rate);
+    const double gain = x == 0 ? 1 : std::sin(cycle*x) / (cycle*std::sin(x));
+    // The two frequency signs have the same numerator in the geometric
+    // sum over a nominal cycle. Removing the image also scales the signal.
+    const double image = std::sin(x) / std::sin(tau * (frequency + center) / (2 * rate));
+    const double mean = peaks.span.mean();
+    const double power = std::max(0., mean*mean - peaks.noise / peaks.span.bins);
+    return std::sqrt(power) / (gain * (1 - image*image));
+}
+
 void Tracker::clear() {
     samples = head = count = stable = 0;
     peaks = {};
@@ -184,6 +340,10 @@ void Tracker::clear() {
 }
 
 bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
+    return process(first, input, out, 0.);
+}
+
+bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz) {
     bool report = first != next;
     next = first + input.size();
     if (report) {
@@ -216,7 +376,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
         sum = {};
         if (samples == rate / 10) {
             out = Estimate{first};
-            analyze(out);
+            analyze(out, carrier_hz);
             samples = 0;
             energy = 0;
             report = true;
@@ -225,7 +385,7 @@ bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
     return report;
 }
 
-void Tracker::analyze(Estimate& out) {
+void Tracker::analyze(Estimate& out, double carrier_hz) {
     auto at = [&](int i) { return history[(head + capacity - count + i) % capacity]; };
     // A 100 ms sum at 100 Hz has nulls at 90 and 110 Hz. Test
     // each adjacent bin independently against the full raw energy.
@@ -400,11 +560,14 @@ void Tracker::analyze(Estimate& out) {
             }
             persistent = trend.moving(noise / (50 * 451));
         }
+        // Only a controller already driving a confirmed tone may hold.
+        const bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= .97 &&
+                          peaks.allows_change(envelope, amplitudes, spread, jitter, out.hz - carrier_hz);
+        const bool varying = spread > differences / (8 * 499) + 1e-8 * mean * mean;
         beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
-                  spread > differences / (8 * 499) + 1e-8 * mean * mean ||
-                  persistent ||
+                  (!hold && (varying || persistent)) ||
                   peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
-                                  short_trend);
+                                  short_trend && !hold);
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.

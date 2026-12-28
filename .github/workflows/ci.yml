@@ -68,6 +68,8 @@ jobs:
           python3 tests/tracker/test_evidence.py -v
       - name: 验证虚拟通道辨识、闭环衰减与失配退出
         run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/control/drift.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-drift
+          /tmp/test-drift
           python3 tests/control/run.py
           python3 tests/control/test_matrix.py -v
       - name: 验证合成关-开-关功率复算、分组拒绝与匿名台架预检

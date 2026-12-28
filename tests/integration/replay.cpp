@@ -9,7 +9,7 @@ struct Pair {
     double max_hz{}, max_output{};
     unsigned compared_hz{}, compared_samples{};
     double frequency = tone, noise = 0.0002, amplitude = 0.12, phase = 0.7;
-    double interferer{}, interference{};
+    double interferer{}, interference{}, jump_on_enable{};
     unsigned withdraw{}, silence_blocks = 250;
     unsigned withdraw2{}, silence2{}, flip{};
     unsigned blip{}, blip_len{}, loud_at=enable;
@@ -32,6 +32,8 @@ struct Pair {
             max_hz = std::max(max_hz, diff);
             ++compared_hz;
         }
+        if (jump_on_enable && a.out.ticket.enable && at > withdraw)
+            amplitude *= 1 + jump_on_enable;
         audio::Block external;
         for (unsigned i = 0; i < block; ++i) {
             const double diff = std::abs(double(a.out.output[i]) - b.out.output[i]);
@@ -683,6 +685,101 @@ void competing_tones(double center) {
     }
 }
 
+// Keep the real button and calibration sequence. Verify the speaker
+// command and the returned microphone samples, not just the estimate.
+void moving_tone() {
+    constexpr unsigned second = audio::rate / block;
+    constexpr unsigned change = event + 10*second;
+    for (bool rival : {false, true}) {
+        scenario = rival ? "drift_fan" : "drift_recur";
+        Pair p;
+        p.frequency = 93;
+        p.a.continuous = p.b.continuous = true;
+        double phase = p.phase, off = 0, on = 0;
+        bool withdrew = false, waiting = false;
+        for (at = 0; at < change + 12*second; ++at) {
+            audio::Block x{};
+            for (unsigned i = 0; i < block; ++i) {
+                const auto n = at*block+i;
+                const double t = std::max(0., double(n)/audio::rate - double(event)/second);
+                double value = .12*std::cos(phase);
+                if (at >= change) {
+                    if (rival) value += .12*std::sin(simulation::tau*94*n/audio::rate);
+                    else if (at < change + 2*second) value = 0;
+                }
+                // After the silent interval, return to the calibrated frequency.
+                phase += simulation::tau*(93 + (at < change ? .04*std::min(t/6,1.) : 0.))/audio::rate;
+                x[i] = float(value + p.noise*(double(p.random())/4294967296. - .5));
+            }
+            p.step(Fault::none, true, &x);
+            const auto& g = p.a.guard;
+            const bool silent = p.a.sink.applied == audio::Block{} && p.b.sink.applied == audio::Block{};
+            if (at >= event && at < change) {
+                require(g.mode() == Mode::Controlling && p.a.sink.applied != audio::Block{} &&
+                        p.b.sink.applied != audio::Block{} && p.a.out.ticket.hz == 93, "lost moving source");
+                if (at >= event + 6*second) {
+                    for (unsigned i = 0; i < block; ++i) {
+                        off += double(x[i])*x[i];
+                        on += double(p.a.bus.input[i])*p.a.bus.input[i];
+                    }
+                }
+                if (at+1 == change)
+                    require(std::abs(g.estimate().hz - 93.04) <= .002, "tracking stayed at carrier");
+            }
+            if (at < change) continue;
+            if (rival) {
+                if (at >= change+15 || g.mode() == Mode::Locked)
+                    require(silent && g.mode() == Mode::Locked && !g.calibrated(), "continued over fan");
+            } else {
+                withdrew |= g.mode() == Mode::Withdraw;
+                waiting |= g.mode() == Mode::Waiting;
+                if (at >= change+3 && at < change+2*second+steady_blocks)
+                    require(silent, "premature recovery after drift");
+            }
+        }
+        require(on > 0 && off > 10*on, "moving source not attenuated");
+        if (!rival) require(withdrew && waiting && p.a.guard.mode() == Mode::Controlling &&
+                            p.a.sink.applied != audio::Block{} && p.b.sink.applied != audio::Block{},
+                            "did not requalify after drift");
+        std::cout << scenario << " paired=" << 10*std::log10(off/on)
+                  << " dB reason=" << p.a.guard.reason() << '\n';
+    }
+}
+
+// Activation alone is not evidence of a running controller. Change
+// the first reference block on first enable and on a later recurrence.
+void changed_reference() {
+    for (bool again : {false, true}) for (double jump : {-.01, .01}) {
+        scenario = again ? "changed_return" : "changed_start";
+        Pair p;
+        p.frequency = 93;
+        p.a.continuous = p.b.continuous = true;
+        p.jump_on_enable = jump;
+        if (again) p.withdraw = event;
+        unsigned attempt = 0;
+        bool ran = false;
+        for (at = 0; at < event + 1600; ++at) {
+            p.step();
+            if (p.a.out.ticket.enable && at > p.withdraw) {
+                require(!attempt, "started again after reference changed");
+                attempt = at;
+            }
+            const bool silent = p.a.sink.applied == audio::Block{} && p.b.sink.applied == audio::Block{};
+            if (!attempt) {
+                ran |= at >= enable && !silent;
+                continue;
+            }
+            require(silent, "drove an unverified reference");
+            if (at >= attempt + 16)
+                require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated() &&
+                        !std::strcmp(p.a.guard.reason(), "lost_lock"), "changed reference not locked out");
+        }
+        require(attempt && attempt + 16 < at && ran == again, "missed reference change");
+        std::cout << scenario << " jump=" << jump << " attempt=" << attempt
+                  << " muted reason=" << p.a.guard.reason() << '\n';
+    }
+}
+
 void contaminated_probes() {
     // Include quarter-cycle advances per segment.
     const double quarter = double(audio::rate) / (4 * phase_blocks * block);
@@ -1310,6 +1407,8 @@ int main() {
         withdrawal_phases();
         competing_tones(tone);
         competing_tones(93);
+        moving_tone();
+        changed_reference();
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();

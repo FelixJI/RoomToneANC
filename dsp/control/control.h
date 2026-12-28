@@ -9,6 +9,7 @@ using IQ = std::complex<double>;
 struct Projection {
     void add(double x, IQ carrier);
     IQ value() const;
+    int samples() const { return count; }
     double fitted_power(IQ z) const {
         return count ? std::real(z * std::conj(sum)) / count : 0;
     }
@@ -60,6 +61,43 @@ public:
 
 private:
     void stop(const char* why);
+    // The midpoint tracks a coherent residual only when the observed
+    // range is consistent with the power of bounded uniform noise.
+    struct Range {
+        double low{}, high{};
+        int count{};
+        void add(double x);
+        double center() const { return (low + high) / 2; }
+        bool matches(double half_width, int minimum) const;
+    };
+    // Estimate the response to the phase correction of a running
+    // controller when the background does not give a usable range.
+    struct PhaseResponse {
+        struct Pair { double angle, observed; };
+        std::array<Pair, 12> pairs{};
+        std::size_t count{}, next_pair{};
+        Projection fit;
+        IQ echo{};
+        double angle{}, lead{}, ripple{};
+        bool active{};
+        void observe(double x, IQ carrier, IQ predicted, double applied_lead);
+        bool suspect(bool eligible);
+        double rotation(double turn, double mean, double nominal, double maximum);
+    };
+    struct WeakInput {
+        PhaseResponse phase;
+        static constexpr int settle = 2;
+        static constexpr double reduction = .04;
+        double power{}, before{};
+        int consecutive{}, remaining{};
+        Range in_phase, quadrature;
+        IQ model{}, slope{};
+        int intervals{};
+        bool tracking{}, constant{}, pending{};
+        void observe(double x, IQ carrier);
+        bool displaced(IQ d, double background);
+        bool failed(IQ error, IQ source, double background);
+    } weak;
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
@@ -69,12 +107,35 @@ private:
     const char* reason = nullptr;
     double block_power{};
     IQ u{}, e{}, d{}, reference{};
+    struct Onset {
+        enum class Decision { wait, match, reject };
+        IQ phase{}, axis{};
+        double peak{}, sum{}, variance{}, centers{}, first_error{};
+        double rise{}, fall{};
+        Range folded;
+        std::array<double, 7> pairs{};
+        int continuous{}, reports{}, budget = 25;
+        bool bounded = true, recheck = false;
+        bool observing(int updates) const;
+        void observe(double x, IQ carrier);
+        void accumulate(double offset);
+        Decision check(IQ z, bool partial, double noise, double background);
+        bool accepts_fold(int updates, IQ z, double background);
+        bool accepts_active(int updates, IQ z, double noise, double background);
+    } onset{};
+    // Raw adjacent rotations are retained separately from the bounded lead.
+    IQ last_source{};
+    double advance{};
+    int excursion{};
+    double source_energy{};
+    std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;
     std::uint64_t ramp_end = 0;
     static constexpr int block = 128;
     static constexpr int capacity = (max_delay + block - 1) / block + 1;
     std::array<IQ, capacity> history{};
+    std::array<double, capacity> phase_history{};
     int head = 0, updates = 0, loud = 0;
 };
 }  // namespace roomtone

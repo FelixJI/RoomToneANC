@@ -81,11 +81,23 @@ private:
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
         bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
+        static bool has_step(const std::array<double, capacity>& amplitudes,
+                             double anchor, double jitter);
+        bool allows_change(const std::array<double, 10>& envelope,
+                           const std::array<double, capacity>& amplitudes,
+                           double spread, double jitter, double shift) const;
         bool competing(const Envelope& window, double newest, double jitter, double sustained,
                        bool short_trend);
     } peaks{};
 
     void clear();
-    void analyze(Estimate& out);
+    friend class Control;
+    double confirmed_level(double frequency) const;
+    // Scale the observed per-cycle variance to the actual projection length.
+    double onset_variance(int duration) const {
+        return peaks.span.bins ? peaks.noise / peaks.span.bins * cycle / duration : 0.;
+    }
+    bool process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz);
+    void analyze(Estimate& out, double carrier_hz);
 };
 }  // namespace roomtone
