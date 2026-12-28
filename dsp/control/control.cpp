@@ -166,17 +166,26 @@ bool Control::PhaseResponse::suspect(bool eligible) {
     if (count < pairs.size()) return false;
     // For small rotations of a cancelling signal, the quadrature
     // residual relative to its predicted echo follows the rotation.
-    // Fit a slope with a free intercept. Low response calls for a
+    // Fit with a free intercept and trend. Low response calls for a
     // separate downward check, never a direct change of calibration.
-    double x = 0, y = 0, xy = 0, xx = 0;
-    for (auto p : pairs) {
+    // Let a linear trend explain gradual changes in quadrature
+    // during a sweep. Use pairs in time order, centered at t = 0.
+    double x = 0, y = 0, xy = 0, xx = 0, tx = 0, ty = 0, tt = 0;
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+        const auto p = pairs[(next_pair + i) % pairs.size()];
+        const double t = double(i) - .5*(pairs.size()-1);
         x += p.angle;
         y += p.observed;
         xy += p.angle * p.observed;
         xx += p.angle * p.angle;
+        tx += t*p.angle;
+        ty += t*p.observed;
+        tt += t*t;
     }
-    const double spread = xx - x*x/pairs.size();
-    return spread > 1.e-12 && xy - x*y/pairs.size() < .3 * spread;
+    xx -= x*x/pairs.size();
+    xy -= x*y/pairs.size();
+    const double spread = xx - tx*tx/tt;
+    return spread > 1.e-12 && xy < .3*xx && xy - tx*ty/tt < .3 * spread;
 }
 
 double Control::PhaseResponse::rotation(double turn, double mean, double nominal, double maximum) {
@@ -203,9 +212,12 @@ bool Control::WeakInput::failed(IQ error, IQ source, double background) {
     power += .4 * (std::norm(ratio) - power);
     constexpr double threshold = .016;
     consecutive = power < threshold * threshold ? consecutive + 1 : 0;
-    const bool small = power < .04 * .04;
-    const bool suspect = phase.suspect(!tracking && small && background > 1.e-8 * std::norm(source));
-    if (consecutive == 8 || (moved && small) || suspect) {
+    // Check the path once the projected residual is 10 dB down.
+    // Waiting for steady leakage, or dropping the evidence as soon
+    // as that leakage rises, can miss a fade during convergence.
+    const bool suppressed = power < .1;
+    const bool suspect = phase.suspect(!tracking && suppressed && background > 1.e-8 * std::norm(source));
+    if (consecutive == 8 || (moved && suppressed) || suspect) {
         phase = {};
         before = ratio.real();
         consecutive = 0;

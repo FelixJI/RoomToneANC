@@ -36,6 +36,7 @@ struct Variation {
     double phase = .7;
     double neighbour_level = .0003;
     bool same_background = false;
+    int before_event = 14;  // Seconds between start and withdrawal.
 };
 
 void require(bool ok, const char* message) {
@@ -46,7 +47,8 @@ void require(bool ok, const char* message) {
 // control oscillator. A constant lead-in allows single-tone confirmation.
 bool trial(double hz, double shift, int delay, Change change, const char* name, Variation v) {
     static_assert(rate % 1000 == 0);
-    const int start = v.start_ms*(rate/1000), event = start+14*rate, end = start+20*rate;
+    const int start = v.start_ms*(rate/1000), event = start+v.before_event*rate, end = event+6*rate;
+    const int scoring = std::max(start, event-10*rate);
     require(start % 128 == 0, "lead-in must end on a block boundary");
     const roomtone::Context context{1, 1};
     const IQ gain = std::polar(v.scale, 0.8);
@@ -61,6 +63,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
                       change == Change::quiet_path;
     int stop = end, first_tx = -1, last_tx = -1, armed = -1;
+    int reductions = 0;
     for (int first = 0; first < end; first += 128) {
         if (first == start) {
             require(control.enabled() && std::abs(control.command()) > .08, "no control before drift");
@@ -137,7 +140,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
             mic[i] = static_cast<float>(sample);
-            if (n >= start+4*rate && n < event) {
+            if (n >= scoring && n < event) {
                 off += source*source;
                 on += double(mic[i])*mic[i];
             }
@@ -159,6 +162,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
         }
         if (change == Change::steady && first_tx >= 0 && first >= first_tx + 12*rate)
             require(std::abs(control.command()-u) < .002, "unexpected steady modulation");
+        if (change == Change::swing && first >= start && std::abs(control.command()) < .97*std::abs(u))
+            require(++reductions <= 1, "repeated gain dips during a slow sweep");
         if (change == Change::noisy_steady && first >= start)
             require(std::abs(std::abs(control.command())-std::abs(u)) < .002,
                     "unexpected amplitude check on a steady input");
@@ -173,7 +178,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " phase=" << v.phase << " neighbour_level=" << (v.neighbour ? v.neighbour_level : 0)
               << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
-    if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
+    if (stop >= event) std::cout << " residual=" << on/(event-scoring)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
     if (change == Change::ramp_step) {
@@ -240,6 +245,8 @@ int main() {
         for (double hz : {93., 99.6}) {
             run("up", Change::glide, hz, .04);
             run("down", Change::glide, hz, -.04);
+            run("sweep_up", Change::swing, hz, .04);
+            run("sweep_down", Change::swing, hz, -.04);
             run("louder", Change::gentle, hz);
             run("quieter", Change::drop, hz);
         }
@@ -354,6 +361,20 @@ int main() {
                     // Same seed, path and background through the 39 s deadline.
                     v.start_ms = 19000;
                     run("gaussian_steady", Change::noisy_steady, hz, 0, v);
+                }
+                // The residual can grow past 4% while the reconstructed
+                // source still looks like an allowed slow rise.
+                for (double level : {.00215, .00220}) {
+                    Variation v{seed, 0., .003, 22000};
+                    v.kind = Background::gaussian;
+                    v.scale = .4;
+                    v.neighbour_level = level;
+                    v.noise = v.background = .006;
+                    v.same_background = true;
+                    run("rising_echo", Change::weak_echo, hz, 0, v);
+                    v.start_ms = 15000;
+                    v.before_event = 3;
+                    run("converging_echo", Change::weak_echo, hz, 0, v);
                 }
             }
             for (double onset : {13., 13.9}) {
