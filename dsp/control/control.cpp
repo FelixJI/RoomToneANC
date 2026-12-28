@@ -80,25 +80,35 @@ void Control::enable(Calibration model, bool timed_ramp) {
 // A faded microphone can reconstruct a plausible source from the
 // delayed command alone. A steady matched loop normally leaves
 // ~1/51 residual from leakage. Allow brief crossings through a null.
-bool Control::weak_input(double input_power) {
+bool Control::weak_input(double projection_noise) {
     constexpr double weak = .012;
     const IQ ratio = e / d;
-    // A weak adjacent tone rotates in the complex plane. Monitor total
-    // microphone power *before* self reconstruction and energy in the
-    // quadrature component. A real level ramp through a null stays
-    // mostly in phase. Average 16 reports, then give each new report
-    // 1/16 weight while the microphone remains faint.
-    if (input_power < .5 * weak * weak * std::norm(reference)) {
-        faint = std::min(16, faint + 1);
-        quadrature += (ratio.imag() * ratio.imag() - quadrature) / faint;
-        if (faint == 16 && quadrature > .001 * .001) return true;
-    } else {
-        faint = 0;
-        quadrature = 0;
+    if (std::abs(ratio) >= weak) {
+        quiet_residual = faint = 0;
+        quadrature = real_mean = real_power = 0;
+        return false;
     }
 
-    if (std::abs(ratio) >= weak) quiet_residual = 0;
-    else if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
+    // A weak adjacent tone rotates in the complex plane. A real level
+    // ramp through a null stays mostly in phase. Estimate the quadrature
+    // power above the projected background, allowing 50% margin. Do not
+    // let broadband noise alone reset the weak-carrier clock.
+    faint = std::min(16, faint + 1);
+    constexpr double floor = .001;
+    const double margin = 1.5 * projection_noise / std::norm(d);
+    quadrature += (ratio.imag()*ratio.imag() - margin - quadrature) / faint;
+
+    // With only an attenuated echo left, E is nearly zero or points
+    // against D. Noise can move individual projections away from the
+    // first one. Check whether the in-phase component has settled,
+    // forgetting the preceding fade faster than the 16-report guard.
+    const int span = std::min(faint, 5);
+    real_mean += (ratio.real() - real_mean) / span;
+    real_power += (ratio.real()*ratio.real() - margin - real_power) / span;
+    const bool settled = real_mean < floor && real_power - real_mean*real_mean < floor*floor;
+    if (faint == 16 && (quadrature > floor*floor || settled)) return true;
+
+    if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
         weak_ratio = ratio;
         quiet_residual = 1;
     } else if (++quiet_residual >= 12) return true;
@@ -142,7 +152,12 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
 
     e = error_window.value();
     d = source_window.value();
+    // Projecting white noise of mean square P onto either quadrature
+    // of a real sinusoid gives variance ~2P/N over N samples. The actual
+    // report spans 96 or 104 ms. Remove the fitted carrier first.
     const double input_power = mic_energy / error_window.samples();
+    const double background = std::max(0., input_power - error_window.fitted_power(e));
+    const double projection_noise = 2 * background / error_window.samples();
     mic_energy = 0;
     error_window = source_window = {};
     if (!lock.confirmed()) {
@@ -162,7 +177,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
              std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
-    else if (weak_input(input_power)) stop("mismatch");
+    else if (weak_input(projection_noise)) stop("mismatch");
     else {
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms

@@ -21,7 +21,8 @@ struct Variation {
     unsigned seed = 615;
     double level = 0;   // Fractional step, or ramp before splitting the source.
     double neighbour = 0;  // Offset from the original carrier, in Hz.
-    int start_seconds = 16;
+    int start_ms = 16000;
+    double background = .0002;  // Uniform noise width after the microphone fades.
 };
 
 void require(bool ok, const char* message) {
@@ -31,7 +32,9 @@ void require(bool ok, const char* message) {
 // The source phase is integrated sample by sample, independently of the
 // control oscillator. A constant lead-in allows single-tone confirmation.
 bool trial(double hz, double shift, int delay, Change change, const char* name, Variation v) {
-    const int start = v.start_seconds*rate, event = start+14*rate, end = start+20*rate;
+    static_assert(rate % 1000 == 0);
+    const int start = v.start_ms*(rate/1000), event = start+14*rate, end = start+20*rate;
+    require(start % 128 == 0, "lead-in must end on a block boundary");
     const roomtone::Context context{1, 1};
     const IQ gain = std::polar(1., 0.8);
     Path plant(gain, delay);
@@ -94,7 +97,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double f = std::min(1., elapsed);
                 const double path = change == Change::weak_echo ? .002 : .006;
                 const double floor = change == Change::muted_input ? 0. :
-                    path * echo + .0002*(double(noise())/4294967296.0 - .5);
+                    path * echo + v.background*(double(noise())/4294967296.0 - .5);
                 const double neighbour = v.neighbour ? .0003*oscillator(hz + v.neighbour, n).real() : 0.;
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
@@ -123,7 +126,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     }
     std::cout << hz << " Hz shift=" << shift << " delay=" << delay
               << " " << name << " seed=" << v.seed << " level=" << v.level
-              << " neighbour=" << v.neighbour << " tx=[" << first_tx << "," << last_tx << "]"
+              << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
+              << " background=" << v.background << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
@@ -160,7 +164,8 @@ int main() {
             if (!trial(hz, shift, delay, change, name, v)) {
                 std::cerr << "FAILED " << name << " " << hz << " Hz shift=" << shift
                           << " delay=" << delay << " seed=" << v.seed << " level=" << v.level
-                          << " neighbour=" << v.neighbour << '\n';
+                          << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
+                          << " background=" << v.background << '\n';
                 ok = false;
             }
         };
@@ -176,6 +181,10 @@ int main() {
                 run("split_after_ramp", Change::split, hz, 0, {615, level});
             for (double level : {-.015, -.01, .01, .015})
                 run("small_step", Change::small_step, hz, 0, {615, level});
+            for (unsigned seed : {61u, 69u, 615u, 808u, 905u})
+                run("noisy_echo", Change::weak_echo, hz, 0, {seed, 0, 0, 16000, .012});
+            for (double noise : {.004, .006, .012})
+                run("noisy_neighbour", Change::weak_echo, hz, 0, {615, 0, 1., 16000, noise});
             for (double offset : {.4, 1., 1.5})
                 run("faint_neighbour", Change::weak_echo, hz, 0, {615, 0, offset});
             run("at_limit", Change::at_limit, hz);
@@ -183,7 +192,12 @@ int main() {
             run("quiet_path", Change::quiet_path, hz);
             run("muted_input", Change::muted_input, hz);
         }
-        run("late_drop", Change::drop, 93, 0, {704, 0, 0, 30});
+        run("late_drop", Change::drop, 93, 0, {704, 0, 0, 30000});
+        run("early_drop", Change::drop, 93, 0, {704});
+        run("early_rise", Change::gentle, 93, 0, {69});
+        run("step_up", Change::small_step, 100, 0, {69, .01});
+        run("step_down", Change::small_step, 100, 0, {80, -.01});
+        run("step_late", Change::small_step, 100, 0, {615, -.01, 0, 16800});
         run("split_noise", Change::split, 100, 0, {61});
         run("fan", Change::rival, 93);
         run("fan_fade_in", Change::fade_in, 93);

@@ -147,14 +147,14 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
     }
     // A step can straddle a report. Compare every adjacent pair of
     // 150 ms means at 10 ms spacing. At 2.5% per second the expected
-    // change is 0.375%, leaving room for noise below the 0.8% veto.
+    // change is 0.375%, leaving room for noise below the 1% veto.
     constexpr int span_cycles = 15;
     double jump = 0;
     for (int i = 0; i < 500; ++i) {
         jump += amplitudes[i];
         if (i >= span_cycles) jump -= 2 * amplitudes[i-span_cycles];
         if (i >= 2*span_cycles) jump += amplitudes[i-2*span_cycles];
-        if (i+1 >= 2*span_cycles && std::abs(jump) > .008 * span_cycles * anchor)
+        if (i+1 >= 2*span_cycles && std::abs(jump) > .010 * span_cycles * anchor)
             return false;
     }
 
@@ -162,7 +162,7 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
     const double change = std::max(.0045 * anchor, 1.6 * rms_jitter);
     std::array<double, 3> earlier{};
     double last_rise = 0;
-    int last_ramp = -1;
+    int first_up = -1, first_down = -1, last_ramp = -1;
     for (int j = 0; j < 50; ++j) {
         double front = 0, back = 0;
         for (int i = 0; i < 5; ++i) {
@@ -174,13 +174,19 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
             std::abs(level - envelope[j/5]) > .018 * anchor) return false;
 
         // A ramp is visible within one report on a quiet background.
-        // For 300 ms changes require supporting motion in the same
-        // direction. The oldest pair has no predecessor and must pass
-        // the separate four-second trend veto below.
+        // A single step can affect three overlapping 300 ms differences.
+        // Once the leading edge has been visible for four reports, only
+        // disjoint intervals can establish sustained motion. Evidence at
+        // the old edge must pass the four-second trend check below.
         const double rise = j >= 3 ? level - earlier[j%3] : 0.;
-        const bool sustained = j == 3 || rise * last_rise > .5 * change * change;
-        if (std::abs(back - front) > std::max(.00075 * anchor, 3 * rms_jitter) ||
-            (std::abs(rise) > change && sustained)) last_ramp = j;
+        const bool recent = j >= 46;
+        const bool supported = j == 3 || recent || rise * last_rise > .5 * change * change;
+        const bool local = std::abs(back - front) > std::max(.00075 * anchor, 3 * rms_jitter);
+        if (local || (std::abs(rise) > change && supported)) {
+            int& first = (local ? back - front : rise) > 0 ? first_up : first_down;
+            if (first < 0) first = j;
+            if (j - first >= 4 || recent || j < 12) last_ramp = j;
+        }
         last_rise = rise;
         earlier[j%3] = level;
     }

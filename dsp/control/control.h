@@ -61,7 +61,7 @@ public:
 
 private:
     void stop(const char* why);
-    bool weak_input(double input_power);
+    bool weak_input(double projection_noise);
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
@@ -75,7 +75,7 @@ private:
     IQ last_source{}, weak_ratio{};
     double advance{};
     int excursion{}, quiet_residual{}, faint{};
-    double mic_energy{}, quadrature{};
+    double mic_energy{}, quadrature{}, real_mean{}, real_power{};
     std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;
