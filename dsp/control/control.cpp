@@ -83,7 +83,10 @@ void Control::enable(Calibration model, bool timed_ramp) {
 bool Control::weak_input(double projection_noise) {
     constexpr double weak = .012;
     const IQ ratio = e / d;
-    if (std::abs(ratio) >= weak) {
+    // Smooth the ratio power over a few reports. A single large noise
+    // projection must not erase a long sequence of faint observations.
+    weak_power += .4 * (std::norm(ratio) - weak_power);
+    if (weak_power >= weak*weak) {
         quiet_residual = faint = 0;
         quadrature = real_mean = real_power = 0;
         return false;
@@ -105,7 +108,7 @@ bool Control::weak_input(double projection_noise) {
     const int span = std::min(faint, 5);
     real_mean += (ratio.real() - real_mean) / span;
     real_power += (ratio.real()*ratio.real() - margin - real_power) / span;
-    const bool settled = real_mean < floor && real_power - real_mean*real_mean < floor*floor;
+    const bool settled = real_mean < floor && real_power - real_mean*real_mean < 4*floor*floor;
     if (faint == 16 && (quadrature > floor*floor || settled)) return true;
 
     if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
@@ -147,7 +150,10 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         reconstructed[i] = static_cast<float>(source);
     }
     head = (head + 1) % capacity;
-    if (!tracker.process(first, reconstructed, lock, active ? carrier_hz : 0.)) return false;
+    // An enable ticket alone is not a running loop. In particular,
+    // the first reference window after a return must qualify afresh.
+    const double driving_hz = active && u != IQ{} ? carrier_hz : 0.;
+    if (!tracker.process(first, reconstructed, lock, driving_hz)) return false;
     if (!active) return true;
 
     e = error_window.value();
@@ -155,6 +161,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     // Projecting white noise of mean square P onto either quadrature
     // of a real sinusoid gives variance ~2P/N over N samples. The actual
     // report spans 96 or 104 ms. Remove the fitted carrier first.
+    constexpr int full_report = Tracker::rate / 10 / block * block;
+    const bool partial = !updates && error_window.samples() < full_report;
     const double input_power = mic_energy / error_window.samples();
     const double background = std::max(0., input_power - error_window.fitted_power(e));
     const double projection_noise = 2 * background / error_window.samples();
@@ -168,6 +176,10 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         stop("frequency");
         return true;
     }
+    // Permission can arrive partway through a report. Keep the normal
+    // restart timing only when this short projection agrees with the
+    // qualified peak. Otherwise stay silent through a full report.
+    if (partial && !tracker.matches_onset(std::abs(d), projection_noise)) return true;
     // Only the phase can follow the tone. Keep the original amplitude
     // for disappearance, mismatch and gain checks throughout this event.
     constexpr double period = 0.1;

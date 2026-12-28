@@ -90,6 +90,7 @@ private:
 
     void clear();
     friend class Control;
+    bool matches_onset(double level, double projection_noise) const;
     bool process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz);
     void analyze(Estimate& out, double carrier_hz);
 };

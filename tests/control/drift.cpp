@@ -14,7 +14,7 @@ using roomtone::Tracker;
 enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
-    fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step
+    fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step
 };
 
 struct Variation {
@@ -23,6 +23,10 @@ struct Variation {
     double neighbour = 0;  // Offset from the original carrier, in Hz.
     int start_ms = 16000;
     double background = .0002;  // Uniform noise width after the microphone fades.
+    double noise = .012;        // Uniform noise width before any fade.
+    double scale = 1;           // Scale the source and path together, keeping the command comparable.
+    double prior = 0;           // Earlier 2 s level ramp, as a fraction of the original amplitude.
+    double ramp_start = 13.9;
 };
 
 void require(bool ok, const char* message) {
@@ -36,7 +40,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     const int start = v.start_ms*(rate/1000), event = start+14*rate, end = start+20*rate;
     require(start % 128 == 0, "lead-in must end on a block boundary");
     const roomtone::Context context{1, 1};
-    const IQ gain = std::polar(1., 0.8);
+    const IQ gain = std::polar(v.scale, 0.8);
     Path plant(gain, delay);
     Control control;
     control.select(context);
@@ -45,7 +49,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
                       change == Change::quiet_path;
-    int stop = end, first_tx = -1, last_tx = -1;
+    int stop = end, first_tx = -1, last_tx = -1, armed = -1;
     for (int first = 0; first < end; first += 128) {
         if (first == start) {
             require(control.enabled() && std::abs(control.command()) > .08, "no control before drift");
@@ -68,14 +72,18 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             const double offset = change == Change::band_excursion ? (n >= start && t < 2 ? shift : 0.)
                                 : change == Change::swing ? shift*std::sin(tau*t/16)
                                 : shift*std::min(1., t/6);
-            double source = 0.12*std::cos(angle);
+            double source = 0.12*v.scale*std::cos(angle);
             // The same total amplitude and phase at the split. No noise step.
             if (change == Change::split) {
                 // The ramp ends one report before the split, at 15.9 s.
                 const double ramp = std::clamp((double(n)/rate-13.9)/2, 0., 1.);
                 source *= (1 + v.level*ramp)*std::cos(tau*.0025*t);
             }
-            if (change == Change::small_step && n >= start) source *= 1 + v.level;
+            if (change == Change::small_step) {
+                const double ramp = std::clamp((double(n)/rate-v.ramp_start)/2, 0., 1.);
+                source *= 1 + v.prior*ramp + (n >= start ? v.level : 0.);
+            }
+            if (change == Change::first_step && armed >= 0) source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -90,7 +98,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if (change == Change::fade_in && n >= event)
                 source += .12*std::min(1., elapsed/2)*oscillator(hz+1, n).real();
             const bool boundary = change == Change::edge || change == Change::beyond;
-            source += (boundary ? 0 : .012)*(double(noise())/4294967296.0 - .5);
+            source += (boundary ? 0 : v.noise)*(double(noise())/4294967296.0 - .5);
             const double echo = plant.sample(u*oscillator(base,n));
             double sample = source + echo;
             if (fade && n >= event) {
@@ -120,6 +128,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
         if (!base && report && control.estimate().confirmed()) {
             base = control.estimate().hz;
             control.enable(calibrate(plant, context, base - bias, delay), true);
+            if (control.enabled()) armed = first+128;
         }
         require(std::abs(control.command()) <= Control::limit+1e-12 &&
                 std::abs(control.command()-u) <= Control::slew+1e-12, "limits");
@@ -127,11 +136,15 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     std::cout << hz << " Hz shift=" << shift << " delay=" << delay
               << " " << name << " seed=" << v.seed << " level=" << v.level
               << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
-              << " background=" << v.background << " tx=[" << first_tx << "," << last_tx << "]"
+              << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
+              << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
+    if (change == Change::first_step)
+        return armed >= 0 && stop > armed && stop <= armed+rate/10+128 && first_tx < 0 &&
+               control.fault() && !std::strcmp(control.fault(), "lost_lock");
     require(first_tx >= 0 && last_tx == stop-1, "missing output before stop");
     if (change == Change::split)
         return stop > start && stop <= start+43*rate/10 && control.fault() &&
@@ -165,7 +178,8 @@ int main() {
                 std::cerr << "FAILED " << name << " " << hz << " Hz shift=" << shift
                           << " delay=" << delay << " seed=" << v.seed << " level=" << v.level
                           << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
-                          << " background=" << v.background << '\n';
+                          << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
+                          << " prior=" << v.prior << " ramp_start=" << v.ramp_start << '\n';
                 ok = false;
             }
         };
@@ -175,7 +189,40 @@ int main() {
             run("louder", Change::gentle, hz);
             run("quieter", Change::drop, hz);
         }
+        for (double hz : {93., 99.6, 100.}) {
+            for (double width : {.003, .006}) {
+                Variation v;
+                v.noise = width;
+                run("rise_background", Change::gentle, hz, 0, v);
+                run("drop_background", Change::drop, hz, 0, v);
+            }
+        }
         for (double hz : {93., 100.}) {
+            for (double step : {-.01, .01}) {
+                Variation v{615, step};
+                v.noise = .0002;
+                run("first_step", Change::first_step, hz, 0, v);
+            }
+            for (double onset : {13., 13.9}) {
+                for (unsigned seed : {69u, 80u, 615u}) {
+                    Variation v{seed};
+                    v.start_ms = seed == 615 ? 16800 : 16000;
+                    v.prior = seed == 69 ? -.05 : .05;
+                    v.ramp_start = onset;
+                    // Reverse direction by 1% of the new level.
+                    v.level = (seed == 69 ? .01 : -.01) * (1 + v.prior);
+                    run("reverse_step", Change::small_step, hz, 0, v);
+                }
+            }
+            for (unsigned seed : {1u, 69u, 80u, 615u}) {
+                for (double sign : {-1., 1.}) {
+                    Variation v{seed, sign*.01};
+                    v.prior = sign*.04;
+                    run("same_step", Change::small_step, hz, 0, v);
+                }
+            }
+            run("ramp_tail", Change::gentle, hz, 0, {1});
+            run("drop_tail", Change::drop, hz, 0, {1});
             run("split", Change::split, hz);
             for (double level : {-.05, .05})
                 run("split_after_ramp", Change::split, hz, 0, {615, level});
@@ -192,6 +239,17 @@ int main() {
             run("quiet_path", Change::quiet_path, hz);
             run("muted_input", Change::muted_input, hz);
         }
+        for (double offset : {.4, 1., 1.5}) {
+            Variation v{615, 0, offset};
+            v.background = .012;
+            v.scale = .5;
+            run("faint_source", Change::weak_echo, 93, 0, v);
+        }
+        // Larger reference, lower relative projection noise. Keep the
+        // input noise and the weak competing tone after the fade.
+        Variation stronger{42949, 0, 1.5, 16712, .012};
+        stronger.scale = 1.25;
+        run("stronger_source", Change::weak_echo, 100, 0, stronger);
         run("late_drop", Change::drop, 93, 0, {704, 0, 0, 30000});
         run("early_drop", Change::drop, 93, 0, {704});
         run("early_rise", Change::gentle, 93, 0, {69});

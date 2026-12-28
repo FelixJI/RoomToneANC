@@ -158,8 +158,28 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
             return false;
     }
 
+    // Fit a line on either side of a suspected edge and compare the
+    // intercepts there. Test 10 edges per report, with 500 ms
+    // on both sides. A previous ramp does not authorize a fresh jump.
+    constexpr int half = 50;
+    for (int edge = 500-half-9; edge <= 500-half; ++edge) {
+        double total = 0, slope = 0, inner = 0;
+        for (int i = 0; i < half; ++i) {
+            const double diff = amplitudes[edge+i] - amplitudes[edge-1-i];
+            total += diff;
+            slope += (2*i + 1 - half) * diff;
+            if (i < 20) inner += diff;
+        }
+        // Samples are centred at 0.5, 1.5, ..., half-0.5 cycles.
+        // The mean position is half/2. At a continuous level ramp the
+        // fitted slope cancels the difference between the two means.
+        const double step = total / half - 3 * slope / (half*half-1);
+        if (std::abs(step) > .006 * anchor && std::abs(inner) > .006 * 20 * anchor)
+            return false;
+    }
+
     const double rms_jitter = std::sqrt(jitter);
-    const double change = std::max(.0045 * anchor, 1.6 * rms_jitter);
+    const double change = std::max(.00075 * anchor, 1.6 * rms_jitter);
     std::array<double, 3> earlier{};
     double last_rise = 0;
     int first_up = -1, first_down = -1, last_ramp = -1;
@@ -177,7 +197,7 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
         // A single step can affect three overlapping 300 ms differences.
         // Once the leading edge has been visible for four reports, only
         // disjoint intervals can establish sustained motion. Evidence at
-        // the old edge must pass the four-second trend check below.
+        // the old edge must pass a separate trend check below.
         const double rise = j >= 3 ? level - earlier[j%3] : 0.;
         const bool recent = j >= 46;
         const bool supported = j == 3 || recent || rise * last_rise > .5 * change * change;
@@ -191,14 +211,22 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
         earlier[j%3] = level;
     }
     if (std::abs(shift) >= .002 && spread < 1e-6 * anchor * anchor) return true;
-    if (last_ramp < 0) return false;
+    // A ramp can enter or leave the window with less than 300 ms
+    // visible. Compare the edge 200 ms with a separate half second.
+    double leading = 0, trailing = 0;
+    for (int i = 0; i < 20; ++i) {
+        leading += amplitudes[i] / 20;
+        trailing += amplitudes[499-i] / 20;
+    }
+    const double edge_change = std::max(.00075 * anchor, rms_jitter);
+    if (std::abs(trailing - envelope[8]) > edge_change) return true;
+    if (last_ramp < 0 && std::abs(leading - envelope[1]) <= edge_change) return false;
     if (last_ramp >= 12) return true;
 
-    // Motion confined to the start of this window cannot justify a
-    // new trend in its final four seconds. Tighten the noise allowance
-    // when admitting a hold solely on this older evidence.
+    // Exclude the ramp itself, including any partially covered bin.
+    // Require the remaining 3.5 to 4 seconds to have no new trend.
     Envelope tail;
-    for (int j = 2; j < 10; ++j) tail.add(envelope[j]);
+    for (int j = std::max(2, last_ramp / 5 + 1); j < 10; ++j) tail.add(envelope[j]);
     return !tail.moving(.5 * jitter);
 }
 
@@ -243,6 +271,14 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
+}
+
+bool Tracker::matches_onset(double level, double projection_noise) const {
+    // PeakCheck's sinusoidal fit compensates the cycle averaging loss.
+    // Keep the difference plus a noise allowance inside the same 0.6%
+    // discontinuity limit used on the running envelope.
+    return peaks.amplitude > 0 &&
+           std::abs(level - peaks.amplitude) + 4 * std::sqrt(projection_noise) < .006 * peaks.amplitude;
 }
 
 void Tracker::clear() {

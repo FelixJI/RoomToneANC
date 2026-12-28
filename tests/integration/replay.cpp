@@ -9,7 +9,7 @@ struct Pair {
     double max_hz{}, max_output{};
     unsigned compared_hz{}, compared_samples{};
     double frequency = tone, noise = 0.0002, amplitude = 0.12, phase = 0.7;
-    double interferer{}, interference{};
+    double interferer{}, interference{}, jump_on_enable{};
     unsigned withdraw{}, silence_blocks = 250;
     unsigned withdraw2{}, silence2{}, flip{};
     unsigned blip{}, blip_len{}, loud_at=enable;
@@ -32,6 +32,8 @@ struct Pair {
             max_hz = std::max(max_hz, diff);
             ++compared_hz;
         }
+        if (jump_on_enable && a.out.ticket.enable && at > withdraw)
+            amplitude *= 1 + jump_on_enable;
         audio::Block external;
         for (unsigned i = 0; i < block; ++i) {
             const double diff = std::abs(double(a.out.output[i]) - b.out.output[i]);
@@ -744,6 +746,40 @@ void moving_tone() {
     }
 }
 
+// Activation alone is not evidence of a running controller. Change
+// the first reference block on first enable and on a later recurrence.
+void changed_reference() {
+    for (bool again : {false, true}) for (double jump : {-.01, .01}) {
+        scenario = again ? "changed_return" : "changed_start";
+        Pair p;
+        p.frequency = 93;
+        p.a.continuous = p.b.continuous = true;
+        p.jump_on_enable = jump;
+        if (again) p.withdraw = event;
+        unsigned attempt = 0;
+        bool ran = false;
+        for (at = 0; at < event + 1600; ++at) {
+            p.step();
+            if (p.a.out.ticket.enable && at > p.withdraw) {
+                require(!attempt, "started again after reference changed");
+                attempt = at;
+            }
+            const bool silent = p.a.sink.applied == audio::Block{} && p.b.sink.applied == audio::Block{};
+            if (!attempt) {
+                ran |= at >= enable && !silent;
+                continue;
+            }
+            require(silent, "drove an unverified reference");
+            if (at >= attempt + 16)
+                require(p.a.guard.mode() == Mode::Locked && !p.a.guard.calibrated() &&
+                        !std::strcmp(p.a.guard.reason(), "lost_lock"), "changed reference not locked out");
+        }
+        require(attempt && attempt + 16 < at && ran == again, "missed reference change");
+        std::cout << scenario << " jump=" << jump << " attempt=" << attempt
+                  << " muted reason=" << p.a.guard.reason() << '\n';
+    }
+}
+
 void contaminated_probes() {
     // Include quarter-cycle advances per segment.
     const double quarter = double(audio::rate) / (4 * phase_blocks * block);
@@ -1372,6 +1408,7 @@ int main() {
         competing_tones(tone);
         competing_tones(93);
         moving_tone();
+        changed_reference();
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();
