@@ -14,6 +14,18 @@ struct Summary {
     float low = 1, high = -1;
 };
 
+// One serial owner and one GPIO interrupt. Rearm before sampling an
+// idle gesture, never between accepting a tap and leaving PRESS STOP.
+// Keep the live level as well: a key held across a poll is still down.
+class StopLatch {
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<bool> pending{false};
+public:
+    void note() { pending.store(true); }
+    void begin_poll() { pending.store(false); }
+    bool active(bool down) const { return down || pending.load(); }
+};
+
 // At 1 kHz a timely call to delay-until only proves the task blocked.
 // Check the tick it actually resumed on as well, including the final
 // wait where there is no subsequent frame to expose a late wake-up.
@@ -87,9 +99,13 @@ Summary collect(Bus& bus, Stop stop, Wait wait, Observe observe) {
         }
     }
     if (report.reason == audio::Reason::none) report.reason = port.status().reason;
+    if (report.reason == audio::Reason::initialization && stop())
+        report.result = Result::aborted;
     if (report.reason == audio::Reason::cleanup || !port.reset() || !port.status().digital_clear) {
         report.reason = audio::Reason::cleanup;
         report.result = Result::cleanup;
+    } else if (report.result == Result::complete && stop()) {
+        report.result = Result::aborted;
     }
     return report;
 }

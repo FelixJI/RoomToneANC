@@ -109,7 +109,8 @@ void mute_before_start() {
 
 struct Channel {
     bool ready = true;
-    bool enable() { return ready; }
+    unsigned attempts{};
+    bool enable() { ++attempts; return ready; }
 };
 struct Device {
     unsigned pending{}, value{2}, polls{}, writes{};
@@ -130,7 +131,7 @@ void qualify() {
     auto check = [&](unsigned pending, unsigned value, bool readable, bool ok, unsigned polls) {
         Device codec{pending,value,0,0,readable};
         unsigned delays = 0;
-        assert(mic::clocked(rx,tx,codec,[&]{ ++delays; }) == ok);
+        assert(mic::clocked(rx,tx,codec,[&]{ ++delays; },[]{return false;}) == ok);
         assert(codec.writes == (polls ? 1u : 0u) && codec.polls == polls);
         assert(delays == (polls ? polls-1 : 0));
     };
@@ -140,6 +141,18 @@ void qualify() {
     check(0,2,false,false,1);
     for (unsigned v = 0; v < 256; ++v)
         if (v != 1 && v != 2) check(0,v,true,false,1);
+    Channel first, second;
+    Device blocked;
+    mic::StopLatch cancel;
+    cancel.note();
+    auto stop = [&] { return cancel.active(false); };
+    assert(!mic::clocked(first,second,blocked,[]{},stop));
+    assert(!first.attempts && !second.attempts && !blocked.writes);
+    cancel.begin_poll();
+    assert(!stop() && cancel.active(true));
+    auto after_rx = [&]{ return first.attempts != 0; };
+    assert(!mic::clocked(first,second,blocked,[]{},after_rx));
+    assert(first.attempts == 1 && !second.attempts && !blocked.writes);
     tx.ready = false;
     check(0,2,true,false,0);
 }

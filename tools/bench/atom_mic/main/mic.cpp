@@ -29,10 +29,13 @@ static constexpr auto label = "ATOM MIC";
 
 namespace {
 constexpr auto key = static_cast<gpio_num_t>(bench::Board::Keyboard::button);
-bool pressed() { return gpio_get_level(key) == 0; }
+mic::StopLatch cancel;
+void on_press(void*) { cancel.note(); }
+bool level() { return gpio_get_level(key) == 0; }
+bool pressed() { return cancel.active(level()); }
 
 bool clocked(transport::Channel& rx, transport::Channel& tx, transport::Device& codec) {
-    return mic::clocked(rx, tx, codec, [] { vTaskDelay(1); });
+    return mic::clocked(rx, tx, codec, [] { vTaskDelay(1); }, pressed);
 }
 
 using ZeroBus = mic::ZeroOnly<transport::I2s<mic::MutedBoard, clocked>>;
@@ -43,7 +46,11 @@ bool configure_key() {
     input.pin_bit_mask = 1ULL << key;
     input.mode = GPIO_MODE_INPUT;
     input.pull_up_en = GPIO_PULLUP_ENABLE;
-    return gpio_config(&input) == ESP_OK;
+    // Single owner for the lifetime of this standalone image. No
+    // device I/O or FreeRTOS calls in the falling-edge handler.
+    return gpio_config(&input) == ESP_OK && gpio_install_isr_service(0) == ESP_OK &&
+           gpio_set_intr_type(key, GPIO_INTR_NEGEDGE) == ESP_OK &&
+           gpio_isr_handler_add(key, on_press, nullptr) == ESP_OK;
 }
 
 #if !ATOM_INIT_DIAG
@@ -76,15 +83,9 @@ void run() {
         return;
     }
     Screen screen;
-    if (!configure_key()) {
-        if (!screen.show({{"RX/TX OFF", "KEY ERROR", "", "", "", "", "", "UNPLUG USB"}, true}))
-            screen.blank(true);
-        std::puts("ATOM HUM | KEY ERROR | OFF");
-        return;
-    }
     static meter::App<storage::Nvs> app;
-    if (!app.start(screen)) return;
-    while (app.poll(screen, bus, pressed, Wait{})) vTaskDelay(pdMS_TO_TICKS(20));
+    if (!app.start(screen, configure_key())) return;
+    while (app.poll(screen, bus, cancel, level, Wait{})) vTaskDelay(pdMS_TO_TICKS(20));
 }
 #else
 bool confirm() {
@@ -95,6 +96,7 @@ bool confirm() {
             std::printf("%s | OFF | %s\n", label, button.phase == 1 ? "PRESS" : "RELEASE");
             std::fflush(stdout);
         }
+        cancel.begin_poll();
         if (button.sample(pressed()) == bench::Result::ready) return true;
         vTaskDelay(pdMS_TO_TICKS(20));
     }

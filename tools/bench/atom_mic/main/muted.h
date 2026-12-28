@@ -14,14 +14,15 @@ struct MutedBoard : bench::Board {
 };
 
 constexpr unsigned vmid_reads = 3;
-template<class Channel, class Registers, class Pause>
-bool clocked(Channel& rx, Channel& tx, Registers& codec, Pause pause) {
-    if (!rx.enable() || !tx.enable() || !codec.write(0x0d, 1)) return false;
+template<class Channel, class Registers, class Pause, class Stop>
+bool clocked(Channel& rx, Channel& tx, Registers& codec, Pause pause, Stop stop) {
+    if (stop() || !rx.enable() || stop() || !tx.enable() || stop() ||
+        !codec.write(0x0d, 1)) return false;
     // ES8311 p.18: 01 is charging, 10 is normal. A different upper
     // power bit or a failed read invalidates the entire attempt.
     for (unsigned i = 0; i < vmid_reads; ++i) {
         std::uint8_t actual{};
-        if (!codec.read(0x0d, actual)) return false;
+        if (stop() || !codec.read(0x0d, actual)) return false;
         if (actual == 0x02) return true;
         if (actual != 0x01) return false;
         if (i+1 < vmid_reads) pause();

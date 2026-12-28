@@ -32,7 +32,16 @@ struct Store {
     bool commit() { return !fail_commit; }
 };
 
+// Transient stop pulses complete before the next GPIO level sample.
+enum class PressAt { none, paint, open, blocked, progress, close, checking };
+struct Button {
+    mic::StopLatch latch;
+    PressAt pulse{};
+    void during(PressAt stage) { if (stage == pulse) latch.note(); }
+};
+
 struct Display {
+    Button* button{};
     meter::Page page{};
     unsigned paints{}, steps{}, fail_on{}, fail_step{};
     const unsigned* received{};
@@ -40,6 +49,8 @@ struct Display {
     bool show(const meter::Page& p) {
         unsigned rows = 0;
         ++paints;
+        if (!std::strcmp(p.rows[1],"MIC TEST")) button->during(PressAt::paint);
+        if (!std::strcmp(p.rows[1],"CHECKING")) button->during(PressAt::checking);
         if (!p.paint([&](unsigned y, const std::uint16_t*, unsigned width) {
             assert(y == rows++ && width == 128);
             return paints != fail_on || y != 80;
@@ -52,6 +63,7 @@ struct Display {
     bool progress(unsigned index) {
         assert(is(0, "OUT OFF") && is(7, "PRESS STOP"));
         assert(index == steps && index < 9 && *received == 80*(index+1));
+        button->during(PressAt::progress);
         return ++steps != fail_step;
     }
     void blank(bool cleared) { blanked = true; clear_on_blank = cleared; }
@@ -59,6 +71,7 @@ struct Display {
 };
 
 struct Bus {
+    Button* button{};
     audio::Block block{};
     unsigned opened{}, writes{}, closes{}, gap_at{};
     bool live{}, ready = true, clear_ok = true;
@@ -68,7 +81,9 @@ struct Bus {
         ++opened;
         writes = 0;
         live = true;
-        return ready;
+        button->during(PressAt::open);
+        button->during(PressAt::blocked);
+        return ready && button->pulse != PressAt::blocked;
     }
     audio::Completion read() {
         constexpr double tau = 6.283185307179586;
@@ -83,7 +98,7 @@ struct Bus {
         return audio::Reason::none;
     }
     void release(const audio::Block*) { block.fill(0); }
-    bool disable() { live = false; return true; }
+    bool disable() { button->during(PressAt::close); live = false; return true; }
     bool clear() { ++closes; return clear_ok; }
 };
 
@@ -92,7 +107,11 @@ struct Rig {
     meter::App<Backend> owner;
     Display screen;
     Bus bus;
-    Rig() { screen.received = &bus.writes; }
+    Button button;
+    Rig() {
+        screen.received = &bus.writes;
+        screen.button = bus.button = &button;
+    }
     unsigned cancel_at{}, late_at{};
     struct Ticks {
         unsigned late{};
@@ -108,7 +127,7 @@ struct Rig {
         while (times--) {
             auto pressed = [&]{ return down || (bus.live && cancel_at && bus.writes == cancel_at); };
             mic::Cadence<Ticks> wait{{late_at}};
-            if (!owner.poll(screen, bus, pressed, wait)) return false;
+            if (!owner.poll(screen, bus, button.latch, pressed, wait)) return false;
         }
         return true;
     }
@@ -124,7 +143,7 @@ struct Rig {
 void use_meter() {
     Rig<> r;
     auto& d = r.screen;
-    assert(r.owner.start(d) && d.is(0,"ROOMTONE") && d.is(1,"RX/TX OFF") && d.is(5,"RAM ONLY"));
+    assert(r.owner.start(d,true) && d.is(0,"ROOMTONE") && d.is(1,"RX/TX OFF") && d.is(5,"RAM ONLY"));
     assert(r.sample(true,100) && r.sample(false,100) && !r.bus.opened);
     assert(r.sample(true,2) && r.sample(false,6) && !r.bus.opened);
     assert(r.press(true) && d.is(1,"NO LOG") && r.press() && d.is(7,"TAP TEST"));
@@ -156,34 +175,60 @@ void use_meter() {
 }
 
 void faults() {
-    Rig<> init, before, last, complete, fatal, both;
+    Rig<> no_key, init, before, last, checking, complete, fatal, both;
+    assert(!no_key.owner.start(no_key.screen,false) && no_key.screen.is(1,"KEY ERROR"));
+    no_key.stopped(0);
     init.screen.fail_on = 1;
-    assert(!init.owner.start(init.screen) && init.screen.blanked);
+    assert(!init.owner.start(init.screen,true) && init.screen.blanked);
     init.stopped(0);
     before.screen.fail_on = 2;
-    assert(before.owner.start(before.screen) && !before.press() && before.screen.blanked);
+    assert(before.owner.start(before.screen,true) && !before.press() && before.screen.blanked);
     before.stopped(0);
     last.screen.fail_step = 9;
-    assert(last.owner.start(last.screen) && !last.press() && last.screen.clear_on_blank && last.bus.writes == 720);
+    assert(last.owner.start(last.screen,true) && !last.press() && last.screen.clear_on_blank && last.bus.writes == 720);
     last.stopped(1);
-    complete.screen.fail_on = 3;
-    assert(complete.owner.start(complete.screen) && !complete.press() && complete.screen.blanked);
+    checking.screen.fail_on = 3;
+    assert(checking.owner.start(checking.screen,true) && !checking.press() && checking.screen.blanked);
+    checking.stopped(1);
+    complete.screen.fail_on = 4;
+    assert(complete.owner.start(complete.screen,true) && !complete.press() && complete.screen.blanked);
     complete.stopped(1);
     fatal.bus.clear_ok = false;
-    assert(fatal.owner.start(fatal.screen) && !fatal.press());
+    assert(fatal.owner.start(fatal.screen,true) && !fatal.press());
     assert(fatal.screen.is(0,"STOP FAIL") && fatal.screen.is(7,"UNPLUG USB"));
     fatal.stopped(1);
     both.bus.clear_ok = false;
     both.screen.fail_step = 4;
-    assert(both.owner.start(both.screen) && !both.press());
+    assert(both.owner.start(both.screen,true) && !both.press());
     assert(both.screen.blanked && !both.screen.clear_on_blank);
     both.stopped(1);
     assert(!Memory::touches);
 }
 
+void pulses() {
+    Rig<Store> r;
+    assert(r.owner.start(r.screen,true));
+    for (auto at : {PressAt::paint,PressAt::open,PressAt::blocked,PressAt::progress,PressAt::close,
+                    PressAt::checking}) {
+        r.button.pulse = at;
+        assert(r.press());
+        assert(r.screen.is(3,"CANCELLED") && r.screen.is(5,"NOT SAVED") && !r.bus.live);
+        assert(r.bus.opened == r.bus.closes && !Store::opens && !Store::writes);
+        if (at == PressAt::paint) assert(!r.bus.opened);
+        if (at == PressAt::open || at == PressAt::blocked) assert(!r.bus.writes);
+        if (at == PressAt::progress) assert(r.bus.writes == 80);
+    }
+    r.button.pulse = PressAt::none;
+    assert(r.sample(true,70) && r.sample(false,5) && !Store::writes);
+    assert(r.press() && r.screen.is(6,"SAVED") && Store::writes == 1);
+    Store::opens = Store::writes = 0;
+    for (auto& entry : Store::records) entry = {};
+    std::puts("Transient stop during draw, open, progress, close and handoff: no save, explicit retest OK");
+}
+
 void persistence() {
     Rig<Store> first, reboot, broken;
-    assert(first.owner.start(first.screen) && first.screen.is(5,"LOCAL LOG"));
+    assert(first.owner.start(first.screen,true) && first.screen.is(5,"LOCAL LOG"));
     assert(!Store::opens && !Store::writes);
     first.late_at = 800;
     assert(first.press() && first.screen.is(3,"TOO LATE") && first.screen.is(5,"NOT SAVED"));
@@ -193,14 +238,14 @@ void persistence() {
     assert(first.press() && !Store::opens && !Store::writes);
     first.cancel_at = 0;
     assert(first.press() && first.screen.is(6,"SAVED") && Store::writes == 1);
-    assert(reboot.owner.start(reboot.screen) && Store::opens == 1);
+    assert(reboot.owner.start(reboot.screen,true) && Store::opens == 1);
     assert(reboot.press(true) && reboot.screen.is(2,"1  93.00HZ") && !reboot.bus.opened);
     assert(reboot.press(true));
     Store::fail_commit = true;
     assert(!reboot.press() && reboot.screen.is(6,"SAVE ERROR") && reboot.screen.is(7,"UNPLUG USB"));
     reboot.stopped(1);
     Store::unreadable = true;
-    assert(broken.owner.start(broken.screen) && !broken.press(true) && broken.screen.is(1,"LOG ERROR"));
+    assert(broken.owner.start(broken.screen,true) && !broken.press(true) && broken.screen.is(1,"LOG ERROR"));
     broken.stopped(0);
     std::puts("No boot write, RAM only, explicit recall, failed read/commit/display/cleanup lock out retest");
 }
@@ -209,5 +254,6 @@ void persistence() {
 int main() {
     use_meter();
     faults();
+    pulses();
     persistence();
 }

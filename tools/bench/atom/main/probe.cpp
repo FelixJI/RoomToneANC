@@ -3,6 +3,7 @@
 #error "Atom probe requires ESP32-S3 pure RAM and USB Serial/JTAG"
 #endif
 #include "probe.h"
+#include "bus.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "freertos/FreeRTOS.h"
@@ -13,19 +14,13 @@ using namespace bench;
 static constexpr auto key = static_cast<gpio_num_t>(Board::Keyboard::button);
 
 static Result inspect() {
-    i2c_master_bus_config_t bus{};
-    bus.i2c_port = I2C_NUM_0;
-    bus.sda_io_num = static_cast<gpio_num_t>(Board::sda);
-    bus.scl_io_num = static_cast<gpio_num_t>(Board::scl);
-    bus.clk_source = I2C_CLK_SRC_DEFAULT;
-    bus.glitch_ignore_cnt = 7;
-    bus.flags.enable_internal_pullup = true;
-    i2c_master_bus_handle_t handle{};
-    if (i2c_new_master_bus(&bus, &handle) != ESP_OK) return Result::bus;
+    using Bus = shared_bus::I2c<Board>;
+    auto handle = Bus::acquire();
+    if (!handle) return Result::bus;
     const auto result = check([&](int address) {
         return i2c_master_probe(handle, address, 100) == ESP_OK;
     });
-    if (i2c_del_master_bus(handle) != ESP_OK) return Result::bus;
+    if (!Bus::release(handle)) return Result::bus;
     return result;
 }
 

@@ -22,13 +22,20 @@ class App {
     }
 public:
     template<class Screen>
-    bool start(Screen& screen) {
-        return !locked && paint(screen, standby(archive.persistent));
+    bool start(Screen& screen, bool key_ready) {
+        if (locked) return false;
+        if (!key_ready) {
+            locked = true;
+            return paint(screen, {{"RX/TX OFF", "KEY ERROR", "", "", "", "", "", "UNPLUG USB"}, true});
+        }
+        return paint(screen, standby(archive.persistent));
     }
 
-    template<class Screen, class Bus, class Stop, class Wait>
-    bool poll(Screen& screen, Bus& bus, Stop pressed, Wait wait) {
+    template<class Screen, class Bus, class Level, class Wait>
+    bool poll(Screen& screen, Bus& bus, mic::StopLatch& cancel, Level level, Wait wait) {
         if (locked) return false;
+        cancel.begin_poll();
+        auto pressed = [&] { return cancel.active(level()); };
         const auto action = key.sample(pressed(), browsing);
         if (action == Action::none) return true;
         if (action == Action::latest) {
@@ -69,6 +76,10 @@ public:
             locked = !cleared;
             return paint(screen, stopped(report), cleared);
         }
+        // Remove PRESS STOP before crossing the storage boundary. A
+        // press during a slow transfer still discards this measurement.
+        if (!paint(screen, {{"RX/TX OFF", "CHECKING", "", "", "", "", "", "WAIT"}})) return false;
+        if (pressed()) return paint(screen, stopped({mic::Result::aborted}));
         const auto summary = reading(result);
         const auto saved = archive.save(summary);
         locked = saved == Saved::error;
