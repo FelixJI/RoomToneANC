@@ -61,7 +61,13 @@ public:
 
 private:
     void stop(const char* why);
-    bool weak_input(double projection_noise);
+    struct WeakInput {
+        static constexpr int settle = 2;
+        static constexpr double reduction = .04;
+        double power{}, before{};
+        int consecutive{}, remaining{};
+        bool failed(IQ ratio);
+    } weak;
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
@@ -78,15 +84,17 @@ private:
         double rise{}, fall{};
         int samples{}, reports{}, budget = 25;
         bool bounded = true, recheck = false;
+        bool observing(int updates) const;
+        bool range_matches(double background) const;
         void observe(double x, IQ carrier);
         Decision check(IQ z, bool partial, double noise, double background);
-        bool accepts_ramp(int updates, IQ z, double noise);
+        bool accepts_ramp(int updates, IQ z, double noise, double background);
     } onset{};
     // Raw adjacent rotations are retained separately from the bounded lead.
-    IQ last_source{}, weak_ratio{};
+    IQ last_source{};
     double advance{};
-    int excursion{}, quiet_residual{}, faint{};
-    double mic_energy{}, weak_power{}, quadrature{}, real_mean{}, real_power{};
+    int excursion{};
+    double mic_energy{};
     std::array<double, 10> turns{};
     Projection error_window, source_window;
     std::uint64_t next = 0;

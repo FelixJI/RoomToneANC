@@ -78,49 +78,39 @@ void Control::enable(Calibration model, bool timed_ramp) {
     active = true;
 }
 
-// A faded microphone can reconstruct a plausible source from the
-// delayed command alone. A steady matched loop normally leaves
-// ~1/51 residual from leakage. Allow brief crossings through a null.
-bool Control::weak_input(double projection_noise) {
-    constexpr double weak = .012;
-    const IQ ratio = e / d;
-    // Smooth the ratio power over a few reports. A single large noise
-    // projection must not erase a long sequence of faint observations.
-    weak_power += .4 * (std::norm(ratio) - weak_power);
-    if (weak_power >= weak*weak) {
-        quiet_residual = faint = 0;
-        quadrature = real_mean = real_power = 0;
-        return false;
+// With a muted input, subtracting the predicted echo can itself
+// manufacture a plausible source. A normal matched steady loop leaves
+// ~1/51 residual from leakage. After a sustained dip check causality:
+// backing off cancellation must expose more of the external tone.
+bool Control::WeakInput::failed(IQ ratio) {
+    if (remaining) {
+        if (--remaining) return false;
+        // Two adjacent reports span 200 ms, including the maximum
+        // path delay (100 ms) and almost a full settled report.
+        return ratio.real() - before < reduction / 2;
     }
-
-    // A weak adjacent tone rotates in the complex plane. A real level
-    // ramp through a null stays mostly in phase. Estimate the quadrature
-    // power above the projected background, allowing 50% margin. Do not
-    // let broadband noise alone reset the weak-carrier clock.
-    faint = std::min(16, faint + 1);
-    constexpr double floor = .001;
-    const double margin = 1.5 * projection_noise / std::norm(d);
-    quadrature += (ratio.imag()*ratio.imag() - margin - quadrature) / faint;
-
-    // A faint neighbour can put even an echo-dominated residual slightly
-    // in phase. Noise can move individual projections away from the
-    // first one. Check whether the in-phase component has settled,
-    // forgetting the preceding fade faster than the 16-report guard.
-    const int span = std::min(faint, 5);
-    real_mean += (ratio.real() - real_mean) / span;
-    real_power += (ratio.real()*ratio.real() - margin - real_power) / span;
-    const bool settled = real_mean < weak / 3 && real_power - real_mean*real_mean < 4*floor*floor;
-    if (faint == 16 && (quadrature > 2 * floor*floor || settled)) return true;
-
-    if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
-        weak_ratio = ratio;
-        quiet_residual = 1;
-    } else if (++quiet_residual >= 12) return true;
+    power += .4 * (std::norm(ratio) - power);
+    constexpr double threshold = .016;
+    consecutive = power < threshold * threshold ? consecutive + 1 : 0;
+    if (consecutive == 8) {
+        before = ratio.real();
+        consecutive = 0;
+        remaining = settle;
+    }
     return false;
 }
 
 // Fold both polarities around the phase estimated from earlier silent
 // reports. A recent change must not set the template used to test itself.
+bool Control::Onset::observing(int updates) const {
+    return bounded && (updates ? reports > 1 && updates <= 10 : reports > 0);
+}
+
+bool Control::Onset::range_matches(double background) const {
+    const double expected = std::sqrt(3 * background);
+    return samples >= 400 && std::abs((high - low)/2 - expected) < .1 * expected;
+}
+
 void Control::Onset::observe(double x, IQ carrier) {
     const double unit = std::real(axis * carrier);
     if (std::abs(unit) < .7) return;
@@ -157,9 +147,7 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
     // after the first. A spike or long tails require a separate projection.
     const double center = (high + low) / 2;
     if (reports > 1 && bounded) {
-        const double expected = std::sqrt(3 * background);
-        const double width = (high - low) / 2;
-        bounded = samples >= 400 && std::abs(width - expected) < .1 * expected;
+        bounded = range_matches(background);
         centers += center;
     }
     // Target four sigma. After two seconds per segment allow three
@@ -183,6 +171,8 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
         if (std::abs(center) >= tolerance || std::abs(average) >= .0045 * peak ||
             std::abs(center - average) >= tolerance || std::abs(error) >= tolerance + 2*sigma)
             return Decision::reject;
+        samples = 0;
+        centers = 0;
         return Decision::match;
     }
 
@@ -206,10 +196,16 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
     return Decision::wait;
 }
 
-// When a range check was inconclusive, a real change in the last
-// fraction of a report can hide in the noise. Test the reconstructed
-// source from the first nonzero command, independently of silent history.
-bool Control::Onset::accepts_ramp(int updates, IQ z, double noise) {
+// Test the reconstructed source independently of silent history.
+// Use the same estimator that qualified the multi-report start.
+bool Control::Onset::accepts_ramp(int updates, IQ z, double noise, double background) {
+    if (observing(updates)) {
+        if (!range_matches(background)) return false;
+        centers += (low + high) / 2;
+        samples = 0;
+        return std::abs(centers) < .005 * peak * updates;
+    }
+    if (!recheck) return true;
     if (updates == 1) sum = variance = 0;
     sum += std::abs(z) - peak;
     variance += noise;
@@ -242,8 +238,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             const IQ applied = history[(head + capacity - back) % capacity];
             const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
             source -= std::real(path.h * applied * carrier);
-            if (!updates && onset.reports && onset.bounded)
-                onset.observe(x, carrier);
+            if (onset.observing(updates))
+                onset.observe(source, carrier);
             error_window.add(x, carrier);
             mic_energy += x * x;
             source_window.add(source, carrier);
@@ -289,8 +285,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         if (decision == Onset::Decision::wait && ramp_end && !partial)
             ramp_end += Tracker::rate / 10;
         if (decision != Onset::Decision::match) return true;
-    } else if (onset.recheck && updates <= 20 &&
-               !onset.accepts_ramp(updates, d, std::max(projection_noise, tracker.onset_variance(duration)))) {
+    } else if (updates <= 20 && !onset.accepts_ramp(
+                   updates, d, std::max(projection_noise, tracker.onset_variance(duration)), background)) {
         stop("lost_lock");
         return true;
     }
@@ -303,7 +299,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
     else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
              std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
-    else if (weak_input(projection_noise)) stop("mismatch");
+    else if (weak.failed(e / d)) stop("mismatch");
     else {
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms
@@ -346,7 +342,11 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         const IQ corrected = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
         const IQ proposal = corrected * std::polar(1., ramp * advance);
         const double ceiling = limit * std::min(ramp, std::min(++updates, 20) / 20.0);
-        u += bound(bound(proposal, ceiling) - u, slew);
+        // Reduce only a command that was already active. Keep that
+        // exact command through the delay, without a compensating boost.
+        static_assert(WeakInput::reduction * limit <= slew);
+        if (weak.remaining == WeakInput::settle) u *= 1 - WeakInput::reduction;
+        else if (!weak.remaining) u += bound(bound(proposal, ceiling) - u, slew);
     }
     return true;
 }

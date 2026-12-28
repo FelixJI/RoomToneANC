@@ -34,6 +34,7 @@ struct Variation {
     int step_ms = 0;       // Delay after that grant, rounded down to a block.
     Background kind = Background::uniform;
     double phase = .7;
+    double neighbour_level = .0003;
 };
 
 void require(bool ok, const char* message) {
@@ -129,7 +130,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double path = change == Change::weak_echo ? .002 : .006;
                 const double floor = change == Change::muted_input ? 0. :
                     path * echo + v.background*(double(noise())/4294967296.0 - .5);
-                const double neighbour = v.neighbour ? .0003*oscillator(hz + v.neighbour, n).real() : 0.;
+                const double neighbour = v.neighbour ? v.neighbour_level*oscillator(hz + v.neighbour, n).real() : 0.;
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
             mic[i] = static_cast<float>(sample);
@@ -161,7 +162,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
               << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
               << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
-              << " phase=" << v.phase << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
+              << " phase=" << v.phase << " neighbour_level=" << (v.neighbour ? v.neighbour_level : 0)
+              << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
@@ -255,6 +257,7 @@ int main() {
                         v.noise = width;
                         run("noisy_onset", Change::noisy_onset, hz, 0, v);
                         if (step != 0) {
+                            run("uniform_ramp", Change::ramp_step, hz, 0, v);
                             v.step_ms = width > .05 ? 1496 : 96;
                             run("late_onset", Change::noisy_onset, hz, 0, v);
                         }
@@ -288,6 +291,25 @@ int main() {
                         v.background = v.noise;
                         run("in_phase_leak", Change::weak_echo, hz, 0, v);
                     }
+                }
+            }
+            // The faint nearby tone can look nearly in phase with
+            // the reconstructed source as the microphone fades.
+            for (unsigned seed : {1u, 61u, 615u}) {
+                for (double scale : {2./3., .8, 1.}) {
+                    for (double level : {.0006, .00075}) {
+                        Variation v{seed, 0., .0035};
+                        v.scale = scale;
+                        v.neighbour_level = level;
+                        v.background = v.noise;
+                        run("louder_neighbour", Change::weak_echo, hz, 0, v);
+                    }
+                }
+                for (double scale : {.375, .4}) {
+                    Variation v{seed, 0., .003, 22000};
+                    v.scale = scale;
+                    v.noise = v.background = .006;
+                    run("later_neighbour", Change::weak_echo, hz, 0, v);
                 }
             }
             for (double onset : {13., 13.9}) {
