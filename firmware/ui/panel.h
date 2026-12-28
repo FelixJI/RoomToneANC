@@ -188,6 +188,29 @@ inline const char* next_step(const Frame& f) {
     return f.button ? "\nHold 0.8s to confirm" : "\nEnter to confirm";
 }
 
+// The station can already be closed by the time this reaches the LCD.
+// Describe the observation, never infer a physical cause or an all-clear.
+inline const char* lockout_hint(std::string_view why) {
+    if (why == "stop") return "Stop requested\nVerify speaker mute";
+    if (why == "weak_path")
+        return "Cal gain out of range\nCheck mic + speaker\nDo not raise volume";
+    if (why == "unstable_probe") return "Cal not stable\nCheck for changes\nin sound or setup";
+    if (why == "background") return "Background changed\nCheck nearby sounds";
+    if (why == "mismatch") return "Signal mismatch\nCheck hum and path\nVerify speaker mute";
+    if (why == "lost_lock") return "Lost tone lock\nCheck hum stability\nCheck for two peaks";
+    if (why == "frequency") return "Frequency changed\nCheck hum and cal";
+    if (why == "amplification") return "Level increased\nKeep speaker muted\nCheck mic + speaker";
+    if (why == "clipping") return "Mic input clipped\nCheck input gain\nDo not raise volume";
+    if (why == "transport") return "Audio interrupted\nCheck audio link";
+    if (why == "deadline" || why == "clock") return "Timing fault\nCheck timing and load";
+    if (why == "stale" || why == "sequence" || why == "gap")
+        return "Audio out of sync\nCheck stream order";
+    if (why == "panel") return "Panel not ready\nCheck keys + display";
+    if (why == "output" || why == "changed" || why == "config")
+        return "Check audio setup\nand output permission";
+    return "Keep test stopped\nCheck code and setup";
+}
+
 inline Text render(const Frame& frame) {
     Text text;
     if (!frame.lit) return text;
@@ -248,6 +271,17 @@ inline Text render(const Frame& frame) {
                       s.age, unsigned(a.count), point, range, events.text,
                       DisplaySeconds(a.current).text, DisplaySeconds(a.total).text,
                       DisplaySeconds(a.candidate_only).text, drops.text, faults.text);
+        return text;
+    }
+    if (s.mode == Mode::Locked) {
+        const bool menu = frame.choice != Choice::Status;
+        // A 128 px screen fits 21 glyphs. Split before Fault rather than
+        // wrapping the number or the label on long runs.
+        const bool split = frame.button && std::strlen(drops.text) + std::strlen(faults.text) > 9;
+        std::snprintf(text.lines, sizeof text.lines,
+                      "%s\nCode %.16s\n%s%s\n%s\n\nCal N  No auto-start\nLock runs %s\nDrop %s%sFault %s\n%s",
+                      mode, *reason ? reason : "--", menu ? "> " : "", menu ? action : "",
+                      lockout_hint(reason), events.text, drops.text, split ? "\n" : " ", faults.text, next_step(frame));
         return text;
     }
     // Leave room for the exit key and pairing line even with a reference.

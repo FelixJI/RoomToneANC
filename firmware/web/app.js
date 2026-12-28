@@ -44,7 +44,7 @@ const reasons = {
   panel:'本机按键或显示未就绪', transport:'采放通道异常', sequence:'音频块序号中断',
   deadline:'音频块未按时完成', clock:'时钟异常', changed:'配置已变化', config:'配置无效',
   lost_lock:'主频失锁', clipping:'输入出现削波', amplification:'检测到异常放大',
-  weak_path:'校准响应太弱', unstable_probe:'校准响应不稳定', background:'校准时背景发生变化',
+  weak_path:'校准响应超出可信范围', unstable_probe:'校准响应不稳定', background:'校准时背景发生变化',
   mismatch:'声路或外源不再匹配', output:'输出许可失效', nonfinite:'采样值异常',
   gap:'数据流中断', invalid_sample:'无效采样', probe_index:'校准探测顺序异常', invalid:'输出值异常',
   stale_model:'校准模型已失效', invalid_path:'声路模型无效', enable:'控制启动失败', mode:'控制状态不一致',
@@ -108,8 +108,25 @@ function seconds(value) {
   return knownDuration(value) ? value.toFixed(2)+' 秒' : '—';
 }
 
+function lockoutHint(reason) {
+  switch (reason) {
+    case 'weak_path': return '响应可能偏高或偏低。核对麦克风、音箱和声路，不要调高音量。';
+    case 'unstable_probe': return '检查探测时声音或设备位置是否有变化。';
+    case 'background': return '检查校准时周围的声音是否有变化。';
+    case 'mismatch': return '核对嗡声和声路，另行确认音箱是否已停声。';
+    case 'lost_lock': return '检查嗡声是否稳定，留意是否有两个相近的峰。';
+    case 'frequency': return '核对嗡声主频与本次校准频率。';
+    case 'amplification': return '保持音箱静音，检查麦克风和音箱的位置及连接。';
+    case 'clipping': return '检查麦克风输入增益，不要调高音量。';
+    case 'transport': return '检查采放通道与接线。';
+    case 'deadline': case 'clock': return '检查音频时序和任务负载。';
+    case 'stop': return '请独立确认音箱已停声。';
+    default: return '请在本机核对原因码。';
+  }
+}
+
 function explain(s) {
-  if (s.mode==='locked') return '保护已锁止。先核对本机原因并排除异常，再手动复位、自检和重新校准。';
+  if (s.mode==='locked') return '保持停测。'+lockoutHint(s.reason)+'排除异常后才可在本机手动复位并自检，再次启用前须重新校准。';
   if (s.mode==='muted') return '静音自检中。等待本机完成检查，不能据此判断环境是否安静。';
   if (s.mode==='calibrate') return '校准可能有短暂探测输出。异常时立即按本机键停止。';
   if (s.mode==='control') return '控制时跟踪推定外源。麦克风测到的是残差，不能据此确认耳位降噪。';
@@ -154,6 +171,7 @@ function explain(s) {
 }
 
 function clearReadings() {
+  el('desk').removeAttribute('data-alert');
   for (const id of ['hz','db','output','cal','confidence','peak','events','current','duration','candidateOnly','faults','drops','limit','raw'])
     show(id,'—');
   show('source','主频');
@@ -165,6 +183,7 @@ const levelOnly=['warmup','retry_level','weak_tone','silence','retry_peak','retr
 const waitingDetector=[...levelOnly,'low_prominence','out_of_band','unstable','stabilizing'];
 
 function sourceText(s,waiting) {
+  if (s.mode==='locked') return /^[a-z][a-z0-9_]{0,15}$/.test(s.reason)?'原因码 '+s.reason:'原因码待核对';
   if (belowTrigger.includes(s.reason)) return s.valid?'最近锁定的麦克风主频':'主峰未确认';
   if (s.valid) return s.external?'推定外源主频':'麦克风主频';
   if (!s.candidate) return '尚无锁定读数';
@@ -218,6 +237,7 @@ function showState(s) {
     waiting && s.reason==='warmup'?'正在积累样本。幅度初筛若中断，将重新取样':
     s.mode==='recur' && s.reason==='frequency'?'主频与校准或上次控制频率不符':
     s.afterQuiet && s.reason==='quiet'?'停声复核完成':
+    s.mode==='locked' && s.reason==='frequency'?'主频超出本次控制范围':
     s.mode==='locked' && s.reason==='verify'?'校准复核异常':Object.hasOwn(reasons,s.reason) ? reasons[s.reason] : '请在本机核对原因';
   show('reason',reference===undefined?reason:reason+'（'+formatHz(reference)+'）');
   show('explain',explain(s)+(reference===undefined?'':'频差超过 0.05 Hz。'));
@@ -436,7 +456,6 @@ function reset() {
   session=undefined;
   el('desk').hidden=el('quick').hidden=el('maintenance').hidden=el('stale').hidden=true;
   el('pair').hidden=false;
-  el('desk').removeAttribute('data-alert');
   el('desk').removeAttribute('data-stale');
   el('link').removeAttribute('data-live');
   clearReadings();
@@ -459,7 +478,17 @@ function reset() {
   controls();
 }
 
+function clearLockout() {
+  if (!el('desk').hasAttribute('data-alert')) return;
+  el('desk').removeAttribute('data-alert');
+  show('source','等待读数');
+  show('raw','—');
+  show('reason','等待更新');
+  show('explain','请查看本机。');
+}
+
 function stale(c) {
+  clearLockout();
   clearOutcome(c);
   c.fresh=false;
   el('stale').hidden=false;
@@ -627,6 +656,7 @@ for (const button of document.querySelectorAll('[data-cmd]')) {
     show('progress','');
     c.stopNotice='';
     c.fresh=false;
+    clearLockout();
     controls();
     show('confirm','等待更新，请核对本机。');
     show('link','等待更新');

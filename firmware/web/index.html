@@ -71,6 +71,9 @@ button:disabled{opacity:.48;cursor:not-allowed}
 #board{margin-right:8px}
 #hz{display:block;font:600 clamp(2.15rem,6vw,3rem)/1.2 var(--mono);letter-spacing:-.05em;margin:12px 0 2px}
 #source{font-size:.82rem;color:var(--muted)}
+#desk[data-alert] #hz,#desk[data-alert] .peak-only{display:none}
+#desk[data-alert] #source{display:block;color:var(--amber);font:600 1rem/1.5 var(--mono);overflow-wrap:anywhere}
+#desk[data-alert] .metrics{grid-template-columns:1fr 1fr}
 #reason{font-size:1.06rem;font-weight:650}
 #explain{line-height:1.6}
 .readout{display:grid;grid-template-columns:2fr 3fr;align-items:center;gap:20px;padding:6px 0 18px}
@@ -167,10 +170,10 @@ footer{padding-block:16px 32px;font-size:.8rem;text-align:center;color:var(--mut
       <dl class="metrics">
         <div><dt>本块输出指令</dt><dd id="output">—</dd></div>
         <div><dt>校准</dt><dd id="cal">—</dd></div>
-        <div><dt>突出度</dt><dd id="peak">—</dd></div>
-        <div><dt>主峰置信度</dt><dd id="confidence">—</dd></div>
+        <div class="peak-only"><dt>突出度</dt><dd id="peak">—</dd></div>
+        <div class="peak-only"><dt>主峰置信度</dt><dd id="confidence">—</dd></div>
       </dl>
-      <p class="note">主频精度待测。置信度只反映主峰识别。</p>
+      <p class="note peak-only">主频精度待测。置信度只反映主峰识别。</p>
     </section>
     <section aria-label="模式请求">
       <h2>选择模式</h2>
