@@ -113,7 +113,10 @@ bool Control::WeakInput::displaced(IQ d, double background) {
     const bool valid = in_phase.matches(width, 3000) && quadrature.matches(width, 3000);
     const IQ shift{in_phase.center(), quadrature.center()};
     in_phase = quadrature = {};
-    const bool still = valid && std::abs(shift) <= 16 * width / (samples / 2);
+    // Use one 16-bit quantization step divided by sqrt(N) as an
+    // empirical floor. A change in a few rounded extrema is not motion.
+    const double resolution = 1. / (32768. * std::sqrt(samples / 2.));
+    const bool still = valid && std::abs(shift) <= std::max(resolution, 16 * width / (samples / 2));
     // Confirm a departure from a stable scene in a second interval.
     // An early check during a fade can still see the old path.
     const bool change = pending && !still;
@@ -185,12 +188,18 @@ bool Control::PhaseResponse::suspect(bool eligible) {
     xx -= x*x/pairs.size();
     xy -= x*y/pairs.size();
     const double spread = xx - tx*tx/tt;
-    return spread > 1.e-12 && xy < .3*xx && xy - tx*ty/tt < .3 * spread;
+    // When little else is audible, an off-grid carrier can leave a
+    // few microradians of ripple. Do not fit a slope to that alone.
+    const double min_rms = std::max(3.e-7, ripple);
+    return spread > pairs.size()*min_rms*min_rms && xy < .3*xx && xy - tx*ty/tt < .3*spread;
 }
 
 double Control::PhaseResponse::rotation(double turn, double mean, double nominal, double maximum) {
     // Follow the measured deviation from the smoothed turn, with a
     // bounded offset rather than integrating it into oscillator phase.
+    // Small carrier offsets leave an image in finite projections.
+    // Scale the evidence floor with the smoothed turn, up to 10 microradians.
+    ripple = std::min(1.e-5, .05 * std::abs(mean));
     const double target = active ? std::clamp(3 * (turn - mean), -.015, .015) : 0;
     const double change = std::clamp(target - lead, -maximum - nominal, maximum - nominal);
     lead += change;
@@ -216,7 +225,7 @@ bool Control::WeakInput::failed(IQ error, IQ source, double background) {
     // Waiting for steady leakage, or dropping the evidence as soon
     // as that leakage rises, can miss a fade during convergence.
     const bool suppressed = power < .1;
-    const bool suspect = phase.suspect(!tracking && suppressed && background > 1.e-8 * std::norm(source));
+    const bool suspect = phase.suspect(!tracking && suppressed);
     if (consecutive == 8 || (moved && suppressed) || suspect) {
         phase = {};
         before = ratio.real();

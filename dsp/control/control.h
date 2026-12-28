@@ -78,7 +78,7 @@ private:
         std::size_t count{}, next_pair{};
         Projection fit;
         IQ echo{};
-        double angle{}, lead{};
+        double angle{}, lead{}, ripple{};
         bool active{};
         void observe(double x, IQ carrier, IQ predicted, double applied_lead);
         bool suspect(bool eligible);

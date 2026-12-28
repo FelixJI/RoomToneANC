@@ -37,6 +37,7 @@ struct Variation {
     double neighbour_level = .0003;
     bool same_background = false;
     int before_event = 14;  // Seconds between start and withdrawal.
+    bool pcm16 = false;
 };
 
 void require(bool ok, const char* message) {
@@ -139,6 +140,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double neighbour = v.neighbour ? v.neighbour_level*oscillator(hz + v.neighbour, n).real() : 0.;
                 sample = (1-f)*sample + f*(floor + neighbour);
             }
+            if (v.pcm16) sample = std::round(32768*sample) / 32768;
             mic[i] = static_cast<float>(sample);
             if (n >= scoring && n < event) {
                 off += source*source;
@@ -377,6 +379,30 @@ int main() {
                     run("converging_echo", Change::weak_echo, hz, 0, v);
                 }
             }
+            // The microphone can lose its path in a nearly silent room.
+            // At .001035 the neighbour is close to the expected residual.
+            for (double width : {0., .00001}) {
+                Variation v{615, 0., .003, 22000};
+                v.scale = .4;
+                v.noise = v.background = width;
+                v.kind = Background::gaussian;
+                v.same_background = true;
+                for (double level : {.001035, .00104, .0011, .0012, .00215, .00220}) {
+                    v.neighbour_level = level;
+                    run("quiet_echo", Change::weak_echo, hz, 0, v);
+                    if (level == .0012 || level == .00215) {
+                        auto rounded = v;
+                        rounded.pcm16 = true;
+                        run("rounded_echo", Change::weak_echo, hz, 0, rounded);
+                    }
+                }
+                v.neighbour = 0;
+                run("quiet_steady", Change::noisy_steady, hz, 0, v);
+                run("quiet_up", Change::glide, hz, .04, v);
+                run("quiet_down", Change::glide, hz, -.04, v);
+                run("quiet_rise", Change::gentle, hz, 0, v);
+                run("quiet_drop", Change::drop, hz, 0, v);
+            }
             for (double onset : {13., 13.9}) {
                 for (unsigned seed : {69u, 80u, 615u}) {
                     Variation v{seed};
@@ -500,5 +526,15 @@ int main() {
         run("close_rival", Change::close_rival, 99.1, .03);
         run("step", Change::step, 99.1, .03);
     }
+    // Rounding and carrier mismatch can each look like repeated motion.
+    Variation quiet{1887, 0., 0., 160000};
+    quiet.phase = .8322*tau;
+    quiet.noise = 0;
+    if (!trial(93.00036, 0, 92, Change::steady, "quiet_between_bins", quiet)) ok = false;
+    Variation rounded{3580, 0., 0., 160000};
+    rounded.phase = .16*tau;
+    rounded.noise = .000001;
+    rounded.pcm16 = true;
+    if (!trial(99.6, 0, 170, Change::steady, "rounded_steady", rounded)) ok = false;
     return ok ? 0 : 1;
 }
