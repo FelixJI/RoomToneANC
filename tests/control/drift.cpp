@@ -15,7 +15,7 @@ enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
     fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step,
-    noisy_onset
+    noisy_onset, ramp_step
 };
 
 enum class Background { uniform, gaussian, correlated };
@@ -33,6 +33,7 @@ struct Variation {
     int enable_ms = 0;     // Earliest time the user grants permission.
     int step_ms = 0;       // Delay after that grant, rounded down to a block.
     Background kind = Background::uniform;
+    double phase = .7;
 };
 
 void require(bool ok, const char* message) {
@@ -51,7 +52,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     Control control;
     control.select(context);
     std::mt19937 noise(v.seed);
-    double angle = 0.7, base = 0, off = 0, on = 0, colored = 0;
+    double angle = v.phase, base = 0, off = 0, on = 0, colored = 0;
     const int step_after = v.step_ms*(rate/1000) / 128 * 128;
     const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
@@ -93,6 +94,9 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if ((change == Change::first_step || change == Change::noisy_onset) &&
                 armed >= 0 && n >= armed + step_after)
                 source *= 1 + v.level;
+            // Happens with the first nonzero command. No future
+            // sample is available when choosing that command.
+            if (change == Change::ramp_step && first_tx >= 0) source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -157,11 +161,15 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
               << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
               << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
-              << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
+              << " phase=" << v.phase << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
+    if (change == Change::ramp_step)
+        return armed >= 0 && first_tx > armed && first_tx <= armed+5*rate+128 &&
+               stop > first_tx && stop <= first_tx+rate && last_tx == stop-1 &&
+               control.fault() && !std::strcmp(control.fault(), "lost_lock");
     if (change == Change::first_step)
         return armed >= 0 && stop > armed && stop <= armed+rate/10+128 && first_tx < 0 &&
                control.fault() && !std::strcmp(control.fault(), "lost_lock");
@@ -239,6 +247,9 @@ int main() {
             // distinguish a 1% step. Pair each refusal with a real start.
             for (unsigned seed : {615u, 6200u}) {
                 for (double width : {.12*std::sqrt(.06), .12*std::sqrt(.6)}) {
+                    Variation fade{seed, 0., 0., 32000};
+                    fade.background = fade.noise = width;
+                    run("noisy_fade", Change::weak_echo, hz, 0, fade);
                     for (double step : {0., -.01, .01}) {
                         Variation v{seed, step, 0, 32000};
                         v.noise = width;
@@ -259,6 +270,13 @@ int main() {
                     if (step != 0) {
                         v.step_ms = 96;
                         run("other_late", Change::noisy_onset, hz, 0, v);
+                        // The paired steady inputs start after 896,
+                        // 3000 or 3200 ms. Change the last one or two reports.
+                        const int start = kind == Background::gaussian ? 896 : hz == 93. ? 3000 : 3200;
+                        for (int lead : {104, 200}) {
+                            v.step_ms = start - lead;
+                            run("final_reports", Change::noisy_onset, hz, 0, v);
+                        }
                     }
                 }
             }
@@ -342,6 +360,18 @@ int main() {
         Variation stronger{42949, 0, 1.5, 16712, .012};
         stronger.scale = 1.25;
         run("stronger_source", Change::weak_echo, 100, 0, stronger);
+        for (unsigned seed : {12521u, 6017u}) {
+            Variation v{seed, 0., 0., 40000};
+            v.phase = (seed == 12521 ? .8541 : .0401)*tau;
+            v.kind = Background::gaussian;
+            v.enable_ms = seed == 12521 ? 20800 : 19600;
+            v.noise = .12*std::sqrt(.6);
+            run("noisy_ramp", Change::noisy_onset, 99.6, 0, v);
+            for (double step : {-.01, .01}) {
+                v.level = step;
+                run("ramp_step", Change::ramp_step, 99.6, 0, v);
+            }
+        }
         run("late_drop", Change::drop, 93, 0, {704, 0, 0, 30000});
         run("early_drop", Change::drop, 93, 0, {704});
         run("early_rise", Change::gentle, 93, 0, {69});

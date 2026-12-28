@@ -137,6 +137,13 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
     const double margin = 4 * std::sqrt(noise);
     if (partial) return difference + margin < tolerance ? Decision::match : Decision::wait;
 
+    // Each accumulator is positive exactly when some suffix of
+    // this segment has a mean outside the onset tolerance.
+    if (recheck) {
+        const double offset = std::abs(z) - peak;
+        rise = std::max(0., rise + offset - tolerance);
+        fall = std::max(0., fall - offset - tolerance);
+    }
     sum += std::abs(z);
     variance += noise;
     ++reports;
@@ -155,12 +162,11 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
         bounded = samples >= 400 && std::abs(width - expected) < .1 * expected;
         centers += center;
     }
-    // Prefer four sigma per segment when only projections are reliable.
-    // At the time limit require at least three sigma on both segments.
-    constexpr int projection_limit = 25;
-    const double precision = bounded ? .002 * peak : tolerance / (reports < projection_limit ? 4 : 3);
+    // Target four sigma. After two seconds per segment allow three
+    // so even a noisy second segment has time for more silent evidence.
+    const double precision = bounded ? .002 * peak : tolerance / (reports < 20 ? 4 : 3);
     if (sigma > precision) {
-        if (reports >= (bounded ? 20 : projection_limit)) return Decision::reject;
+        if (reports >= (bounded ? 20 : budget)) return Decision::reject;
         if (bounded) {
             phase += z;
             if (std::abs(phase) <= 1.e-5) return Decision::reject;
@@ -182,17 +188,34 @@ Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
 
     if (std::abs(error) >= tolerance || difference >= tolerance + margin/2)
         return Decision::reject;
-    if (recheck)
-        return std::abs(first_error - error) < tolerance ? Decision::match : Decision::reject;
+    if (recheck) {
+        if (std::abs(first_error - error) >= tolerance) return Decision::reject;
+        if (rise > 0 || fall > 0)
+            return reports < budget ? Decision::wait : Decision::reject;
+        return Decision::match;
+    }
     if (reports == 1) return Decision::match;
 
     // No reliable range evidence. Require agreement with a fresh segment
     // that shares no samples with the first estimate.
     recheck = true;
     first_error = error;
+    budget = 50 - reports;  // At most five seconds total.
     sum = variance = 0;
     reports = 0;
     return Decision::wait;
+}
+
+// When a range check was inconclusive, a real change in the last
+// fraction of a report can hide in the noise. Test the reconstructed
+// source from the first nonzero command, independently of silent history.
+bool Control::Onset::accepts_ramp(int updates, IQ z, double noise) {
+    if (updates == 1) sum = variance = 0;
+    sum += std::abs(z) - peak;
+    variance += noise;
+    const double tolerance = .005 * peak * updates;
+    const double margin = updates < 10 ? 3.5 * std::sqrt(variance) : 0.;
+    return std::abs(sum) <= std::max(tolerance, margin);
 }
 
 bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
@@ -266,6 +289,10 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         if (decision == Onset::Decision::wait && ramp_end && !partial)
             ramp_end += Tracker::rate / 10;
         if (decision != Onset::Decision::match) return true;
+    } else if (onset.recheck && updates <= 20 &&
+               !onset.accepts_ramp(updates, d, std::max(projection_noise, tracker.onset_variance(duration)))) {
+        stop("lost_lock");
+        return true;
     }
     // Only the phase can follow the tone. Keep the original amplitude
     // for disappearance, mismatch and gain checks throughout this event.

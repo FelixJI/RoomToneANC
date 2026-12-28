@@ -75,10 +75,12 @@ private:
         enum class Decision { wait, match, reject };
         IQ phase{}, axis{};
         double peak{}, sum{}, variance{}, low{}, high{}, centers{}, first_error{};
-        int samples{}, reports{};
+        double rise{}, fall{};
+        int samples{}, reports{}, budget = 25;
         bool bounded = true, recheck = false;
         void observe(double x, IQ carrier);
         Decision check(IQ z, bool partial, double noise, double background);
+        bool accepts_ramp(int updates, IQ z, double noise);
     } onset{};
     // Raw adjacent rotations are retained separately from the bounded lead.
     IQ last_source{}, weak_ratio{};
