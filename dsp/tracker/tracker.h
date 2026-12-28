@@ -92,7 +92,11 @@ private:
 
     void clear();
     friend class Control;
-    double confirmed_level() const { return peaks.amplitude; }
+    double confirmed_level(double frequency) const;
+    // Scale the observed per-cycle variance to the actual projection length.
+    double onset_variance(int duration) const {
+        return peaks.span.bins ? peaks.noise / peaks.span.bins * cycle / duration : 0.;
+    }
     bool process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz);
     void analyze(Estimate& out, double carrier_hz);
 };

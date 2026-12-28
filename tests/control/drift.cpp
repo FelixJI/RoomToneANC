@@ -18,6 +18,8 @@ enum class Change {
     noisy_onset
 };
 
+enum class Background { uniform, gaussian, correlated };
+
 struct Variation {
     unsigned seed = 615;
     double level = 0;   // Fractional step, or ramp before splitting the source.
@@ -28,6 +30,9 @@ struct Variation {
     double scale = 1;           // Scale the source and path together, keeping the command comparable.
     double prior = 0;           // Earlier 2 s level ramp, as a fraction of the original amplitude.
     double ramp_start = 13.9;
+    int enable_ms = 0;     // Earliest time the user grants permission.
+    int step_ms = 0;       // Delay after that grant, rounded down to a block.
+    Background kind = Background::uniform;
 };
 
 void require(bool ok, const char* message) {
@@ -46,7 +51,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     Control control;
     control.select(context);
     std::mt19937 noise(v.seed);
-    double angle = 0.7, base = 0, off = 0, on = 0;
+    double angle = 0.7, base = 0, off = 0, on = 0, colored = 0;
+    const int step_after = v.step_ms*(rate/1000) / 128 * 128;
     const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
     const bool fade = change == Change::muted_input || change == Change::weak_echo ||
                       change == Change::quiet_path;
@@ -84,7 +90,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double ramp = std::clamp((double(n)/rate-v.ramp_start)/2, 0., 1.);
                 source *= 1 + v.prior*ramp + (n >= start ? v.level : 0.);
             }
-            if ((change == Change::first_step || change == Change::noisy_onset) && armed >= 0)
+            if ((change == Change::first_step || change == Change::noisy_onset) &&
+                armed >= 0 && n >= armed + step_after)
                 source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
@@ -100,7 +107,17 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if (change == Change::fade_in && n >= event)
                 source += .12*std::min(1., elapsed/2)*oscillator(hz+1, n).real();
             const bool boundary = change == Change::edge || change == Change::beyond;
-            source += (boundary ? 0 : v.noise)*(double(noise())/4294967296.0 - .5);
+            // Keep the same expected power as uniform noise. Explicit
+            // transforms keep these trials comparable across standard libraries.
+            double draw = double(noise())/4294967296.0 - .5;
+            if (v.kind == Background::gaussian) {
+                const double radius = std::sqrt(-std::log(1 - (noise()+.5)/4294967296.0)/6.);
+                draw = radius * std::cos(tau * draw);
+            } else if (v.kind == Background::correlated) {
+                colored = .6*colored + .8*draw;
+                draw = colored;
+            }
+            source += (boundary ? 0 : v.noise)*draw;
             const double echo = plant.sample(u*oscillator(base,n));
             double sample = source + echo;
             if (fade && n >= event) {
@@ -127,7 +144,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                     "fault did not latch");
             break;
         }
-        if (!base && report && control.estimate().confirmed()) {
+        if (!base && report && control.estimate().confirmed() && first+128 >= v.enable_ms*(rate/1000)) {
             base = control.estimate().hz;
             control.enable(calibrate(plant, context, base - bias, delay), true);
             if (control.enabled()) armed = first+128;
@@ -139,6 +156,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " " << name << " seed=" << v.seed << " level=" << v.level
               << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
               << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
+              << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
               << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
     if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
@@ -148,9 +166,9 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
         return armed >= 0 && stop > armed && stop <= armed+rate/10+128 && first_tx < 0 &&
                control.fault() && !std::strcmp(control.fault(), "lost_lock");
     if (change == Change::noisy_onset) {
-        const int deadline = armed + 2*rate + 128;
+        const int deadline = armed + (v.kind == Background::uniform ? 2 : 5)*rate + 128;
         if (v.level != 0)
-            return armed >= 0 && stop > armed && stop <= deadline && first_tx < 0 &&
+            return armed >= 0 && stop > armed + step_after && stop <= deadline && first_tx < 0 &&
                    control.fault() && !std::strcmp(control.fault(), "lost_lock");
         require(armed >= 0 && first_tx > armed+rate/10+128 && first_tx <= deadline,
                 "missing silent verification or late start");
@@ -190,6 +208,7 @@ int main() {
                           << " delay=" << delay << " seed=" << v.seed << " level=" << v.level
                           << " neighbour=" << v.neighbour << " start_ms=" << v.start_ms
                           << " background=" << v.background << " noise=" << v.noise << " scale=" << v.scale
+                          << " enable_ms=" << v.enable_ms << " step_ms=" << v.step_ms << " kind=" << int(v.kind)
                           << " prior=" << v.prior << " ramp_start=" << v.ramp_start << '\n';
                 ok = false;
             }
@@ -224,6 +243,22 @@ int main() {
                         Variation v{seed, step, 0, 32000};
                         v.noise = width;
                         run("noisy_onset", Change::noisy_onset, hz, 0, v);
+                        if (step != 0) {
+                            v.step_ms = width > .05 ? 1496 : 96;
+                            run("late_onset", Change::noisy_onset, hz, 0, v);
+                        }
+                    }
+                }
+            }
+            for (auto kind : {Background::gaussian, Background::correlated}) {
+                for (double step : {0., -.01, .01}) {
+                    Variation v{615, step, 0, 32000};
+                    v.kind = kind;
+                    v.noise = .12*std::sqrt(.06);
+                    run("other_noise", Change::noisy_onset, hz, 0, v);
+                    if (step != 0) {
+                        v.step_ms = 96;
+                        run("other_late", Change::noisy_onset, hz, 0, v);
                     }
                 }
             }
@@ -272,6 +307,15 @@ int main() {
             run("weak_echo", Change::weak_echo, hz);
             run("quiet_path", Change::quiet_path, hz);
             run("muted_input", Change::muted_input, hz);
+        }
+        // Delay the key press, keeping the very same signal and noise.
+        for (int when : {22500, 23000, 23500}) {
+            for (double step : {0., -.01, .01}) {
+                Variation v{615, step, 0, 32000};
+                v.noise = .12*std::sqrt(.6);
+                v.enable_ms = when;
+                run("delayed_key", Change::noisy_onset, 93, 0, v);
+            }
         }
         // Paired runs. A plateau can hide the step in a local line fit.
         for (unsigned seed : {2u, 104u, 111u, 37u, 62u}) {

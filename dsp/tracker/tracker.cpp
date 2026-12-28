@@ -315,6 +315,23 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
 }
 
+// The coherent fit used to place the crest sectors can predate the
+// completed peak check by many seconds. Use the complete, disjoint
+// half-second history for the initial level. For a strong sinusoid
+// E[|A+n|]^2 is approximately A^2 plus one quadrature variance.
+double Tracker::confirmed_level(double frequency) const {
+    if (!peaks.span.bins) return 0;
+    const double offset = frequency - center;
+    const double x = tau * offset / (2 * rate);
+    const double gain = x == 0 ? 1 : std::sin(cycle*x) / (cycle*std::sin(x));
+    // The two frequency signs have the same numerator in the geometric
+    // sum over a nominal cycle. Removing the image also scales the signal.
+    const double image = std::sin(x) / std::sin(tau * (frequency + center) / (2 * rate));
+    const double mean = peaks.span.mean();
+    const double power = std::max(0., mean*mean - peaks.noise / peaks.span.bins);
+    return std::sqrt(power) / (gain * (1 - image*image));
+}
+
 void Tracker::clear() {
     samples = head = count = stable = 0;
     peaks = {};

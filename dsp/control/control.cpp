@@ -70,6 +70,7 @@ void Control::enable(Calibration model, bool timed_ramp) {
     }
     path = model;
     carrier_hz = lock.hz;
+    onset.peak = tracker.confirmed_level(lock.raw_hz);
     // H includes the delay at the probe frequency. Rotate only the known
     // delay component to the fixed carrier chosen on re-lock.
     path.h *= std::polar(1.0, -tau * (carrier_hz - model.hz) * model.delay_samples / Tracker::rate);
@@ -118,31 +119,80 @@ bool Control::weak_input(double projection_noise) {
     return false;
 }
 
-// An enable ticket can arrive partway through a report. Start early only
-// with a clear match. Otherwise collect complete reports in silence.
-// Average magnitudes, not phases that can rotate between reports.
-bool Control::accepts_onset(bool partial, double projection_noise) {
-    const double peak = tracker.confirmed_level();
-    const double tolerance = .005 * peak;  // half of the 1% onset step
-    const double difference = std::abs(std::abs(d) - peak);
-    const double margin = 4 * std::sqrt(projection_noise);
-    if (partial) return difference + margin < tolerance;
+// Fold both polarities around the phase estimated from earlier silent
+// reports. A recent change must not set the template used to test itself.
+void Control::Onset::observe(double x, IQ carrier) {
+    const double unit = std::real(axis * carrier);
+    if (std::abs(unit) < .7) return;
+    const double residual = std::copysign(1., unit)*x - std::abs(unit)*peak;
+    if (!samples || residual < low) low = residual;
+    if (!samples || residual > high) high = residual;
+    ++samples;
+}
 
-    onset_sum += std::abs(d);
-    onset_variance += projection_noise;
-    ++onset_reports;
-    const double error = std::abs(onset_sum / onset_reports - peak);
-    const double sigma = std::sqrt(onset_variance) / onset_reports;
-    // Never let the average conceal a large jump in the current report.
-    if (difference < tolerance + margin && error < tolerance + 4 * sigma) {
-        if (sigma <= .002 * peak && error < tolerance) return true;
-        if (sigma > .002 * peak && onset_reports < 20) {
-            if (ramp_end) ramp_end += Tracker::rate / 10;
-            return false;
-        }
+Control::Onset::Decision Control::Onset::check(IQ z, bool partial,
+                                              double noise, double background) {
+    const double tolerance = .005 * peak;  // half of the 1% onset step
+    const double difference = std::abs(std::abs(z) - peak);
+    const double margin = 4 * std::sqrt(noise);
+    if (partial) return difference + margin < tolerance ? Decision::match : Decision::wait;
+
+    sum += std::abs(z);
+    variance += noise;
+    ++reports;
+    const double error = sum / reports - peak;
+    const double sigma = std::sqrt(variance) / reports;
+    if (difference >= tolerance + margin || std::abs(error) >= tolerance + 4*sigma)
+        return Decision::reject;
+
+    // For bounded uniform noise of power P the half range is sqrt(3P).
+    // Use the midpoint only with consistent support in every full report
+    // after the first. A spike or long tails require a separate projection.
+    const double center = (high + low) / 2;
+    if (reports > 1 && bounded) {
+        const double expected = std::sqrt(3 * background);
+        const double width = (high - low) / 2;
+        bounded = samples >= 400 && std::abs(width - expected) < .1 * expected;
+        centers += center;
     }
-    stop("lost_lock");
-    return false;
+    // Prefer four sigma per segment when only projections are reliable.
+    // At the time limit require at least three sigma on both segments.
+    constexpr int projection_limit = 25;
+    const double precision = bounded ? .002 * peak : tolerance / (reports < projection_limit ? 4 : 3);
+    if (sigma > precision) {
+        if (reports >= (bounded ? 20 : projection_limit)) return Decision::reject;
+        if (bounded) {
+            phase += z;
+            if (std::abs(phase) <= 1.e-5) return Decision::reject;
+            axis = phase / std::abs(phase);
+            samples = 0;
+        }
+        return Decision::wait;
+    }
+
+    if (bounded && reports > 1) {
+        const double average = centers / (reports - 1);
+        // The fold attenuates a level change away from the exact crest.
+        // Check the newest report separately from the accumulated evidence.
+        if (std::abs(center) >= tolerance || std::abs(average) >= .0045 * peak ||
+            std::abs(center - average) >= tolerance || std::abs(error) >= tolerance + 2*sigma)
+            return Decision::reject;
+        return Decision::match;
+    }
+
+    if (std::abs(error) >= tolerance || difference >= tolerance + margin/2)
+        return Decision::reject;
+    if (recheck)
+        return std::abs(first_error - error) < tolerance ? Decision::match : Decision::reject;
+    if (reports == 1) return Decision::match;
+
+    // No reliable range evidence. Require agreement with a fresh segment
+    // that shares no samples with the first estimate.
+    recheck = true;
+    first_error = error;
+    sum = variance = 0;
+    reports = 0;
+    return Decision::wait;
 }
 
 bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
@@ -169,6 +219,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
             const IQ applied = history[(head + capacity - back) % capacity];
             const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
             source -= std::real(path.h * applied * carrier);
+            if (!updates && onset.reports && onset.bounded)
+                onset.observe(x, carrier);
             error_window.add(x, carrier);
             mic_energy += x * x;
             source_window.add(source, carrier);
@@ -192,7 +244,8 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     const bool partial = !updates && error_window.samples() < full_report;
     const double input_power = mic_energy / error_window.samples();
     const double background = std::max(0., input_power - error_window.fitted_power(e));
-    const double projection_noise = 2 * background / error_window.samples();
+    const int duration = error_window.samples();
+    const double projection_noise = 2 * background / duration;
     mic_energy = 0;
     error_window = source_window = {};
     if (!lock.confirmed()) {
@@ -203,7 +256,17 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         stop("frequency");
         return true;
     }
-    if (!updates && !accepts_onset(partial, projection_noise)) return true;
+    if (!updates) {
+        // Broadband white power can understate background near the tone.
+        // Also use the variance of 10 ms amplitudes from peak confirmation.
+        const double measured = tracker.onset_variance(duration);
+        const double noise = measured > 2 * projection_noise ? measured : projection_noise;
+        const auto decision = onset.check(d, partial, noise, background);
+        if (decision == Onset::Decision::reject) stop("lost_lock");
+        if (decision == Onset::Decision::wait && ramp_end && !partial)
+            ramp_end += Tracker::rate / 10;
+        if (decision != Onset::Decision::match) return true;
+    }
     // Only the phase can follow the tone. Keep the original amplitude
     // for disappearance, mismatch and gain checks throughout this event.
     constexpr double period = 0.1;
