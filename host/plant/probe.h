@@ -50,13 +50,13 @@ public:
 // enable request. The source sees each ticket and can abort a block.
 // Worker sees only its standard tickets and the observed input blocks.
 template<class Source>
-Measurement measure(const runtime::Config& config, double hz, Source&& source) {
+Measurement calibrate_worker(runtime::Worker& worker, const runtime::Config& config,
+                             double hz, Source&& source) {
     using namespace runtime;
     if (!roomtone::in_band(hz) || !config.gain || config.format != audio::rate ||
         !config.path || !config.revision ||
         config.delay < 0 || config.delay > roomtone::Control::max_delay)
         return {"invalid_config", 0};
-    Worker worker{};
     Response response;
     for (unsigned k = 0; k < verification_end; ++k) {
         const bool probing = k < probes;
@@ -78,5 +78,11 @@ Measurement measure(const runtime::Config& config, double hz, Source&& source) {
         response.observe(k, ticket, input.mic);
     }
     return response.read();
+}
+
+template<class Source>
+Measurement measure(const runtime::Config& config, double hz, Source&& source) {
+    runtime::Worker worker{};
+    return calibrate_worker(worker, config, hz, source);
 }
 } // namespace simulation

@@ -1,4 +1,4 @@
-"""Command line: python3 -m host.evaluate demo | probe | recompute records.csv | bench --board B --issue N
+"""Command line: python3 -m host.evaluate demo | probe | resonance | recompute records.csv | bench --board B --issue N
 
 Output goes to stdout, or with --output to a new file created exclusively inside the
 system temporary directory. Existing files, docs/ and measurements.csv are never written.
@@ -6,7 +6,7 @@ Exit 0 means the calculation finished. Check the simulated verdict separately.
 Exit 1 means rejected input, including duplicate --commit or --recovery in report.
 Exit 2 means a usage error or a refused output path. In bench, specifying --board,
 --issue or --commit more than once is a usage error. A target --peak-hz can only be specified once
-in demo, probe, bench and recompute.
+in demo, probe, resonance, bench and recompute.
 Rejections never echo cell values, configuration values or file system paths.
 A rejected --retest record is located by its input index only.
 """
@@ -314,6 +314,12 @@ def main(argv=None):
                          description="主机模拟声路与拍频，不接设备。需 C++17 工具链，可加 --json 或 --output。")
     cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
                      help="模拟 90–110 Hz 目标，最多三位小数，默认 99.1")
+    cmd = sub.add_parser("resonance", parents=[common], help="静默复核校准后失锁和声路拖尾",
+                         description="C++17 主机模拟，默认用五个场景解释校准和控制。可加 --json 或 --output。")
+    group = cmd.add_mutually_exclusive_group()
+    group.add_argument("--peak-hz", action=Once, metavar="HZ", help="90–110 Hz，最多三位小数，默认 93")
+    group.add_argument("--matrix", action="store_true", help="固定的 444 条校准至控制路径")
+    group.add_argument("--reference", action="store_true", help="已知模型对照，跳过校准，复核停机和余响")
     cmd = sub.add_parser("recompute", parents=[common], help="按表头复算关-开-关功率并按 V3/V4 汇总")
     cmd.add_argument("source", help="CSV 路径或 - (stdin)")
     cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
@@ -344,6 +350,11 @@ def main(argv=None):
             from . import probe
             report = probe.rehearse(args.peak_hz)
             text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else probe.render(report)
+            return emit(args, text, report["scope"])
+        if args.command == "resonance":
+            from . import resonance
+            report = resonance.compare(args.peak_hz, args.matrix, args.reference)
+            text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else resonance.render(report)
             return emit(args, text, report["scope"])
         if args.command == "recompute":
             report = summarize(load_rows(args.source), unit=args.unit, peak_hz=args.peak_hz)

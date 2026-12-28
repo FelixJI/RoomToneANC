@@ -9,8 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def run_cpp(main, requests=""):
-    sources = [ROOT / main, ROOT / "firmware/runtime/runtime.cpp",
-               ROOT / "dsp/control/control.cpp", ROOT / "dsp/tracker/tracker.cpp"]
+    sources = [ROOT / main, ROOT / "dsp/control/control.cpp", ROOT / "dsp/tracker/tracker.cpp"]
+    # The isolated comparison never links Worker. Its test hook stays
+    # off for all runtime replays and normal firmware builds.
+    if main == "host/plant/reference.cpp":
+        sources.append(("/D" if os.name == "nt" else "-D") + "ROOMTONE_HOST_ECHO_STUDY")
+    else:
+        sources.append(ROOT / "firmware/runtime/runtime.cpp")
     with TemporaryDirectory() as folder:
         if os.name == "nt":
             exe = Path(folder) / "plant.exe"

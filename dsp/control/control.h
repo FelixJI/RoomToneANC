@@ -48,6 +48,15 @@ public:
 
     // Call select before rendering any block after a configuration change.
     void select(Context current);
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+#if defined(ESP_PLATFORM) || defined(ARDUINO)
+#error "The echo model study is only for the isolated host comparison"
+#endif
+    struct EchoStudy {
+        virtual IQ shape(IQ delayed_prediction) = 0;
+    };
+    EchoStudy* study = nullptr;
+#endif
     IQ command() const { return u; }
     const Estimate& estimate() const { return lock; }
     const char* fault() const { return reason; }

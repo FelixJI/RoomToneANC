@@ -73,6 +73,8 @@ jobs:
         run: |
           python3 tests/evaluate/run.py -v
           python3 tests/plant/run.py -v
+      - name: 复核校准后失锁、保留段拟合及停止后模拟余响
+        run: python3 tests/plant/resonance.py -v
       - name: 验证三种模式、跨界复现、匿名摘要与禁用对照、故障静音、ADV 诊断隔离、三形态调度 30 分钟回放与 TX 逐样本一致性
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/integration/diag_owner.cpp firmware/diagnostics/diagnostics.cpp -o /tmp/diag-owner
