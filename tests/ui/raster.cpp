@@ -98,6 +98,63 @@ void guidance(Board& board, bool atom) {
     }
 }
 
+// The old panel showed five empty readings after a lockout. The reason
+// and the next action must survive the smallest screen and full counters.
+void lockout(bool atom) {
+    ui::Frame f{};
+    f.lit=true;
+    f.button=atom;
+    auto& s=f.status;
+    s.mode=ui::Mode::Locked;
+    s.summary.events=s.summary.faults=UINT64_MAX;
+    s.summary.drops=UINT32_MAX;
+    auto check=[&](const char* code,const char* hint) {
+        s.reason=code;
+        const auto text=ui::render(f);
+        const std::string_view page=text.lines;
+        assert(page.find("Lockout")==0 && page.find(code)!=page.npos && page.find(hint)!=page.npos);
+        assert(page.find("-- Hz")==page.npos && page.find("Mic --")==page.npos);
+        assert(page.find("Lock runs 9999999+")!=page.npos && page.find("Drop 9999999+")!=page.npos &&
+               page.find("Fault 9999999+")!=page.npos);
+        assert(page.find(atom?"Tap for reset menu":"4 selects reset")!=page.npos);
+        assert((page.find("9 selects exit")!=page.npos)==(!atom && ui::Adv::capabilities.launcher_exit));
+        assert(ui::raster(text.lines,atom?128:240,atom?128:135,
+                          [](unsigned,const auto*,unsigned){return true;}));
+        // raster can wrap halfway through a word. Every instruction must
+        // stay on its own line, even in the last column.
+        unsigned count=0;
+        for (char c : page) {
+            if (c=='\n') count=0;
+            else assert(++count<=(atom?21u:40u));
+        }
+    };
+    check("weak_path","Do not raise volume");
+    check("mismatch","Check hum and path");
+    check("lost_lock","Tone check failed");
+    check("frequency","Freq check failed");
+    check("unstable_probe","Check for changes");
+    check("background","Check nearby sounds");
+    check("amplification","Keep speaker muted");
+    check("clipping","Check input gain");
+    check("transport","Audio link fault");
+    check("deadline","Check timing");
+    check("stop","Stop requested");
+    check("unfamiliar_fault","Keep test stopped");
+    assert(!std::strcmp(ui::render(f,16000).lines,"Stale"));
+    f.choice=ui::Choice::Reset;
+    auto reset=ui::render(f);
+    assert(std::strstr(reset.lines,"> Reset") && std::strstr(reset.lines,"unfamiliar_fault"));
+    assert(std::strstr(reset.lines,atom?"Hold 0.8s to confirm":"Enter to confirm"));
+    assert(!std::strstr(reset.lines,"selects reset"));
+    assert(ui::raster(reset.lines,atom?128:240,atom?128:135,
+                      [](unsigned,const auto*,unsigned){return true;}));
+    f.choice=ui::Choice::Status;
+    s.mode=ui::Mode::Listening;
+    s.reason="warmup";
+    auto listening=ui::render(f);
+    assert(!std::strstr(listening.lines,"Lockout") && !std::strstr(listening.lines,"Keep test stopped"));
+}
+
 void listen(bool atom) {
     ui::Frame f{};
     f.lit=true;
@@ -252,6 +309,8 @@ int main() {
     precise_readings(false);
     station(true);
     station(false);
+    lockout(true);
+    lockout(false);
     listen(true);
     listen(false);
     ui::Atom atom;

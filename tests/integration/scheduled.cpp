@@ -789,20 +789,68 @@ void startup_failures() {
     System s;
     require(s.scheduler.start(),"boot");
     s.sink.fail_open=true;
+    bool visible=false;
     for(;at<180;++at) {
         s.display_ok=at>=10;
         s.authorize_open=at<10 || at>=80;
         s.path=at<80 || at>=100;
         s.step();
         if(at<100) require(!s.opens && s.guard.mode()==Mode::Muted,"open without proof");
+        if (s.guard.mode()==Mode::Locked && s.out.draw && s.out.frame.lit) {
+            const auto text=ui::render(s.out.frame);
+            visible=std::strstr(text.lines,"transport") && std::strstr(text.lines,"Audio link fault") &&
+                    std::strstr(text.lines,"Verify speaker mute");
+        }
         require(!s.sink.written && s.sink.applied==audio::Block{} &&
                 s.output_port.status().digital_clear && !s.guard.calibrated() &&
                 !s.guard.snapshot().grants,"failed open leaked");
     }
     require(s.opens==1 && s.resets && s.guard.mode()==Mode::Locked,"startup fault ignored");
+    require(visible,"open failure needs link and mute checks");
     require(s.guard.reason()==std::string("transport") && s.guard.summary().faults==1 &&
             !s.guard.summary().drops,"failed open has no capture block");
     s.stop();
+}
+
+// High and low calibration gains share the same reason. The station
+// closes on lockout, so the local screen must explain both cases.
+void calibration_limits() {
+    for (double gain : {.1,.3,1.,3.95,4.25}) {
+        scenario="calibration gain "+std::to_string(gain);
+        at=0;
+        System s;
+        s.frequency=93;
+        s.plant.transfer=std::polar(gain,.8);
+        require(s.scheduler.start(),"boot");
+        const bool rejected=gain==.1 || gain==4.25;
+        bool seen=false;
+        for (;at<enable;++at) {
+            if (at==80) s.connect();
+            s.step();
+            const auto state=s.guard.snapshot();
+            if (!rejected) {
+                require(state.mode!=Mode::Locked,"valid path blocked");
+                if (state.calibrated) { seen=true; break; }
+                continue;
+            }
+            require(!state.calibrated && !state.grants,"unexpected permission");
+            if (state.mode!=Mode::Locked) {
+                require(!seen,"automatic recovery");
+                continue;
+            }
+            require(std::string_view(state.reason)=="weak_path" && !s.out.ticket.enable &&
+                    s.sink.applied==audio::Block{} && s.output_port.status().digital_clear,
+                    "bad gain did not revoke output");
+            if (!s.out.draw) continue;
+            const auto text=ui::render(s.out.frame);
+            require(std::strstr(text.lines,"weak_path") && std::strstr(text.lines,"out of range") &&
+                    std::strstr(text.lines,"Do not raise volume"),"missing two-sided calibration advice");
+            seen=true;
+        }
+        require(seen,"missing calibration outcome");
+        if (rejected) s.reject_old(s.token);
+        s.stop();
+    }
 }
 
 void stop_reports() {
@@ -945,7 +993,11 @@ void coherent_withdrawal(double hz, double phase, double residue) {
             require(state.mode==Mode::Locked && !state.calibrated && !tx && !s.out.ticket.enable &&
                     s.output_port.status().digital_clear && state.grants==1 &&
                     std::string_view(state.reason)=="mismatch","coherent residue rearmed");
-            if (s.out.draw && std::strstr(ui::render(s.out.frame).lines,"mismatch")) visible=true;
+            if (s.out.draw) {
+                const auto text=ui::render(s.out.frame);
+                if (std::strstr(text.lines,"mismatch") && std::strstr(text.lines,"Check hum and path"))
+                    visible=true;
+            }
         }
         require(!fade || (locked && visible),"missing lockout or visible reason");
         s.stop();
@@ -1350,6 +1402,7 @@ int main(int argc,char** argv) try {
     require(record?(argc==3 && std::string_view(argv[2])=="record"):argc==2,"wrong trace role");
     Trace trace(argv[1],record);
     startup_failures();
+    calibration_limits();
     stop_reports();
     withdrawal_exit();
     coherent_withdrawal(93.,1.,.001035);
