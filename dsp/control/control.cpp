@@ -108,7 +108,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         reconstructed[i] = static_cast<float>(source);
     }
     head = (head + 1) % capacity;
-    if (!tracker.process(first, reconstructed, lock, active)) return false;
+    if (!tracker.process(first, reconstructed, lock, active ? carrier_hz : 0.)) return false;
     if (!active) return true;
 
     e = error_window.value();
@@ -122,24 +122,31 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         stop("frequency");
         return true;
     }
-    // The frequency fit describes the centre of a six-second window.
-    // Integrate its offset, then extrapolate the last three seconds.
-    // Only the phase of the reference moves; its original magnitude
-    // remains the baseline for disappearance and amplification.
+    // Only the phase can follow the tone. Keep the original amplitude
+    // for disappearance, mismatch and gain checks throughout this event.
     constexpr double period = 0.1;
-    if (!updates) {
-        reference = last_source = d;
-        initial_hz = lock.raw_hz;
-    } else {
-        cycles = std::remainder(cycles + period * (lock.raw_hz - carrier_hz), 1.);
-    }
-    const IQ expected = reference * std::polar(1., tau * (cycles + 3 * (lock.raw_hz - initial_hz)));
+    if (!updates) reference = last_source = d;
     loud = std::norm(e) > 1.995262315 * std::norm(reference) ? loud + 1 : 0;
     if (loud >= 2) stop("amplification");
     else if (std::abs(d) < 1e-5 || std::abs(d) < 0.25 * std::abs(reference)) stop("source_lost");
-    else if (std::max(std::abs(d - expected), std::abs(d - last_source)) >
-             0.45 * std::abs(reference)) stop("mismatch");
+    else if (std::abs(d - last_source) > 0.45 * std::abs(reference) ||
+             std::abs(std::abs(d) - std::abs(reference)) > 0.45 * std::abs(reference)) stop("mismatch");
     else {
+        // A faded microphone can reconstruct a plausible external tone
+        // from our own delayed command alone. A matched, stationary tone
+        // leaves about 1/51 residual from leakage. Reject a persistently
+        // weak, nearly constant residual fraction, but allow a level ramp
+        // to pass briefly through a null. Never re-arm on this evidence.
+        const IQ ratio = e / d;
+        if (std::abs(ratio) >= .012) quiet_residual = 0;
+        else if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
+            weak_ratio = ratio;
+            quiet_residual = 1;
+        } else if (++quiet_residual >= 12) {
+            stop("mismatch");
+            return true;
+        }
+
         const double ramp = next < ramp_end ? 1.0 - double(ramp_end - next) / (2 * Tracker::rate) : 1.0;
         // Each pair of adjacent 96/104 ms projections has centres 100 ms
         // apart. Lead the complex envelope by one report, not the oscillator.
@@ -149,13 +156,29 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         // one-second estimate using the full, unclamped phase increments.
         turns[updates % turns.size()] = turn;
         if (updates >= int(turns.size())) {
-            double sum = 0;
-            for (double value : turns) sum += value;
-            // Use the tracker's millihertz grid. The confirmed tracker
-            // checks the 90/110 Hz edges; this second check limits drift.
+            double sum = 0, squares = 0;
+            for (double value : turns) {
+                sum += value;
+                squares += value * value;
+            }
+            // Never integrate the spectral fit indefinitely: a tiny fixed
+            // estimator bias would accumulate into a false phase fault.
+            // A short estimate is noisy at an inclusive boundary. Require
+            // three consecutive excursions on the same side. The long
+            // tracker, sudden changes and loss of lock still veto at once.
             const double raw = carrier_hz + sum / (tau * period * turns.size());
-            const double recent = std::round(1000 * raw) / 1000;
-            if (!within_offset(path.hz, recent) || !within_offset(carrier_hz, recent)) {
+            // Early veto only: one-second endpoints can straddle a
+            // permitted edge due to projection noise. Require evidence
+            // beyond their observed jitter, capped at 5 mHz. This does
+            // not move either limit applied to the long-window lock.
+            const double variance = (squares - sum*sum/turns.size()) / turns.size();
+            const double uncertainty = std::min(.005, 3*std::sqrt(std::max(0., variance))/tau);
+            const int side = raw < carrier_hz ? -1 : 1;
+            const double inner = raw - side * std::min(uncertainty, std::abs(raw - carrier_hz));
+            const double recent = std::round(1000 * inner) / 1000;
+            const bool outside = !matches(path.hz, recent) || !matches(carrier_hz, recent);
+            excursion = outside ? (excursion * side > 0 ? excursion + side : side) : 0;
+            if (std::abs(excursion) >= 3) {
                 stop("frequency");
                 return true;
             }

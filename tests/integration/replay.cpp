@@ -683,6 +683,67 @@ void competing_tones(double center) {
     }
 }
 
+// Keep the real button and calibration sequence. Verify the speaker
+// command and the returned microphone samples, not just the estimate.
+void moving_tone() {
+    constexpr unsigned second = audio::rate / block;
+    constexpr unsigned change = event + 10*second;
+    for (bool rival : {false, true}) {
+        scenario = rival ? "drift_fan" : "drift_recur";
+        Pair p;
+        p.frequency = 93;
+        p.a.continuous = p.b.continuous = true;
+        double phase = p.phase, off = 0, on = 0;
+        bool withdrew = false, waiting = false;
+        for (at = 0; at < change + 12*second; ++at) {
+            audio::Block x{};
+            for (unsigned i = 0; i < block; ++i) {
+                const auto n = at*block+i;
+                const double t = std::max(0., double(n)/audio::rate - double(event)/second);
+                double value = .12*std::cos(phase);
+                if (at >= change) {
+                    if (rival) value += .12*std::sin(simulation::tau*94*n/audio::rate);
+                    else if (at < change + 2*second) value = 0;
+                }
+                // After the silent interval, return to the calibrated frequency.
+                phase += simulation::tau*(93 + (at < change ? .04*std::min(t/6,1.) : 0.))/audio::rate;
+                x[i] = float(value + p.noise*(double(p.random())/4294967296. - .5));
+            }
+            p.step(Fault::none, true, &x);
+            const auto& g = p.a.guard;
+            const bool silent = p.a.sink.applied == audio::Block{} && p.b.sink.applied == audio::Block{};
+            if (at >= event && at < change) {
+                require(g.mode() == Mode::Controlling && p.a.sink.applied != audio::Block{} &&
+                        p.b.sink.applied != audio::Block{} && p.a.out.ticket.hz == 93, "lost moving source");
+                if (at >= event + 6*second) {
+                    for (unsigned i = 0; i < block; ++i) {
+                        off += double(x[i])*x[i];
+                        on += double(p.a.bus.input[i])*p.a.bus.input[i];
+                    }
+                }
+                if (at+1 == change)
+                    require(std::abs(g.estimate().hz - 93.04) <= .002, "tracking stayed at carrier");
+            }
+            if (at < change) continue;
+            if (rival) {
+                if (at >= change+15 || g.mode() == Mode::Locked)
+                    require(silent && g.mode() == Mode::Locked && !g.calibrated(), "continued over fan");
+            } else {
+                withdrew |= g.mode() == Mode::Withdraw;
+                waiting |= g.mode() == Mode::Waiting;
+                if (at >= change+3 && at < change+2*second+steady_blocks)
+                    require(silent, "premature recovery after drift");
+            }
+        }
+        require(on > 0 && off > 10*on, "moving source not attenuated");
+        if (!rival) require(withdrew && waiting && p.a.guard.mode() == Mode::Controlling &&
+                            p.a.sink.applied != audio::Block{} && p.b.sink.applied != audio::Block{},
+                            "did not requalify after drift");
+        std::cout << scenario << " paired=" << 10*std::log10(off/on)
+                  << " dB reason=" << p.a.guard.reason() << '\n';
+    }
+}
+
 void contaminated_probes() {
     // Include quarter-cycle advances per segment.
     const double quarter = double(audio::rate) / (4 * phase_blocks * block);
@@ -1310,6 +1371,7 @@ int main() {
         withdrawal_phases();
         competing_tones(tone);
         competing_tones(93);
+        moving_tone();
         contaminated_probes();
         rejected_probes();
         probe_withdrawal();

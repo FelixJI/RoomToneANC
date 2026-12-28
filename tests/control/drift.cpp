@@ -11,7 +11,11 @@ using namespace simulation;
 using roomtone::Control;
 using roomtone::Tracker;
 
-enum class Change { glide, swing, outside, phase, path, missing, rival, modulated, jump, biased, slow_level, swell, gentle, close_rival, drop, step, edge, beyond };
+enum class Change {
+    glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
+    slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
+    fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path
+};
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -19,7 +23,7 @@ void require(bool ok, const char* message) {
 
 // The source phase is integrated sample by sample, independently of the
 // control oscillator. A constant lead-in allows single-tone confirmation.
-bool trial(double hz, double shift, int delay, Change change) {
+bool trial(double hz, double shift, int delay, Change change, const char* name) {
     constexpr int start = 16*rate, event = 30*rate, end = 36*rate;
     const roomtone::Context context{1, 1};
     const IQ gain = std::polar(1., 0.8);
@@ -28,7 +32,10 @@ bool trial(double hz, double shift, int delay, Change change) {
     control.select(context);
     std::mt19937 noise(615);
     double angle = 0.7, base = 0, off = 0, on = 0;
-    int stop = end;
+    const double bias = change == Change::biased ? .04 : change == Change::at_limit ? .05 : 0;
+    const bool fade = change == Change::muted_input || change == Change::weak_echo ||
+                      change == Change::quiet_path;
+    int stop = end, first_tx = -1, last_tx = -1;
     for (int first = 0; first < end; first += 128) {
         if (first == start) {
             require(control.enabled() && std::abs(control.command()) > .08, "no control before drift");
@@ -38,13 +45,22 @@ bool trial(double hz, double shift, int delay, Change change) {
             if (change == Change::path) plant.transfer = -gain;
         }
         const IQ u = control.command();
+        if (u != IQ{}) {
+            if (first_tx < 0) first_tx = first;
+            last_tx = first + 127;
+        }
+        if (first >= start && first < event)
+            require(u != IQ{} && control.estimate().confirmed(), "uncontrolled scoring block");
         Tracker::Block mic;
         for (int i = 0; i < 128; ++i) {
             const int n = first+i;
             const double t = std::max(0., double(n-start)/rate);
-            const double offset = change == Change::swing ? shift*std::sin(tau*t/16)
-                                                         : shift*std::min(1., t/6);
+            const double offset = change == Change::band_excursion ? (n >= start && t < 2 ? shift : 0.)
+                                : change == Change::swing ? shift*std::sin(tau*t/16)
+                                : shift*std::min(1., t/6);
             double source = 0.12*std::cos(angle);
+            // The same total amplitude and phase at the split. No noise step.
+            if (change == Change::split) source *= std::cos(tau*.0025*t);
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -55,9 +71,21 @@ bool trial(double hz, double shift, int delay, Change change) {
             if (change == Change::missing && n >= event) source = 0;
             if (change == Change::close_rival && n >= event) source += .12*oscillator(hz+.04, n).real();
             if (change == Change::rival && n >= event) source += .12*oscillator(hz+1, n).real();
+            const double elapsed = double(n-event)/rate;
+            if (change == Change::fade_in && n >= event)
+                source += .12*std::min(1., elapsed/2)*oscillator(hz+1, n).real();
             const bool boundary = change == Change::edge || change == Change::beyond;
             source += (boundary ? 0 : .012)*(double(noise())/4294967296.0 - .5);
-            mic[i] = static_cast<float>(source + plant.sample(u*oscillator(base,n)));
+            const double echo = plant.sample(u*oscillator(base,n));
+            double sample = source + echo;
+            if (fade && n >= event) {
+                const double f = std::min(1., elapsed);
+                const double path = change == Change::weak_echo ? .002 : .006;
+                const double floor = change == Change::muted_input ? 0. :
+                    path * echo + .0002*(double(noise())/4294967296.0 - .5);
+                sample = (1-f)*sample + f*floor;
+            }
+            mic[i] = static_cast<float>(sample);
             if (n >= start+4*rate && n < event) {
                 off += source*source;
                 on += double(mic[i])*mic[i];
@@ -67,19 +95,32 @@ bool trial(double hz, double shift, int delay, Change change) {
         if (control.fault()) {
             stop = first+128;
             require(!control.enabled() && control.command() == IQ{}, "fault left active output");
+            const auto fault = control.fault();
+            control.enable({context, base, delay, gain});
+            require(control.fault() == fault && !control.enabled() && control.command() == IQ{},
+                    "fault did not latch");
             break;
         }
         if (!base && report && control.estimate().confirmed()) {
             base = control.estimate().hz;
-            control.enable(calibrate(plant, context, base - (change == Change::biased ? .04 : 0.), delay), true);
+            control.enable(calibrate(plant, context, base - bias, delay), true);
         }
         require(std::abs(control.command()) <= Control::limit+1e-12 &&
                 std::abs(control.command()-u) <= Control::slew+1e-12, "limits");
     }
-    std::cout << hz << " Hz shift=" << shift << " delay=" << delay << " case=" << int(change)
+    std::cout << hz << " Hz shift=" << shift << " delay=" << delay
+              << " " << name << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
-    if (stop >= event) std::cout << " paired=" << 10*std::log10(off/on) << " dB";
+    if (stop >= event) std::cout << " residual=" << on/(event-start-4*rate)
+                                 << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
+    require(first_tx >= 0 && last_tx == stop-1, "missing output before stop");
+    if (change == Change::split)
+        return stop > start && stop <= start+43*rate/10 && control.fault() &&
+               !std::strcmp(control.fault(), "lost_lock");
+    if (change == Change::band_excursion)
+        return stop > start && stop <= start+2*rate && control.fault();
+    if (fade) return stop > event && stop <= event+3*rate && control.fault();
     if (change == Change::swell)
         return stop > start && stop < event && control.fault() && !std::strcmp(control.fault(), "lost_lock");
     if (change == Change::beyond)
@@ -89,7 +130,7 @@ bool trial(double hz, double shift, int delay, Change change) {
                !std::strcmp(control.fault(), "frequency");
     if (change == Change::glide || change == Change::swing || change == Change::modulated ||
         change == Change::slow_level || change == Change::gentle || change == Change::drop ||
-        change == Change::edge)
+        change == Change::edge || change == Change::at_limit)
         return control.enabled() && !control.fault() && off > 10*on;
     return control.fault() && stop > event && stop <= event+2*rate;
 }
@@ -98,20 +139,48 @@ bool trial(double hz, double shift, int delay, Change change) {
 int main() {
     bool ok = true;
     for (int delay : {37, 1557}) {
-        ok &= trial(99.1, .04, delay, Change::glide);
-        ok &= trial(99.1, .050, delay, Change::edge);
-        ok &= trial(99.1, .051, delay, Change::beyond);
-        ok &= trial(93, -.04, delay, Change::glide);
-        ok &= trial(100, .02, delay, Change::swing);
-        ok &= trial(99.1, .08, delay, Change::outside);
-        ok &= trial(99.1, .03, delay, Change::biased);
-        ok &= trial(99.1, .02, delay, Change::modulated);
-        ok &= trial(99.1, .02, delay, Change::slow_level);
-        ok &= trial(99.1, .02, delay, Change::swell);
-        ok &= trial(99.1, .03, delay, Change::gentle);
-        ok &= trial(99.1, -.03, delay, Change::drop);
-        for (auto fault : {Change::phase, Change::path, Change::missing, Change::rival, Change::jump, Change::close_rival, Change::step})
-            ok &= trial(99.1, .03, delay, fault);
+        auto run = [&](const char* name, Change change, double hz, double shift = 0) {
+            if (!trial(hz, shift, delay, change, name)) {
+                std::cerr << "FAILED " << name << " " << hz << " Hz shift=" << shift
+                          << " delay=" << delay << '\n';
+                ok = false;
+            }
+        };
+        for (double hz : {93., 99.6}) {
+            run("up", Change::glide, hz, .04);
+            run("down", Change::glide, hz, -.04);
+            run("louder", Change::gentle, hz);
+            run("quieter", Change::drop, hz);
+        }
+        for (double hz : {93., 100.}) {
+            run("split", Change::split, hz);
+            run("at_limit", Change::at_limit, hz);
+            run("weak_echo", Change::weak_echo, hz);
+            run("quiet_path", Change::quiet_path, hz);
+            run("muted_input", Change::muted_input, hz);
+        }
+        run("fan", Change::rival, 93);
+        run("fan_fade_in", Change::fade_in, 93);
+        run("below_band", Change::band_excursion, 90.02, -.04);
+        run("above_band", Change::band_excursion, 109.98, .04);
+        run("glide", Change::glide, 99.1, .04);
+        run("edge", Change::edge, 99.1, .050);
+        run("beyond", Change::beyond, 99.1, .051);
+        run("swing", Change::swing, 100, .02);
+        run("outside", Change::outside, 99.1, .08);
+        run("biased", Change::biased, 99.1, .03);
+        run("modulated", Change::modulated, 99.1, .02);
+        run("slow_level", Change::slow_level, 99.1, .02);
+        run("swell", Change::swell, 99.1, .02);
+        run("gentle", Change::gentle, 99.1, .03);
+        run("drop", Change::drop, 99.1, -.03);
+        run("phase", Change::phase, 99.1, .03);
+        run("path", Change::path, 99.1, .03);
+        run("missing", Change::missing, 99.1, .03);
+        run("rival", Change::rival, 99.1, .03);
+        run("jump", Change::jump, 99.1, .03);
+        run("close_rival", Change::close_rival, 99.1, .03);
+        run("step", Change::step, 99.1, .03);
     }
     return ok ? 0 : 1;
 }

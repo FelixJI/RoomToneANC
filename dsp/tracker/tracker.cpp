@@ -184,10 +184,10 @@ void Tracker::clear() {
 }
 
 bool Tracker::push(std::uint64_t first, const Block& input, Estimate& out) {
-    return process(first, input, out, false);
+    return process(first, input, out, 0.);
 }
 
-bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, bool controlling) {
+bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz) {
     bool report = first != next;
     next = first + input.size();
     if (report) {
@@ -220,7 +220,7 @@ bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, bo
         sum = {};
         if (samples == rate / 10) {
             out = Estimate{first};
-            analyze(out, controlling);
+            analyze(out, carrier_hz);
             samples = 0;
             energy = 0;
             report = true;
@@ -229,7 +229,7 @@ bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, bo
     return report;
 }
 
-void Tracker::analyze(Estimate& out, bool controlling) {
+void Tracker::analyze(Estimate& out, double carrier_hz) {
     auto at = [&](int i) { return history[(head + capacity - count + i) % capacity]; };
     // A 100 ms sum at 100 Hz has nulls at 90 and 110 Hz. Test
     // each adjacent bin independently against the full raw energy.
@@ -408,9 +408,16 @@ void Tracker::analyze(Estimate& out, bool controlling) {
         // tolerate small level trends. Anchor the entire five seconds to
         // the original confirmation, never to a sliding reference.
         // Require at least 97% coherent power even with phase curvature.
-        bool hold = controlling && peaks.resolved && out.confidence >= 0.97;
+        bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= 0.97;
         if (hold) {
             const double anchor = peaks.span.mean();
+            // A slow split at a beat maximum has the same phase and
+            // nearly the same amplitude as the previous single tone.
+            // The old trend veto still applies unless there is evidence
+            // of a frequency change or a distinct, bounded level ramp.
+            const double noise = std::sqrt(jitter);
+            const double change = std::max(0.0045 * anchor, 1.6 * noise);
+            bool moving = std::abs(out.hz - carrier_hz) >= .002 && spread < 1e-6 * anchor * anchor;
             double prior = envelope.front();
             for (double level : envelope) {
                 if (std::abs(level - anchor) > 0.06 * anchor ||
@@ -418,12 +425,23 @@ void Tracker::analyze(Estimate& out, bool controlling) {
                 prior = level;
             }
             // Check each 100 ms too: a half-second mean can hide a step.
+            // Compare to the mean 300 ms earlier within this same window.
+            std::array<double, 3> earlier{};
             for (int j = 0; j < 50 && hold; ++j) {
-                double level = 0;
-                for (int i = 0; i < 10; ++i) level += amplitudes[10*j + i] / 10;
+                double front = 0, back = 0;
+                for (int i = 0; i < 5; ++i) {
+                    front += amplitudes[10*j + i] / 5;
+                    back += amplitudes[10*j + i + 5] / 5;
+                }
+                const double level = (front + back) * .5;
+                // On a quiet background a ramp is visible within one report.
+                if (std::abs(back - front) > std::max(0.00075 * anchor, 3 * noise) ||
+                    (j >= 3 && std::abs(level - earlier[j%3]) > change)) moving = true;
+                earlier[j%3] = level;
                 if (std::abs(level - anchor) > 0.06 * anchor ||
                     std::abs(level - envelope[j/5]) > 0.018 * anchor) hold = false;
             }
+            hold = hold && moving;
         }
         const bool varying = spread > differences / (8 * 499) + 1e-8 * mean * mean;
         beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||

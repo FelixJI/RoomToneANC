@@ -87,7 +87,7 @@ private:
 
     void clear();
     friend class Control;
-    bool process(std::uint64_t first, const Block& input, Estimate& out, bool controlling);
-    void analyze(Estimate& out, bool controlling);
+    bool process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz);
+    void analyze(Estimate& out, double carrier_hz);
 };
 }  // namespace roomtone
