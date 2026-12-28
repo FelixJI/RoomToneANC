@@ -1,0 +1,77 @@
+#pragma once
+#include "meter.h"
+
+namespace meter {
+// The same owner runs on the LCD target and in the synthetic key replay.
+// A false return is terminal, including an unconfirmed shutdown.
+template<class Store>
+class App {
+    Archive<Store> archive;
+    Key key;
+    hum::Scan scan;
+    unsigned ago{};
+    bool browsing{}, locked{};
+
+    template<class Screen>
+    bool paint(Screen& screen, const Page& page, bool cleared = true) {
+        if (!screen.show(page)) {
+            screen.blank(cleared);
+            locked = true;
+        }
+        return !locked;
+    }
+public:
+    template<class Screen>
+    bool start(Screen& screen) {
+        return !locked && paint(screen, standby(archive.persistent));
+    }
+
+    template<class Screen, class Bus, class Stop, class Wait>
+    bool poll(Screen& screen, Bus& bus, Stop pressed, Wait wait) {
+        if (locked) return false;
+        const auto action = key.sample(pressed(), browsing);
+        if (action == Action::none) return true;
+        if (action == Action::latest) {
+            if (!archive.load()) {
+                locked = true;
+                return paint(screen, {{"RX/TX OFF", "LOG ERROR", "", "", "", "", "", "UNPLUG USB"}, true});
+            }
+            ago = 0;
+            browsing = true;
+            return paint(screen, record(archive.journal, ago));
+        }
+        if (action == Action::next || action == Action::back) {
+            if (action == Action::next && archive.journal.at(++ago))
+                return paint(screen, record(archive.journal, ago));
+            browsing = false;
+            return paint(screen, standby(archive.persistent));
+        }
+
+        if (!paint(screen, measuring())) return false;
+        bool visible = true;
+        static_assert(hum::settle == mic::hum_settle && hum::total == 32*25);
+        const auto report = mic::collect<hum::total, hum::settle>(bus,
+            [&] { return !visible || pressed(); }, wait,
+            [&](unsigned i, const audio::Block& input) {
+                scan.add(i, input);
+                if (i%25 == 24) visible = screen.progress(i/25);
+            });
+        // Always consume/reset the partial scan before another press.
+        const auto result = scan.finish();
+        const bool cleared = report.result != mic::Result::cleanup;
+        if (!visible) {
+            screen.blank(cleared);
+            locked = true;
+            return false;
+        }
+        if (report.result != mic::Result::complete) {
+            locked = !cleared;
+            return paint(screen, stopped(report), cleared);
+        }
+        const auto summary = reading(result);
+        const auto saved = archive.save(summary);
+        locked = saved == Saved::error;
+        return paint(screen, meter::result(summary, saved));
+    }
+};
+}
