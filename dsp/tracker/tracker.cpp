@@ -133,6 +133,67 @@ bool Tracker::PeakCheck::changed(double unmatched, double short_jitter,
            short_jitter > std::max(jitter_floor * jitter_floor, unmatched / (16 * cycle));
 }
 
+// Compare a continuous ramp with a ramp that settles before a step.
+// Test only the ten new edges per report, with 1.5 s of history and
+// 0.5 s after each edge. The 150 ms veto below need not wait for this.
+bool Tracker::PeakCheck::has_step(const std::array<double, capacity>& amplitudes,
+                                  double anchor, double jitter) {
+    constexpr int bins = 20, split = 15, stride = 10;  // 100 ms bins
+    constexpr int last = 500 - bins * stride;
+    for (int begin = last - stride + 1; begin <= last; ++begin) {
+        const int edge = begin + split * stride;
+        double before = 0, after = 0;
+        for (int i = 0; i < 20; ++i) {
+            before += amplitudes[edge-1-i];
+            after += amplitudes[edge+i];
+        }
+        if (std::abs(after - before) < .006 * 20 * anchor) continue;
+
+        std::array<double, bins> y{};
+        double mean = 0;
+        for (int j = 0; j < bins; ++j) {
+            for (int i = 0; i < stride; ++i)
+                y[j] += amplitudes[begin + j*stride + i] / stride;
+            mean += y[j] / bins;
+        }
+        for (double& value : y) value -= mean;
+
+        // After centring, two independent levels explain this much
+        // squared error. The mean of the last bins follows from the first.
+        double initial = 0;
+        for (int i = 0; i < split; ++i) initial += y[i] / split;
+        const double levels = initial*initial*bins*split/(bins-split);
+        double smooth = 0, prior = 0;
+        double left = 0, right = 0, head = 0, tail = 0;
+        for (int n = 1; n < bins; ++n) {
+            // Summing prefixes gives the dot product with (n,...,1,0,...).
+            // Its reversal models a flat lead-in followed by a ramp.
+            head += y[n-1];
+            tail += y[bins-n];
+            left += head;
+            right += tail;
+            const double sum = n*(n+1)/2.;
+            const double squares = sum*(2*n+1)/3.;
+            const double energy = std::max(left*left, right*right);
+            smooth = std::max(smooth, energy / (squares - sum*sum/bins));
+            if (n < split) {
+                // Let the ramp settle anywhere before the candidate step.
+                const double dot = left - initial*sum;
+                prior = std::max(prior, dot*dot / (squares - sum*sum/split));
+            }
+        }
+        // Strong evidence over just 100 ms needs less corroboration
+        // from the longer fit. A continuous 5% ramp in 2 s changes
+        // by 0.25% in 100 ms, half the first threshold.
+        const double local = std::abs(y[split] - y[split-1]);
+        const double gain = levels + prior - smooth;
+        const double threshold = std::max(jitter, 8.e-6 * anchor*anchor);
+        if ((local > .005 * anchor && gain > threshold) ||
+            (local > .0075 * anchor && gain > .75 * threshold)) return true;
+    }
+    return false;
+}
+
 // Check the shape, not just the size, of a level change after confirmation.
 // All samples still refer to the first confirmed peak throughout the event.
 bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
@@ -158,26 +219,7 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
             return false;
     }
 
-    // Fit a line on either side of a suspected edge and compare the
-    // intercepts there. Test 10 edges per report, with 500 ms
-    // on both sides. A previous ramp does not authorize a fresh jump.
-    constexpr int half = 50;
-    for (int edge = 500-half-9; edge <= 500-half; ++edge) {
-        double total = 0, slope = 0, inner = 0;
-        for (int i = 0; i < half; ++i) {
-            const double diff = amplitudes[edge+i] - amplitudes[edge-1-i];
-            total += diff;
-            slope += (2*i + 1 - half) * diff;
-            if (i < 20) inner += diff;
-        }
-        // Samples are centred at 0.5, 1.5, ..., half-0.5 cycles.
-        // The mean position is half/2. At a continuous level ramp the
-        // fitted slope cancels the difference between the two means.
-        const double step = total / half - 3 * slope / (half*half-1);
-        if (std::abs(step) > .006 * anchor && std::abs(inner) > .006 * 20 * anchor)
-            return false;
-    }
-
+    if (has_step(amplitudes, anchor, jitter)) return false;
     const double rms_jitter = std::sqrt(jitter);
     const double change = std::max(.00075 * anchor, 1.6 * rms_jitter);
     std::array<double, 3> earlier{};
@@ -271,14 +313,6 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
-}
-
-bool Tracker::matches_onset(double level, double projection_noise) const {
-    // PeakCheck's sinusoidal fit compensates the cycle averaging loss.
-    // Keep the difference plus a noise allowance inside the same 0.6%
-    // discontinuity limit used on the running envelope.
-    return peaks.amplitude > 0 &&
-           std::abs(level - peaks.amplitude) + 4 * std::sqrt(projection_noise) < .006 * peaks.amplitude;
 }
 
 void Tracker::clear() {

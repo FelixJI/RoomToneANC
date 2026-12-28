@@ -62,6 +62,7 @@ public:
 private:
     void stop(const char* why);
     bool weak_input(double projection_noise);
+    bool accepts_onset(bool partial, double projection_noise);
     Tracker tracker;
     Estimate lock{};
     Calibration path{};
@@ -71,6 +72,8 @@ private:
     const char* reason = nullptr;
     double block_power{};
     IQ u{}, e{}, d{}, reference{};
+    double onset_sum{}, onset_variance{};
+    int onset_reports{};
     // Raw adjacent rotations are retained separately from the bounded lead.
     IQ last_source{}, weak_ratio{};
     double advance{};

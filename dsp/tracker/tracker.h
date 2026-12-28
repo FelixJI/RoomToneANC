@@ -81,6 +81,8 @@ private:
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
         bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
+        static bool has_step(const std::array<double, capacity>& amplitudes,
+                             double anchor, double jitter);
         bool allows_change(const std::array<double, 10>& envelope,
                            const std::array<double, capacity>& amplitudes,
                            double spread, double jitter, double shift) const;
@@ -90,7 +92,7 @@ private:
 
     void clear();
     friend class Control;
-    bool matches_onset(double level, double projection_noise) const;
+    double confirmed_level() const { return peaks.amplitude; }
     bool process(std::uint64_t first, const Block& input, Estimate& out, double carrier_hz);
     void analyze(Estimate& out, double carrier_hz);
 };

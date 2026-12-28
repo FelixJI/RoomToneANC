@@ -101,20 +101,47 @@ bool Control::weak_input(double projection_noise) {
     const double margin = 1.5 * projection_noise / std::norm(d);
     quadrature += (ratio.imag()*ratio.imag() - margin - quadrature) / faint;
 
-    // With only an attenuated echo left, E is nearly zero or points
-    // against D. Noise can move individual projections away from the
+    // A faint neighbour can put even an echo-dominated residual slightly
+    // in phase. Noise can move individual projections away from the
     // first one. Check whether the in-phase component has settled,
     // forgetting the preceding fade faster than the 16-report guard.
     const int span = std::min(faint, 5);
     real_mean += (ratio.real() - real_mean) / span;
     real_power += (ratio.real()*ratio.real() - margin - real_power) / span;
-    const bool settled = real_mean < floor && real_power - real_mean*real_mean < 4*floor*floor;
-    if (faint == 16 && (quadrature > floor*floor || settled)) return true;
+    const bool settled = real_mean < weak / 3 && real_power - real_mean*real_mean < 4*floor*floor;
+    if (faint == 16 && (quadrature > 2 * floor*floor || settled)) return true;
 
     if (!quiet_residual || std::abs(ratio - weak_ratio) > .003) {
         weak_ratio = ratio;
         quiet_residual = 1;
     } else if (++quiet_residual >= 12) return true;
+    return false;
+}
+
+// An enable ticket can arrive partway through a report. Start early only
+// with a clear match. Otherwise collect complete reports in silence.
+// Average magnitudes, not phases that can rotate between reports.
+bool Control::accepts_onset(bool partial, double projection_noise) {
+    const double peak = tracker.confirmed_level();
+    const double tolerance = .005 * peak;  // half of the 1% onset step
+    const double difference = std::abs(std::abs(d) - peak);
+    const double margin = 4 * std::sqrt(projection_noise);
+    if (partial) return difference + margin < tolerance;
+
+    onset_sum += std::abs(d);
+    onset_variance += projection_noise;
+    ++onset_reports;
+    const double error = std::abs(onset_sum / onset_reports - peak);
+    const double sigma = std::sqrt(onset_variance) / onset_reports;
+    // Never let the average conceal a large jump in the current report.
+    if (difference < tolerance + margin && error < tolerance + 4 * sigma) {
+        if (sigma <= .002 * peak && error < tolerance) return true;
+        if (sigma > .002 * peak && onset_reports < 20) {
+            if (ramp_end) ramp_end += Tracker::rate / 10;
+            return false;
+        }
+    }
+    stop("lost_lock");
     return false;
 }
 
@@ -176,10 +203,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         stop("frequency");
         return true;
     }
-    // Permission can arrive partway through a report. Keep the normal
-    // restart timing only when this short projection agrees with the
-    // qualified peak. Otherwise stay silent through a full report.
-    if (partial && !tracker.matches_onset(std::abs(d), projection_noise)) return true;
+    if (!updates && !accepts_onset(partial, projection_noise)) return true;
     // Only the phase can follow the tone. Keep the original amplitude
     // for disappearance, mismatch and gain checks throughout this event.
     constexpr double period = 0.1;

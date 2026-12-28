@@ -14,7 +14,8 @@ using roomtone::Tracker;
 enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
-    fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step
+    fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step,
+    noisy_onset
 };
 
 struct Variation {
@@ -83,7 +84,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                 const double ramp = std::clamp((double(n)/rate-v.ramp_start)/2, 0., 1.);
                 source *= 1 + v.prior*ramp + (n >= start ? v.level : 0.);
             }
-            if (change == Change::first_step && armed >= 0) source *= 1 + v.level;
+            if ((change == Change::first_step || change == Change::noisy_onset) && armed >= 0)
+                source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -145,6 +147,14 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     if (change == Change::first_step)
         return armed >= 0 && stop > armed && stop <= armed+rate/10+128 && first_tx < 0 &&
                control.fault() && !std::strcmp(control.fault(), "lost_lock");
+    if (change == Change::noisy_onset) {
+        const int deadline = armed + 2*rate + 128;
+        if (v.level != 0)
+            return armed >= 0 && stop > armed && stop <= deadline && first_tx < 0 &&
+                   control.fault() && !std::strcmp(control.fault(), "lost_lock");
+        require(armed >= 0 && first_tx > armed+rate/10+128 && first_tx <= deadline,
+                "missing silent verification or late start");
+    }
     require(first_tx >= 0 && last_tx == stop-1, "missing output before stop");
     if (change == Change::split)
         return stop > start && stop <= start+43*rate/10 && control.fault() &&
@@ -162,7 +172,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     if (change == Change::outside || change == Change::biased)
         return stop > start && stop <= start+5*rate && control.fault() &&
                !std::strcmp(control.fault(), "frequency");
-    if (change == Change::glide || change == Change::swing || change == Change::modulated ||
+    if (change == Change::noisy_onset || change == Change::glide || change == Change::swing ||
+        change == Change::modulated ||
         change == Change::slow_level || change == Change::gentle || change == Change::drop ||
         change == Change::edge || change == Change::at_limit)
         return control.enabled() && !control.fault() && off > 10*on;
@@ -198,10 +209,33 @@ int main() {
             }
         }
         for (double hz : {93., 100.}) {
-            for (double step : {-.01, .01}) {
-                Variation v{615, step};
-                v.noise = .0002;
-                run("first_step", Change::first_step, hz, 0, v);
+            for (double width : {.0002, .006, .012}) {
+                for (double step : {-.01, .01}) {
+                    Variation v{615, step};
+                    v.noise = width;
+                    run("first_step", Change::first_step, hz, 0, v);
+                }
+            }
+            // At 20 and 10 dB a single projection can be too noisy to
+            // distinguish a 1% step. Pair each refusal with a real start.
+            for (unsigned seed : {615u, 6200u}) {
+                for (double width : {.12*std::sqrt(.06), .12*std::sqrt(.6)}) {
+                    for (double step : {0., -.01, .01}) {
+                        Variation v{seed, step, 0, 32000};
+                        v.noise = width;
+                        run("noisy_onset", Change::noisy_onset, hz, 0, v);
+                    }
+                }
+            }
+            for (unsigned seed : {1u, 61u}) {
+                for (double scale : {2./3., .75, .8}) {
+                    for (double offset : {.0025, .0035}) {
+                        Variation v{seed, 0, offset};
+                        v.scale = scale;
+                        v.background = v.noise;
+                        run("in_phase_leak", Change::weak_echo, hz, 0, v);
+                    }
+                }
             }
             for (double onset : {13., 13.9}) {
                 for (unsigned seed : {69u, 80u, 615u}) {
@@ -239,6 +273,20 @@ int main() {
             run("quiet_path", Change::quiet_path, hz);
             run("muted_input", Change::muted_input, hz);
         }
+        // Paired runs. A plateau can hide the step in a local line fit.
+        for (unsigned seed : {2u, 104u, 111u, 37u, 62u}) {
+            const double hz = seed == 62 ? 100. : 93.;
+            Variation v{seed, seed == 37 ? -.01 : .01};
+            run("isolated_step", Change::small_step, hz, 0, v);
+            v.prior = 4 * v.level;
+            run("step_after_plateau", Change::small_step, hz, 0, v);
+        }
+        // The edge and the previous plateau both fall between reports.
+        Variation between{211, .01, 0., 16048};
+        run("between_reports", Change::small_step, 93, 0, between);
+        between.ramp_start = 13.864;
+        between.prior = .04;
+        run("between_reports", Change::small_step, 93, 0, between);
         for (double offset : {.4, 1., 1.5}) {
             Variation v{615, 0, offset};
             v.background = .012;
