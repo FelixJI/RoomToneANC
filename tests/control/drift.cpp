@@ -15,7 +15,7 @@ enum class Change {
     glide, swing, outside, phase, path, missing, rival, modulated, jump, biased,
     slow_level, swell, gentle, close_rival, drop, step, edge, beyond,
     fade_in, split, band_excursion, at_limit, muted_input, weak_echo, quiet_path, small_step, first_step,
-    noisy_onset, ramp_step, steady
+    noisy_onset, ramp_step, steady, noisy_steady
 };
 
 enum class Background { uniform, gaussian, correlated };
@@ -159,6 +159,9 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
         }
         if (change == Change::steady && first_tx >= 0 && first >= first_tx + 12*rate)
             require(std::abs(control.command()-u) < .002, "unexpected steady modulation");
+        if (change == Change::noisy_steady && first >= start)
+            require(std::abs(std::abs(control.command())-std::abs(u)) < .002,
+                    "unexpected amplitude check on a steady input");
         require(std::abs(control.command()) <= Control::limit+1e-12 &&
                 std::abs(control.command()-u) <= Control::slew+1e-12, "limits");
     }
@@ -210,7 +213,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
     if (change == Change::outside || change == Change::biased)
         return stop > start && stop <= start+5*rate && control.fault() &&
                !std::strcmp(control.fault(), "frequency");
-    if (change == Change::steady || change == Change::noisy_onset ||
+    if (change == Change::steady || change == Change::noisy_steady || change == Change::noisy_onset ||
         change == Change::glide || change == Change::swing ||
         change == Change::modulated ||
         change == Change::slow_level || change == Change::gentle || change == Change::drop ||
@@ -333,7 +336,24 @@ int main() {
                         run("near_residual", Change::weak_echo, hz, 0, v);
                         v.same_background = true;
                         run("same_floor", Change::weak_echo, hz, 0, v);
+                        Variation g = v;
+                        g.kind = Background::gaussian;
+                        run("gaussian_floor", Change::weak_echo, hz, 0, g);
+                        // Mid-report delay splits each projection nearly in half.
+                        if (delay == 37 && !trial(hz, 0, 800, Change::weak_echo, "mid_report", g)) {
+                            std::cerr << "FAILED mid_report " << hz << " seed=" << seed
+                                      << " scale=" << scale << " level=" << level << '\n';
+                            ok = false;
+                        }
+                        g.kind = Background::correlated;
+                        run("correlated_floor", Change::weak_echo, hz, 0, g);
                     }
+                    v.kind = Background::gaussian;
+                    v.neighbour = 0;
+                    run("no_neighbour", Change::weak_echo, hz, 0, v);
+                    // Same seed, path and background through the 39 s deadline.
+                    v.start_ms = 19000;
+                    run("gaussian_steady", Change::noisy_steady, hz, 0, v);
                 }
             }
             for (double onset : {13., 13.9}) {

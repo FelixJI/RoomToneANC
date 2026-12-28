@@ -136,6 +136,58 @@ bool Control::WeakInput::displaced(IQ d, double background) {
     return change;
 }
 
+// A report can straddle two commands after the configured delay.
+// Group microphone samples by the command that actually reached them.
+// A partial, held or skipped command cannot qualify as a normal interval.
+void Control::PhaseResponse::observe(double x, IQ carrier, IQ predicted, double applied_lead) {
+    if (!active) return;
+    constexpr int shortest = Tracker::rate / 10 / block * block;
+    constexpr int longest = shortest + block;
+    if (echo != predicted || angle != applied_lead) {
+        if ((fit.samples() == shortest || fit.samples() == longest) && std::abs(echo) > 1.e-5) {
+            pairs[next_pair] = {angle, (fit.value() / echo).imag()};
+            next_pair = (next_pair + 1) % pairs.size();
+            if (count < pairs.size()) ++count;
+        } else count = 0;
+        fit = {};
+        echo = predicted;
+        angle = applied_lead;
+    }
+    if (fit.samples() <= longest) fit.add(x, carrier);
+}
+
+bool Control::PhaseResponse::suspect(bool eligible) {
+    active = eligible;
+    if (!active) {
+        fit = {};
+        count = 0;
+        return false;
+    }
+    if (count < pairs.size()) return false;
+    // For small rotations of a cancelling signal, the quadrature
+    // residual relative to its predicted echo follows the rotation.
+    // Fit a slope with a free intercept. Low response calls for a
+    // separate downward check, never a direct change of calibration.
+    double x = 0, y = 0, xy = 0, xx = 0;
+    for (auto p : pairs) {
+        x += p.angle;
+        y += p.observed;
+        xy += p.angle * p.observed;
+        xx += p.angle * p.angle;
+    }
+    const double spread = xx - x*x/pairs.size();
+    return spread > 1.e-12 && xy - x*y/pairs.size() < .3 * spread;
+}
+
+double Control::PhaseResponse::rotation(double turn, double mean, double nominal, double maximum) {
+    // Follow the measured deviation from the smoothed turn, with a
+    // bounded offset rather than integrating it into oscillator phase.
+    const double target = active ? std::clamp(3 * (turn - mean), -.015, .015) : 0;
+    const double change = std::clamp(target - lead, -maximum - nominal, maximum - nominal);
+    lead += change;
+    return nominal + change;
+}
+
 // A matched steady loop leaves ~1/51 residual from leakage. If the
 // residual dips, or stays small while the scene changes, backing off
 // cancellation must expose more of the external tone.
@@ -151,7 +203,10 @@ bool Control::WeakInput::failed(IQ error, IQ source, double background) {
     power += .4 * (std::norm(ratio) - power);
     constexpr double threshold = .016;
     consecutive = power < threshold * threshold ? consecutive + 1 : 0;
-    if (consecutive == 8 || (moved && power < .04 * .04)) {
+    const bool small = power < .04 * .04;
+    const bool suspect = phase.suspect(!tracking && small && background > 1.e-8 * std::norm(source));
+    if (consecutive == 8 || (moved && small) || suspect) {
+        phase = {};
         before = ratio.real();
         consecutive = 0;
         remaining = settle;
@@ -305,6 +360,7 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
     }
     next += block;
     history[head] = u;
+    phase_history[head] = weak.phase.lead;
     Tracker::Block reconstructed{};
     block_power = 0;
     for (int i = 0; i < block; ++i) {
@@ -317,9 +373,11 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         if (active) {
             // H includes the carrier rotation. Delay only the applied envelope.
             const int back = (path.delay_samples + block - 1 - i) / block;
-            const IQ applied = history[(head + capacity - back) % capacity];
+            const int slot = (head + capacity - back) % capacity;
+            const IQ predicted = path.h * history[slot];
             const IQ carrier = std::polar(1.0, tau * carrier_hz * double(first + i) / Tracker::rate);
-            source -= std::real(path.h * applied * carrier);
+            weak.phase.observe(x, carrier, predicted, phase_history[slot]);
+            source -= std::real(predicted * carrier);
             if (onset.observing(updates))
                 onset.observe(source, carrier);
             weak.observe(source, carrier);
@@ -423,13 +481,18 @@ bool Control::ingest(std::uint64_t first, const Tracker::Block& mic) {
         advance += 0.2 * (std::clamp(turn, -max_turn, max_turn) - advance);
         last_source = d;
         const IQ corrected = 0.999 * u - ramp * 0.05 * std::conj(path.h) * e / (std::norm(path.h) + 1e-6);
-        const IQ proposal = corrected * std::polar(1., ramp * advance);
+        const double rotation = weak.phase.rotation(turn, advance, ramp * advance, max_turn);
+        const IQ proposal = corrected * std::polar(1., rotation);
         const double ceiling = limit * std::min(ramp, std::min(++updates, 20) / 20.0);
         // Reduce only a command that was already active. Keep that
         // exact command through the delay, without a compensating boost.
         static_assert(WeakInput::reduction * limit <= slew);
         if (weak.remaining == WeakInput::settle) u *= 1 - WeakInput::reduction;
-        else if (!weak.remaining) u += bound(bound(proposal, ceiling) - u, slew);
+        else if (!weak.remaining) {
+            const IQ delta = bound(proposal, ceiling) - u;
+            if (std::abs(delta) > slew) weak.phase = {};
+            u += bound(delta, slew);
+        }
     }
     return true;
 }

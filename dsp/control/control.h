@@ -70,7 +70,22 @@ private:
         double center() const { return (low + high) / 2; }
         bool matches(double half_width, int minimum) const;
     };
+    // Estimate the response to the phase correction of a running
+    // controller when the background does not give a usable range.
+    struct PhaseResponse {
+        struct Pair { double angle, observed; };
+        std::array<Pair, 12> pairs{};
+        std::size_t count{}, next_pair{};
+        Projection fit;
+        IQ echo{};
+        double angle{}, lead{};
+        bool active{};
+        void observe(double x, IQ carrier, IQ predicted, double applied_lead);
+        bool suspect(bool eligible);
+        double rotation(double turn, double mean, double nominal, double maximum);
+    };
     struct WeakInput {
+        PhaseResponse phase;
         static constexpr int settle = 2;
         static constexpr double reduction = .04;
         double power{}, before{};
@@ -120,6 +135,7 @@ private:
     static constexpr int block = 128;
     static constexpr int capacity = (max_delay + block - 1) / block + 1;
     std::array<IQ, capacity> history{};
+    std::array<double, capacity> phase_history{};
     int head = 0, updates = 0, loud = 0;
 };
 }  // namespace roomtone
