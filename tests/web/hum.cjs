@@ -361,7 +361,7 @@ async function replay(browser,width) {
   const long = wave((t,ch) => {
     if ((t>=20 && t<21) || (ch && t>=61-1/rate)) return 1;
     const middle = t>=21 && t<41;
-    return (middle ? .5 : 1)*sine(93,t)+(middle?1.6:.25)*sine(140,t,.31);
+    return (middle ? .5 : 1)*sine(99.6,t)+(middle?1.6:.25)*sine(140,t,.31);
   },{rate,bits:24,channels:2,seconds:61});
   const start = long.indexOf('data')+8;
   await page.evaluate(()=>{window.reads=[];});
@@ -373,7 +373,7 @@ async function replay(browser,width) {
     await page.fill('#center',value);
     refused(await compare(),/90.*110/);
   }
-  await page.fill('#center','93');
+  await page.fill('#center','99.6');
   await page.fill('#mid','19.9');
   refused(await compare(),/重叠/);
   await page.fill('#mid','21');
@@ -383,7 +383,7 @@ async function replay(browser,width) {
   await page.fill('#post','41');
   const local = await compare();
   changes(local,'+6.02 dB','−4.22 dB');
-  assert.match(local.spoken,/左声道.*升高/);
+  assert.match(local.spoken,/左声道.*99\.6 Hz.*升高/);
   assert.match(local.spoken,/不能据此判断降噪/);
   assert.deepEqual(await chunks(),[0,21,41].map(t=>[start+t*rate*6,start+(t*rate+frames)*6]));
   assert.equal(local.rows.length,4);
@@ -393,6 +393,10 @@ async function replay(browser,width) {
     row.forEach((value,j)=>assert(Math.abs(Number(value)/expected[i][j]-1)<.0001,value));
     assert(Number(row[0])<=Number(row[1]));
   });
+  // Move just the analysis band away. The same wide-band increase must remain.
+  await page.fill('#center','93');
+  assert(await page.isHidden('#comparison'));
+  changes(await compare(),'暂不比较','−4.22 dB');
   await page.selectOption('#channel','1');
   assert(await page.isHidden('#comparison'));
   assert.equal(await page.textContent('#spoken'),'');
