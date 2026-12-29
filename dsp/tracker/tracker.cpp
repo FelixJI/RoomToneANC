@@ -52,7 +52,7 @@ bool Tracker::Envelope::moving(double jitter) const {
 
 // A fan tone can inflate cycle differences yet average out in half-second
 // bins. Also compare the trend to the scatter on its own time scale.
-bool Tracker::Envelope::steady_half_seconds() const {
+bool Tracker::Envelope::steady_half_seconds(const Envelope& pairs) const {
     // At least ten disjoint bins. The fit removes a constant, line and
     // quadratic. Divide the residual sum of squares by (bins - 3), then
     // by bins as in moving(). Clamp cancellation in a nearly flat fit.
@@ -62,8 +62,23 @@ bool Tracker::Envelope::steady_half_seconds() const {
     // Near a beat maximum the envelope bends down even when the slope
     // is zero. Also withhold clearance for this component alone above
     // twice the residual scale and the existing relative floor.
-    return fit.power <= trend_margin * residual / (bins - 3) + 1e-8 * level &&
-           fit.concave_power <= std::max(4 * residual / (bins - 3), 1e-8 * level);
+    const bool steady = fit.power <= trend_margin * residual / (bins - 3) + 1e-8 * level &&
+                        fit.concave_power <= std::max(4 * residual / (bins - 3), 1e-8 * level);
+    if (!steady) return false;
+
+    // A companion can alternate between bins and mask a slow downward
+    // bend. Adjacent averages cancel that alternation but share a bin.
+    // For independent bin errors of variance v, the residual mean square
+    // after the three-term fit has expectation v*(m-3)^2/(2*m^2).
+    const double m = pairs.bins;  // 9..49
+    const double paired_level = pairs.mean() * pairs.mean();
+    const Trend paired = pairs.trend();
+    const double scatter = std::max(0., pairs.energy / m - paired_level - paired.power);
+    const double variance = 2 * m * m * scatter / ((m - 3) * (m - 3));
+    // Require a substantial drop in estimated variance before adding a
+    // veto. Checking the slope again can delay a genuine single tone.
+    if (2 * variance > residual * bins / (bins - 3)) return true;
+    return paired.concave_power <= std::max(4 * variance / m, 1e-8 * paired_level);
 }
 
 bool Tracker::Envelope::flat() const {
@@ -355,8 +370,8 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
     return !tail.moving(.5 * jitter);
 }
 
-bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double jitter, double sustained,
-                                   bool short_trend) {
+bool Tracker::PeakCheck::competing(const Envelope& window, const std::array<double, 10>& envelope,
+                                   double jitter, double sustained, bool short_trend) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
     // A single off-band cycle may jump out and straight back. Only the
@@ -379,11 +394,15 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // Start with all five seconds. Append only disjoint half-seconds.
     if (!span.bins) {
         span = window;
+        for (unsigned i = 1; i < envelope.size(); ++i)
+            pairs.add(.5 * (envelope[i-1] + envelope[i]));
         noise = jitter * span.bins;
     } else {
-        span.add(newest);
+        span.add(envelope.back());
+        pairs.add(.5 * (previous_bin + envelope.back()));
         noise += jitter;
     }
+    previous_bin = envelope.back();
     if (span.moving(noise / span.bins)) return true;
     // Near a beat maximum the relative change grows as time squared.
     // Averaging reduces jitter by sqrt(time), hence the fifth power.
@@ -393,7 +412,7 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     // must not leave a latent clearance for the next 100 ms report.
     const bool enough = noise / span.bins <= limit * limit * time ||
                         (broad.levels.flat() && narrow.levels.flat());
-    resolved = !short_trend && enough && span.steady_half_seconds();
+    resolved = !short_trend && enough && span.steady_half_seconds(pairs);
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
@@ -654,7 +673,7 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
         beating = (peaks.plateau_reports && !hold) ||
                   peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   (!hold && (varying || persistent)) ||
-                  peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
+                  peaks.competing(trend, envelope, jitter, (differences - reversal) / (2 * 499),
                                   short_trend && !hold);
     }
 
