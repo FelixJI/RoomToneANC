@@ -65,6 +65,12 @@ input[type=range] {flex: 1; min-width: 100px; height: 42px; margin: 0}
 #result[data-kind=unsure] #metric, #result[data-kind=none] #metric {color: var(--rust); font-size: 1.6rem}
 #detail {font-weight: 600}
 #guide {font-size: .92rem; margin-top: .65rem; color: var(--soft)}
+#companions:not(:empty) {margin-top: .85rem; font-size: .91rem}
+#companions h3 {font-size: .95rem; line-height: 1.4}
+#companions dl {margin-top: .2rem}
+#companions dt {flex-shrink: 0}
+#companions dd {text-align: right; text-wrap: balance}
+#companions .missing {font-weight: 400; color: var(--soft)}
 #plots {grid-area: graph; background: #123235; color: #f7fff7; padding: 1.2rem 1.35rem .9rem; display: flex; flex-direction: column; justify-content: center; gap: 1rem}
 figure + figure {padding-top: 1rem; border-top: 1px solid #335257}
 figcaption {font-size: .98rem; font-weight: 650; line-height: 1.4}
@@ -176,6 +182,11 @@ tbody tr:last-child td {background: none}
   #comparison h2 span,caption span {display: block; margin: 0}
   th,td {font-size: clamp(.75rem,2.9vw,.94rem); padding: .5rem .12rem; overflow-wrap: anywhere}
 }
+@media (min-width: 601px) and (max-width: 1000px) {
+  #toneExamples {display: grid; grid-template-columns: auto repeat(3,minmax(0,1fr))}
+  #toneExamples span {grid-row: span 2}
+  #toneExamples button {font-size: .86rem; padding: .4rem .15rem}
+}
 @media (max-width: 860px) {
   #result {grid-template-columns: minmax(0, 1fr); grid-template-areas: "reading" "graph" "parts"; gap: .8rem}
   #reading,#parts,#plots {padding: 1rem}
@@ -271,6 +282,8 @@ tbody tr:last-child td {background: none}
     <button data-example="near">99.6 + 100 Hz</button>
     <button data-example="single">单音 99.6 Hz</button>
     <button data-example="am">93 Hz 调幅</button>
+    <button data-example="related">99.6 Hz 与伴峰</button>
+    <button data-example="offset">99.6 + 50 + 200 Hz</button>
   </div>
   <div class="examples" id="powerExamples" role="group" aria-label="功率示例" hidden>
     <span>合成示例 · 93 Hz</span>
@@ -330,7 +343,7 @@ tbody tr:last-child td {background: none}
         <div>
           <b id="span4"></b>
           <p id="levels4"></p>
-          <p class="key" id="rangeHint" hidden>六秒频谱只看 86–114 Hz。</p>
+          <p class="key" id="rangeHint" hidden>六秒频谱图显示 86–114 Hz。</p>
         </div>
         <button id="inspect" hidden>定位到六秒频谱</button>
       </aside>
@@ -341,11 +354,13 @@ tbody tr:last-child td {background: none}
     <section id="reading">
       <div class="tag" id="source"></div>
       <h2 id="verdict"></h2>
-      <p id="metric"></p><p id="detail"></p><p id="guide"></p>
+      <p id="metric"></p><p id="detail"></p>
+      <div id="companions"></div>
+      <p id="guide"></p>
     </section>
     <div id="plots">
       <figure>
-        <figcaption>六秒频谱 · Hz <button id="zoom" hidden>看全频段</button></figcaption>
+        <figcaption>六秒频谱 · Hz <button id="zoom" hidden>看 86–114 Hz</button></figcaption>
         <p class="scale">相对幅度 · 图中最高点为 0 dB</p>
         <svg id="spectrum" role="img" aria-label="86 到 114 Hz 的相对频谱"></svg>
       </figure>
@@ -375,6 +390,7 @@ tbody tr:last-child td {background: none}
     <p>相邻四秒窗重叠，片段首尾权重低，短时增强可能漏掉。前后 18 格均可读时，若某带中段平均降低，中段最强可读窗却高于前后最高功率的两倍，会提示复查。窗间差按段内最强和最弱两格的功率比计算。</p>
     <p>频谱浅色底纹标出 90–110 Hz。时间从所选片段开头算起。图的高度按本段信号归一化，不能比较不同文件的音量。录音的采样时钟、自动增益和削波都可能影响结果，读数不是声压级。</p>
     <p>六秒频谱用 Hann 窗，格点间距 0.1 Hz。两峰通过初筛后会一起估计，显示的小数位不代表精度。频差用屏幕上的两数相减。周期由功率起伏单独估算，仅在与约 0.37–2.1 Hz 的双峰间隔吻合时给出。更近的双峰可能无法分开。</p>
+    <p>主峰三段重复时，另外核对半频和二倍频附近。只有六秒与三个短窗都找到相符的窄峰、强度变化也不大，才列出六秒估计频率和相对主峰的分贝差。未匹配时，仍可能有稍偏、较弱或短时出现的成分。比如 99.6 Hz 的一半和两倍为 49.8 和 199.2 Hz，50 和 200 Hz 都偏得太远。</p>
     <p>例如 93 和 94 Hz 相差 1 Hz，约每秒增强一次。99.6 和 100 Hz 相差 0.4 Hz，约每 2.5 秒增强一次。单一信号的调幅也能产生多条谱线。保持静音，不要据此启用输出或调整校准。</p>
   </details>
 </footer>
@@ -467,7 +483,9 @@ function example(name, rate) {
   for (let i=0; i<samples.length; ++i) {
     const t = 2*Math.PI*i/rate;
     if (name === 'am') samples[i] = .1*(1 + .8*Math.cos(t))*Math.cos(93*t);
-    if (name === 'single') samples[i] = .1*Math.cos(99.6*t);
+    if (name === 'single' || name === 'related' || name === 'offset') samples[i] = .1*Math.cos(99.6*t);
+    if (name === 'related') samples[i] += .025*Math.cos(49.8*t)+.005*Math.cos(199.2*t);
+    if (name === 'offset') samples[i] += .025*Math.cos(50*t)+.005*Math.cos(200*t);
     if (name === 'fan') samples[i] = .1*(Math.cos(93*t) + Math.cos(94*t));
     if (name === 'near') samples[i] = .1*(Math.cos(99.6*t) + Math.cos(100*t));
   }
@@ -503,19 +521,29 @@ function inBand(hz) {
   return label>=9000 && label<=11000;
 }
 
-async function spectrum(samples, rate, bits, step, ticket, weighted=hann(samples)) {
-  let energy = 0;
-  for (const x of samples) energy += x*x;
+async function scanPower(weighted, rate, low, step, intervals, ticket) {
   const power = [];
   let last = performance.now();
-  for (let i=0; i<=Math.round(28/step); ++i) {
+  for (let i=0; i<=intervals; ++i) {
     if (performance.now() - last > 28) {
       await new Promise(resolve => setTimeout(resolve,0));
       if (ticket !== revision) throw new Error();
       last = performance.now();
     }
-    power.push(tonePower(weighted,rate,86+i*step));
+    power.push(tonePower(weighted,rate,low+i*step));
   }
+  return power;
+}
+
+function peakBin(power,k) {
+  const l = Math.log(power[k-1]+1e-28), m = Math.log(power[k]), r = Math.log(power[k+1]+1e-28);
+  return k + .5*(l-r)/(l+r-2*m);
+}
+
+async function spectrum(samples, rate, bits, step, ticket, weighted) {
+  let energy = 0;
+  for (const x of samples) energy += x*x;
+  const power = await scanPower(weighted,rate,86,step,Math.round(28/step),ticket);
   const floor = Math.max(4*(2**(1-bits))**2, .0002*energy/samples.length,
     16*power.slice().sort((a,b) => a-b)[Math.floor(power.length/2)]);
   const peaks = [];
@@ -528,15 +556,53 @@ async function spectrum(samples, rate, bits, step, ticket, weighted=hann(samples
     peaks.push({hz:114,power:power[lastBin],hit:false});
   for (let k=1; k+1<power.length; ++k) {
     if (power[k] <= 1e-16 || power[k] <= power[k-1] || power[k] < power[k+1]) continue;
-    const l = Math.log(power[k-1]+1e-28), m = Math.log(power[k]), r = Math.log(power[k+1]+1e-28);
-    const d = .5*(l-r)/(l+r-2*m);
-    const hz = 86+(k+d)*step;
+    const hz = 86+peakBin(power,k)*step;
     peaks.push({hz, power:power[k], hit:inBand(hz) && power[k]>floor});
   }
   peaks.sort((a,b) => b.power-a.power);
   const [first,second] = peaks;
   const clear = first?.hit && (!second || second.power < .25*first.power);
-  return {power, peaks, clear, visible:power.some(value => value>floor)};
+  return {power, peaks, clear, floor, visible:power.some(value => value>floor)};
+}
+
+// One local maximum per window. Check its measured frequency, not just
+// the power exactly at a multiple (e.g. 49.8 Hz next to a 50 Hz tone).
+async function companion(windowed, rate, target, floor, reference, ticket) {
+  const seconds = windowed.length/rate;
+  const step = .5/seconds;
+  const p = await scanPower(windowed,rate,target-2,step,8*seconds,ticket);
+  const peak = Math.max(...p), k = p.indexOf(peak);
+  if (k<2 || k+2>=p.length || peak<=floor) return null;
+  // At +/-1/T a single Hann line has ~1/4 of peak power. Also
+  // reject strong rivals outside the first null at +/-2/T.
+  if (p[k-2]*p[k+2] > .34**2*peak**2 ||
+      p.some((x,j)=>Math.abs(k-j)>=4 && 10*x>peak)) return null;
+  const hz = target-2+peakBin(p,k)*step;
+  if (Math.abs(hz-target)>.10) return null;
+  const power = tonePower(windowed,rate,hz);
+  return power>=.0016*reference ? {hz,power} : null;
+}
+
+async function companions(windows, spectra, rate, ticket) {
+  const primary = spectra.map(s=>s.peaks[0].hz);
+  const reference = windows.map((w,i)=>tonePower(w,rate,primary[i]));
+  const result = [];
+  for (const ratio of [.5,2]) {
+    const levels = [];
+    // Check the three short windows before doing the longer scan.
+    for (let i=0; i<3; ++i) {
+      const line = await companion(windows[i],rate,primary[i]*ratio,spectra[i].floor,reference[i],ticket);
+      if (!line) break;
+      levels.push(line.power);
+    }
+    let peak = null;
+    if (levels.length===3 && Math.max(...levels)<=4*Math.min(...levels)) {
+      const line = await companion(windows[3],rate,primary[3]*ratio,spectra[3].floor,reference[3],ticket);
+      if (line) peak = {hz:line.hz,db:10*Math.log10(line.power/reference[3])};
+    }
+    result.push(peak);
+  }
+  return result;
 }
 
 // Fit power = level + a*cos + b*sin independently of the spectral gap.
@@ -603,10 +669,11 @@ function refinePair(weighted, rate, peaks) {
 async function inspect(samples, rate, bits, ticket) {
   const weighted = hann(samples);
   const full = await spectrum(samples,rate,bits,.1,ticket,weighted);
-  const parts = [];
+  const parts = [], short = [];
   for (let part=0; part<3; ++part) {
     const chunk = samples.subarray(part*2*rate,(part+1)*2*rate);
-    parts.push(await spectrum(chunk,rate,bits,.25,ticket));
+    short.push(hann(chunk));
+    parts.push(await spectrum(chunk,rate,bits,.25,ticket,short[part]));
   }
   const [a,b,c] = full.peaks;
   const result = {full,parts,power:[],kind:'none',marks:[]};
@@ -632,6 +699,7 @@ async function inspect(samples, rate, bits, ticket) {
              parts.every(part => part.clear && Math.abs(part.peaks[0].hz-a.hz)<=.10)) {
     result.kind = 'repeat';
     result.marks = [a];
+    result.companions = await companions([...short,weighted],[...parts,full],rate,ticket);
   }
   return result;
 }
@@ -665,7 +733,7 @@ function plot(svg, values, marks, frequency) {
   const low = zoom ? mid-3 : 86, high = zoom ? mid+3 : 114;
   if (frequency) {
     values = values.slice((low-86)*10,(high-86)*10+1);
-    byId('zoom').textContent = zoom ? '看全频段' : '放大峰区';
+    byId('zoom').textContent = zoom ? '看 86–114 Hz' : '放大峰区';
     svg.setAttribute('aria-label',low+' 到 '+high+' Hz，'+byId('metric').textContent);
   }
   const x = t => left + (right-left)*(frequency ? (t-low)/(high-low) : t/6);
@@ -718,6 +786,28 @@ byId('zoom').onclick = () => {
   redraw();
 };
 
+function showCompanions(peaks) {
+  const panel = byId('companions');
+  if (!peaks) return '';
+  const title = '图外伴随峰 · 相对主峰';
+  add(panel,'h3',title);
+  const list = add(panel,'dl','');
+  const summary = [title];
+  peaks.forEach((peak,i) => {
+    const row = add(list,'div','');
+    const label = i ? '二倍频附近' : '半频附近';
+    add(row,'dt',label);
+    const value = add(row,'dd','未见匹配峰');
+    if (peak) {
+      const db = Number(peak.db.toFixed(1));
+      const sign = db>0 ? '+' : db<0 ? '−' : '';
+      value.textContent = hz(peak.hz)+' · '+sign+Math.abs(db).toFixed(1)+' dB';
+    } else value.className = 'missing';
+    summary.push(label+' '+value.textContent);
+  });
+  return summary.join('，');
+}
+
 function render(result, source) {
   const {kind,parts,marks} = result;
   let title,metric,detail,guide;
@@ -732,7 +822,7 @@ function render(result, source) {
     title = '三段主峰重复';
     metric = hz(marks[0].hz);
     detail = '三段的主峰均接近六秒估计值';
-    guide = '这段有反复出现的窄带成分。可换另一个片段对照，仍不能排除靠得更近的双峰。';
+    guide = '只列出与半频或二倍频相差不超过 0.10 Hz 的稳定峰。频率相符不能证明同源或共振。';
   } else if (kind === 'unsure') {
     title = '频谱或起伏不够一致';
     metric = '需要复核';
@@ -753,7 +843,8 @@ function render(result, source) {
     const part = parts[i];
     row.textContent = part.clear ? hz(part.peaks[0].hz) : part.peaks[0]?.hit ? '多峰待核' : '无明确候选';
   });
-  byId('spoken').textContent = [source,title,metric,detail].join('，');
+  const extra = showCompanions(result.companions);
+  byId('spoken').textContent = [source,title,metric,detail,extra,extra && guide].filter(Boolean).join('，');
   zoomed = marks.length>0;
   byId('zoom').hidden = !zoomed;
   byId('trend').setAttribute('aria-label','时间，单位秒。'+detail);
