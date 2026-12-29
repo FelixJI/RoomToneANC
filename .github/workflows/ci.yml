@@ -38,6 +38,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/web/node_modules" CHROME_BIN="$(command -v google-chrome)"
           node tests/web/browser.cjs
           node tests/web/field.cjs
+          node tests/web/hum.cjs
           if ! command -v certutil >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y libnss3-tools

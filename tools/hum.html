@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>嗡声里有几个峰？ · RoomToneANC</title>
+<style>
+:root {
+  font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #162e35; background: #f4f5ef;
+  --ink: #162e35; --soft: #506268; --teal: #00695f; --rule: #d2dcd8;
+  --paper: #fffefa; --mint: #dcf4e8; --rust: #943d20;
+}
+* {box-sizing: border-box}
+[hidden] {display: none !important}
+body {margin: 0 auto; max-width: 1230px; padding: 0 4% 2rem}
+h1,h2,h3,p,figure,dl,dd {margin: 0}
+h1 {font-size: clamp(1.65rem, 3.25vw, 2.75rem); letter-spacing: -.04em; line-height: 1.24}
+h2 {font-size: 1.26rem; line-height: 1.4}
+h3 {font-size: 1rem}
+button, select, input {font: inherit; color: inherit; accent-color: var(--teal)}
+button, select, summary, input[type=range] {cursor: pointer}
+button, select {
+  border-radius: 8px; border: 1px solid var(--rule); background: var(--paper);
+  min-height: 44px; padding: .45rem .9rem; font-weight: 600;
+}
+button:enabled:hover,select:hover {border-color: var(--teal); background-color: var(--mint)}
+button:disabled,input:disabled {opacity: .55; cursor: default}
+button[aria-pressed=true] {color: #fff; background-color: var(--ink)}
+button[aria-pressed=true]:hover {background-color: #245158}
+:focus-visible {outline: 3px solid #226aba; outline-offset: 3px}
+.bar,.intro,.fileline,.controls,.examples,.brand,figcaption {
+  display: flex; align-items: center; justify-content: space-between; gap: .65rem; flex-wrap: wrap;
+}
+.bar {padding: 1.15rem 0; border-bottom: 1px solid #c8d3d0}
+.brand {font-weight: 750; letter-spacing: -.02em}
+.brand svg {color: var(--teal)}
+.bar small,.tag {color: var(--teal); font-size: .88rem; font-weight: 650}
+.intro {margin: 1.65rem 0 1.2rem}
+.intro p {margin-top: .55rem; color: var(--soft)}
+#choose {border-color: var(--teal); color: white; background: var(--teal); padding: .72rem 1.2rem; display: flex; gap: .55rem; align-items: center}
+#choose:hover {background: #004e49}
+.examples {justify-content: flex-start; gap: .55rem; margin-bottom: 1.1rem}
+.examples span {margin-right: .35rem; font-size:.92rem; color: var(--soft)}
+.examples button {font-size: .92rem}
+#filebar,#notice {background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: .9rem 1.15rem; margin-bottom: 1rem}
+#notice[data-error=true] {color: var(--rust); border-color: #ddac96; background: #fff4eb}
+#filebar {font-size: .92rem}
+#fileinfo {font-weight: 650}
+.fileline button {border: 0; color: var(--teal); text-decoration: underline; text-underline-offset: .2em}
+.controls {margin-top: .4rem}
+.controls label {font-weight: 600}
+input[type=range] {flex: 1; min-width: 100px; height: 42px; margin: 0}
+#result {
+  display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr);
+  grid-template-areas: "graph reading" "graph parts"; gap: 1.15rem;
+}
+#result > * {border-radius: 16px; min-width: 0}
+#reading,#parts {background: var(--paper); border: 1px solid var(--rule); padding: 1.2rem 1.35rem}
+#reading {grid-area: reading}
+#reading h2 {margin-top: .5rem}
+#metric {font-size: clamp(1.75rem,3.15vw,2.8rem); color: var(--teal); font-weight: 700; line-height: 1.24; margin: .55rem 0 .35rem; letter-spacing: -.03em}
+#result[data-kind=unsure] #metric, #result[data-kind=none] #metric {color: var(--rust); font-size: 1.6rem}
+#detail {font-weight: 600}
+#guide {font-size: .92rem; margin-top: .65rem; color: var(--soft)}
+#plots {grid-area: graph; background: #123235; color: #f7fff7; padding: 1.2rem 1.35rem .9rem; display: flex; flex-direction: column; justify-content: center; gap: 1rem}
+figure + figure {padding-top: 1rem; border-top: 1px solid #335257}
+figcaption {font-size: .98rem; font-weight: 650; line-height: 1.4}
+figcaption span {color: #bfd3d2; font-weight: 400; font-size: .82rem}
+figure svg {display: block; width: 100%; margin-top: .45rem}
+#spectrum {height: 220px}
+#zoom {border-color: #74ac9e; color: #cdffed; background: transparent; padding: .2rem .65rem; font-size: .9rem}
+#zoom:hover {background: #255555}
+.scale {color: #bfd3d2; font-size: .82rem; font-weight: 400}
+#trend {margin-top: .65rem; height: 116px}
+#parts {grid-area: parts}
+#parts p {color: var(--soft); font-size: .87rem; margin-top: .65rem}
+dl {margin-top: .6rem}
+dl div {display: flex; justify-content: space-between; gap: .6rem; border-bottom: 1px solid #e1e7e2; padding: .36rem 0}
+dt {color: var(--soft)}
+dd {font-weight: 650}
+#spoken {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+footer {color: var(--soft); margin-top: 1.25rem; font-size: .9rem}
+summary {color: var(--ink); min-height: 44px; padding: .65rem 0; font-weight: 650}
+details p {margin-bottom: .65rem; max-width: 75ch}
+@media (max-width: 860px) {
+  #result {grid-template-columns: minmax(0, 1fr); grid-template-areas: "reading" "graph" "parts"; gap: .8rem}
+  #reading,#parts,#plots {padding: 1rem}
+  .intro {margin: 1.15rem 0}
+  .bar {padding: .8rem 0}
+  input[type=range] {order: 1; flex-basis: 100%}
+}
+@media (max-width: 600px) {
+  .bar {font-size: .92rem}
+  .bar small {font-size: .76rem}
+  .examples {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem}
+  .examples span,#choose {grid-column: 1/-1}
+  .examples button {font-size: .84rem; padding: .4rem .12rem}
+  #choose {width:100%; justify-content: center; margin-top: .3rem}
+  #filebar {padding: .75rem}
+  .controls label {width: 100%}
+  .fileline, .controls {gap: .3rem}
+  .fileline button {padding: .3rem}
+  .controls button {flex: 1}
+  figcaption {gap: .15rem}
+  figcaption span {width: 100%}
+  #spectrum {height: 185px}
+  #trend {height: 110px}
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><svg aria-hidden="true" width="38" height="24" viewBox="0 0 38 24"><path d="M2 12h5l3-6 4 15 5-18 5 16 4-12 3 5h5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>RoomToneANC</div>
+  <small>仅本地计算 · 不播放</small>
+</header>
+<main>
+  <div class="intro">
+    <div>
+      <h1>嗡声里有几个峰？</h1>
+      <p>看 90–110 Hz 的谱峰，再用 6 秒内的强弱起伏核对。</p>
+    </div>
+    <input type="file" id="file" accept=".wav,audio/wav" hidden>
+    <button id="choose"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11ZM3 11h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>选择本机 WAV</button>
+  </div>
+  <div class="examples" role="group" aria-label="合成示例">
+    <span>合成示例</span>
+    <button data-example="fan">93 + 94 Hz</button>
+    <button data-example="near">99.6 + 100 Hz</button>
+    <button data-example="single">单音 99.6 Hz</button>
+    <button data-example="am">93 Hz 调幅</button>
+  </div>
+  <section id="filebar" aria-label="片段和声道" hidden>
+    <div class="fileline">
+      <span id="fileinfo"></span>
+      <select id="channel" aria-label="声道"><option value="0">左声道</option><option value="1">右声道</option></select>
+      <button id="clear">清除文件</button>
+    </div>
+    <div class="controls">
+      <label for="position" id="span"></label>
+      <button id="prev">前 6 秒</button>
+      <input id="position" type="range" min="0" step="1" value="0" aria-label="片段起点">
+      <button id="next">后 6 秒</button>
+    </div>
+  </section>
+  <div role="status" aria-live="polite" aria-atomic="true"><p id="notice" hidden></p><span id="spoken"></span></div>
+  <section id="result" aria-label="六秒分析" hidden>
+    <section id="reading">
+      <div class="tag" id="source"></div>
+      <h2 id="verdict"></h2>
+      <p id="metric"></p><p id="detail"></p><p id="guide"></p>
+    </section>
+    <div id="plots">
+      <figure>
+        <figcaption>六秒频谱 · Hz <button id="zoom" hidden>看全频段</button></figcaption>
+        <p class="scale">相对幅度 · 图中最高点为 0 dB</p>
+        <svg id="spectrum" role="img" aria-label="86 到 114 Hz 的相对频谱"></svg>
+      </figure>
+      <figure>
+        <figcaption>强弱变化 · 秒 <span>窄带相对功率 · 每 0.1 秒一个点</span></figcaption>
+        <svg id="trend" role="img" aria-label="所选六秒内的窄带功率起伏"></svg>
+      </figure>
+    </div>
+    <aside id="parts">
+      <h3>分成三段看</h3>
+      <dl>
+        <div><dt>前 2 秒</dt><dd></dd></div>
+        <div><dt>中间 2 秒</dt><dd></dd></div>
+        <div><dt>后 2 秒</dt><dd></dd></div>
+      </dl>
+      <p>短窗里相邻峰可能合在一起。单看这三行，不能确认只有一个频率。</p>
+    </aside>
+  </section>
+</main>
+<footer>
+  <p>示例只用合成数据。文件不上传、不保存，不使用麦克风。读数不能确定噪声来源、房间共振或降噪效果。</p>
+  <details>
+    <summary>支持哪些文件？如何判断读数？</summary>
+    <p>请选有权使用的本地 RIFF/WAVE 文件，至少 6 秒，16 或 24 位整数 PCM，单声道或立体声。支持 8、12、16、22.05、24、32、44.1 和 48 kHz。立体声默认只看左声道，切换后可单独看右声道。</p>
+    <p>频谱浅色底纹标出 90–110 Hz。时间从所选片段开头算起。图的高度按本段信号归一化，不能比较不同文件的音量。录音的采样时钟、自动增益和削波都可能影响结果，读数不是声压级。</p>
+    <p>六秒频谱用 Hann 窗，格点间距 0.1 Hz。峰位是插值估计，显示的小数位不代表精度。仅在两峰间隔约 0.37–2.1 Hz 且功率起伏也吻合时给出周期。更近的双峰可能无法分开。</p>
+    <p>例如 93 和 94 Hz 相差 1 Hz，约每秒增强一次。99.6 和 100 Hz 相差 0.4 Hz，约每 2.5 秒增强一次。单一信号的调幅也能产生多条谱线。保持静音，不要据此启用输出或调整校准。</p>
+  </details>
+</footer>
+<script>
+'use strict';
+
+// Walk chunk boundaries without loading metadata or the entire recording.
+const formats = new Set([8000,12000,16000,22050,24000,32000,44100,48000]);
+const unsupported = '请选 16 或 24 位整数 PCM WAV，单声道或立体声，采样率见下方说明。';
+const incomplete = '文件不完整或帧信息不一致。请换一份完整的 PCM WAV。';
+class InputError extends Error {}
+let revision = 0;
+
+async function read(file, offset, count, ticket) {
+  if (ticket !== revision) throw new Error();
+  if (offset + count > file.size) throw new InputError(incomplete);
+  const buffer = await file.slice(offset,offset + count).arrayBuffer();
+  if (ticket !== revision) throw new Error();
+  if (buffer.byteLength !== count) throw new InputError(incomplete);
+  return new DataView(buffer);
+}
+
+function format(view) {
+  const tag = view.getUint16(0,true);
+  const channels = view.getUint16(2,true), rate = view.getUint32(4,true);
+  const frame = view.getUint16(12,true), bits = view.getUint16(14,true);
+  if (![1,2].includes(channels) || !formats.has(rate) || ![16,24].includes(bits))
+    throw new InputError(unsupported);
+  if (tag === 0xfffe && view.byteLength === 40) {
+    // Only full-width PCM, with the standard mono or left/right assignment.
+    const pcm = [1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113];
+    const mask = view.getUint32(20,true);
+    if (view.getUint16(16,true) !== 22 || view.getUint16(18,true) !== bits ||
+        (mask && mask !== (channels === 1 ? 4 : 3)) ||
+        pcm.some((byte,i) => view.getUint8(24+i) !== byte)) throw new InputError(unsupported);
+  } else if (tag !== 1 || (view.byteLength !== 16 &&
+             !(view.byteLength === 18 && view.getUint16(16,true) === 0))) {
+    throw new InputError(unsupported);
+  }
+  if (frame !== channels*bits/8 || view.getUint32(8,true) !== rate*frame)
+    throw new InputError(incomplete);
+  return {channels, rate, frame, bits};
+}
+
+async function parse(file, ticket) {
+  const header = await read(file,0,12,ticket);
+  // FOURCC identifiers are read in display order. Numeric fields are little-endian.
+  if (header.getUint32(0) !== 0x52494646 || header.getUint32(8) !== 0x57415645)
+    throw new InputError(unsupported);
+  if (header.getUint32(4,true) + 8 !== file.size) throw new InputError(incomplete);
+  let info, offset, frames, count = 0;
+  for (let pos = 12; pos < file.size;) {
+    if (++count > 128) throw new InputError('文件区块过多。请选结构简单的 PCM WAV。');
+    const chunk = await read(file,pos,8,ticket);
+    const id = chunk.getUint32(0), size = chunk.getUint32(4,true);
+    pos += 8;
+    const end = pos + size + size%2;
+    if (end > file.size) throw new InputError(incomplete);
+    if (id === 0x666d7420) { // fmt
+      if (info || ![16,18,40].includes(size)) throw new InputError(unsupported);
+      info = format(await read(file,pos,size,ticket));
+    } else if (id === 0x64617461) { // data
+      if (!info || offset !== undefined || size%info.frame) throw new InputError(incomplete);
+      offset = pos;
+      frames = size/info.frame;
+    }
+    pos = end;
+  }
+  if (offset === undefined) throw new InputError(incomplete);
+  if (frames < 6*info.rate) throw new InputError('片段不足 6 秒。请选一段至少 6 秒的完整文件。');
+  return {...info,file,offset,frames};
+}
+
+async function excerpt(info, start, channel, ticket) {
+  const {file,offset,frame,bits,rate} = info;
+  const raw = await read(file,offset + start*frame,6*rate*frame,ticket);
+  const samples = new Float64Array(6*rate);
+  const scale = 2**(bits-1);
+  for (let i=0, p=channel*bits/8; i<samples.length; ++i,p+=frame) {
+    const n = bits === 16 ? raw.getInt16(p,true) : raw.getInt8(p+2)*65536 + raw.getUint16(p,true);
+    if (n === -scale || n === scale-1)
+      throw new InputError('所选声道触及满量程，可能削波。请换一个片段或声道。');
+    samples[i] = n/scale;
+  }
+  return samples;
+}
+
+function example(name, rate) {
+  const samples = new Float64Array(6*rate);
+  for (let i=0; i<samples.length; ++i) {
+    const t = 2*Math.PI*i/rate;
+    if (name === 'am') samples[i] = .1*(1 + .8*Math.cos(t))*Math.cos(93*t);
+    if (name === 'single') samples[i] = .1*Math.cos(99.6*t);
+    if (name === 'fan') samples[i] = .1*(Math.cos(93*t) + Math.cos(94*t));
+    if (name === 'near') samples[i] = .1*(Math.cos(99.6*t) + Math.cos(100*t));
+  }
+  return samples;
+}
+
+// Evaluate the raw samples directly. A 0.1 Hz grid is not a resolution guarantee.
+function tonePower(windowed, rate, hz) {
+  const factor = 2*Math.cos(2*Math.PI*hz/rate);
+  let a = 0, b = 0;
+  for (let i=0; i<windowed.length; ++i) {
+    const next = windowed[i] + factor*a - b;
+    b = a;
+    a = next;
+  }
+  return Math.max(0, (a*a + b*b - factor*a*b)*16/(windowed.length**2));
+}
+
+function hann(samples) {
+  const w = new Float64Array(samples.length);
+  for (let i=0; i<w.length; ++i)
+    w[i] = samples[i]*(.5 - .5*Math.cos(2*Math.PI*i/w.length));
+  return w;
+}
+
+async function spectrum(samples, rate, bits, step, ticket) {
+  let energy = 0;
+  for (const x of samples) energy += x*x;
+  const weighted = hann(samples), power = [];
+  let last = performance.now();
+  for (let i=0; i<=Math.round(28/step); ++i) {
+    if (performance.now() - last > 28) {
+      await new Promise(resolve => setTimeout(resolve,0));
+      if (ticket !== revision) throw new Error();
+      last = performance.now();
+    }
+    power.push(tonePower(weighted,rate,86+i*step));
+  }
+  const floor = Math.max(4*(2**(1-bits))**2, .0002*energy/samples.length,
+    16*power.slice().sort((a,b) => a-b)[Math.floor(power.length/2)]);
+  const peaks = [];
+  // A one-sided maximum at the scan boundary competes for rank, but
+  // cannot be interpolated or become a target. Match the tie rule below.
+  const lastBin = power.length-1;
+  if (power[0]>1e-16 && power[0]>=power[1])
+    peaks.push({hz:86,power:power[0],hit:false});
+  if (power[lastBin]>1e-16 && power[lastBin]>power[lastBin-1])
+    peaks.push({hz:114,power:power[lastBin],hit:false});
+  for (let k=1; k+1<power.length; ++k) {
+    if (power[k] <= 1e-16 || power[k] <= power[k-1] || power[k] < power[k+1]) continue;
+    const l = Math.log(power[k-1]+1e-28), m = Math.log(power[k]), r = Math.log(power[k+1]+1e-28);
+    const d = .5*(l-r)/(l+r-2*m);
+    const hz = 86+(k+d)*step;
+    const label = Math.round(hz*100);
+    peaks.push({hz, power:power[k], hit:label>=9000 && label<=11000 && power[k]>floor});
+  }
+  peaks.sort((a,b) => b.power-a.power);
+  const [first,second] = peaks;
+  const clear = first?.hit && (!second || second.power < .25*first.power);
+  return {power, peaks, clear, visible:power.some(value => value>floor)};
+}
+
+// Fit power = level + a*cos + b*sin independently of the spectral gap.
+// Centered times make the sine orthogonal to the constant and cosine.
+function cycle(power) {
+  const n = power.length;
+  const mean = power.reduce((sum,x) => sum+x,0)/n;
+  const spread = power.reduce((sum,x) => sum+(x-mean)**2,0);
+  const variation = Math.sqrt(spread/n)/mean;
+  if (!(variation > .0001)) return {variation};
+  let best = {variation, explained:0};
+  for (let k=72; k<=424; ++k) {
+    const hz = k/200;
+    let sum=0, cc=0, ss=0, cx=0, sx=0;
+    for (let i=0; i<n; ++i) {
+      const phase = 2*Math.PI*hz*(i-(n-1)/2)/10;
+      const c = Math.cos(phase), s = Math.sin(phase);
+      sum+=c; cc+=c*c; ss+=s*s;
+      cx+=c*(power[i]-mean); sx+=s*(power[i]-mean);
+    }
+    const a = cx/(cc-sum*sum/n), b = sx/ss, level = mean-a*sum/n;
+    const explained = (a*cx+b*sx)/spread;
+    if (level>0 && explained>best.explained)
+      best = {variation,hz,explained,depth:Math.hypot(a,b)/level};
+  }
+  return best;
+}
+
+async function inspect(samples, rate, bits, ticket) {
+  const full = await spectrum(samples,rate,bits,.1,ticket);
+  const parts = [];
+  for (let part=0; part<3; ++part) {
+    const chunk = samples.subarray(part*2*rate,(part+1)*2*rate);
+    parts.push(await spectrum(chunk,rate,bits,.25,ticket));
+  }
+  const [a,b,c] = full.peaks;
+  const result = {full,parts,power:[],kind:'none',marks:[]};
+  if (!a?.hit) return result;
+  const n = rate/10;
+  for (let i=0; i<60; ++i) {
+    const w = hann(samples.subarray(i*n,(i+1)*n));
+    result.power.push(tonePower(w,rate,a.hz));
+  }
+  const fit = cycle(result.power);
+  result.kind = 'unsure';
+  if (b?.hit && b.power>=a.power*.25 && (!c || c.power<a.power*.08)) {
+    const gap = Math.abs(a.hz-b.hz);
+    if (gap>=.37 && gap<=2.1 && fit.hz>=.37 && fit.hz<=2.1 && Math.abs(fit.hz-gap)<=.055 &&
+        fit.explained>=.75 && fit.depth>=.4 && fit.depth<=1.15) {
+      result.kind = 'pair';
+      result.marks = [a,b].sort((x,y) => x.hz-y.hz);
+      result.period = 1/fit.hz;
+    }
+  } else if ((!b || b.power<a.power*.08) && fit.variation<.30 &&
+             parts.every(part => part.clear && Math.abs(part.peaks[0].hz-a.hz)<=.10)) {
+    result.kind = 'repeat';
+    result.marks = [a];
+  }
+  return result;
+}
+
+// The two plots have independent vertical scales. Keep tick labels at a
+// readable size and separate callouts even when the lines are 0.4 Hz apart.
+const byId = id => document.getElementById(id);
+const hz = x => x.toFixed(2)+' Hz';
+let displayed = null, zoomed = false;
+
+function plot(svg, values, marks, frequency) {
+  const width = svg.clientWidth, height = svg.clientHeight;
+  if (!width || !height) return;
+  svg.replaceChildren();
+  svg.setAttribute('viewBox','0 0 '+width+' '+height);
+  function add(kind, attrs, label) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg',kind);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    if (label !== undefined) node.textContent = label;
+    svg.append(node);
+  }
+  function text(x,y,label,anchor='middle',color='#c7dcda') {
+    add('text',{x,y,'text-anchor':anchor,fill:color,'font-size':12},label);
+  }
+  const left=39, right=width-12, top=frequency?34:12, bottom=height-23;
+  const zoom = frequency && zoomed;
+  const mid = zoom ? Math.round((marks[0].hz+marks[marks.length-1].hz)/2) : 100;
+  const low = zoom ? mid-3 : 86, high = zoom ? mid+3 : 114;
+  if (frequency) {
+    values = values.slice((low-86)*10,(high-86)*10+1);
+    byId('zoom').textContent = zoom ? '看全频段' : '放大峰区';
+    svg.setAttribute('aria-label',low+' 到 '+high+' Hz，'+byId('metric').textContent);
+  }
+  const x = t => left + (right-left)*(frequency ? (t-low)/(high-low) : t/6);
+  const y = t => bottom - (bottom-top)*t;
+  const ink = frequency ? '#6ae9c2' : '#ffc683';
+  if (frequency) {
+    const from = x(Math.max(low,90)), to = x(Math.min(high,110));
+    add('rect',{x:from,y:top,width:to-from,height:bottom-top,fill:'#1a4041'});
+  }
+  const ticks = zoom ? Array.from({length:7},(_,i) => low+i) :
+    frequency ? [90,95,100,105,110] : [0,1,2,3,4,5,6];
+  for (const v of ticks) {
+    add('line',{x1:x(v),x2:x(v),y1:top,y2:bottom,stroke:'#336060'});
+    text(x(v),height-5,v);
+  }
+  for (const v of frequency ? [0,1/3,2/3,1] : [0,.5,1]) {
+    add('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'#386060'});
+    text(left-6,y(v)+4,frequency ? Math.round(60*(v-1)) : 100*v+'%','end');
+  }
+  const max = Math.max(...values);
+  if (!(max>0)) {
+    text((left+right)/2,(top+bottom)/2-7,frequency?'没有明显谱线':'缺少可跟踪的频率');
+    return;
+  }
+  const level = p => frequency ? Math.max(0,1+Math.log10(Math.max(1e-6,p/max))/6) : p/max;
+  const points = values.map((p,i) => [x(frequency?low+i/10:(i+.5)/10),y(level(p))]);
+  const trace = 'M'+points.map(([u,v]) => u.toFixed(2)+' '+v.toFixed(2)).join(' L');
+  add('path',{d:trace+' V'+bottom+' H'+points[0][0]+' Z',fill:ink,opacity:.12});
+  add('path',{d:trace,fill:'none',stroke:ink,'stroke-width':2,'stroke-linejoin':'round'});
+  for (const [i,mark] of marks.entries()) {
+    const u=x(mark.hz), v=y(level(mark.power));
+    const label = marks.length===1 ? u : u+(i===0?-34:34);
+    const center = Math.max(39,Math.min(width-40,label));
+    add('path',{d:'M'+u+' '+v+' V'+(top-4)+' L'+center+' 19',stroke:ink,fill:'none'});
+    add('circle',{cx:u,cy:v,r:3.2,fill:ink});
+    text(center,14,mark.hz.toFixed(2),'middle',ink);
+  }
+}
+
+function redraw() {
+  if (!displayed) return;
+  plot(byId('spectrum'),displayed.full.visible?displayed.full.power:[],displayed.marks,true);
+  plot(byId('trend'),displayed.power,[],false);
+}
+window.addEventListener('resize',redraw);
+byId('zoom').onclick = () => {
+  zoomed = !zoomed;
+  redraw();
+};
+
+function render(result, source) {
+  const {kind,parts,marks} = result;
+  let title,metric,detail,guide;
+  if (kind === 'pair') {
+    const [low,high] = marks;
+    title = '双峰与起伏吻合';
+    metric = low.hz.toFixed(2)+' / '+hz(high.hz);
+    detail = '相差 '+hz(high.hz-low.hz)+' · 约 '+result.period.toFixed(2)+' 秒一轮';
+    guide = '两处谱峰的间隔与功率起伏一致。一个调制信号也能产生多条谱线，不能据此判断设备数量。';
+  } else if (kind === 'repeat') {
+    title = '三段主峰重复';
+    metric = hz(marks[0].hz);
+    detail = '三段的主峰均接近六秒估计值';
+    guide = '这段有反复出现的窄带成分。可换另一个片段对照，仍不能排除靠得更近的双峰。';
+  } else if (kind === 'unsure') {
+    title = '频谱或起伏不够一致';
+    metric = '需要复核';
+    detail = '暂不给出单音或双峰周期';
+    guide = '调幅、变频或声音中断都可能造成这种结果。请换一段嗡声持续的片段，或切换声道。';
+  } else {
+    title = '未找到明确的目标峰';
+    metric = '证据不足';
+    detail = '最强谱峰未同时满足频段和强度条件';
+    guide = '不代表没有嗡声。可检查声道和时间范围，不要通过提高音量来强行获取读数。';
+  }
+  byId('source').textContent = source;
+  byId('verdict').textContent = title;
+  byId('metric').textContent = metric;
+  byId('detail').textContent = detail;
+  byId('guide').textContent = guide;
+  document.querySelectorAll('#parts dd').forEach((row,i) => {
+    const part = parts[i];
+    row.textContent = part.clear ? hz(part.peaks[0].hz) : part.peaks[0]?.hit ? '多峰待核' : '无明确候选';
+  });
+  byId('spoken').textContent = [source,title,metric,detail].join('，');
+  zoomed = marks.length>0;
+  byId('zoom').hidden = !zoomed;
+  byId('trend').setAttribute('aria-label','时间，单位秒。'+detail);
+  byId('result').dataset.kind = kind;
+  byId('result').hidden = false;
+  byId('notice').hidden = true;
+  byId('notice').textContent = '';
+  displayed = result;
+  redraw();
+}
+
+const examples = [...document.querySelectorAll('[data-example]')];
+const position = byId('position'), channel = byId('channel');
+let currentFile = null;
+
+function notice(message, failed=false) {
+  displayed = null;
+  byId('result').hidden = true;
+  delete byId('result').dataset.kind;
+  for (const el of document.querySelectorAll('#reading > *, #parts dd, #plots svg')) {
+    el.replaceChildren();
+    el.removeAttribute('aria-label');
+  }
+  byId('spoken').textContent = '';
+  byId('notice').dataset.error = failed;
+  byId('notice').textContent = message;
+  byId('notice').hidden = false;
+}
+
+function discardFile() {
+  currentFile = null;
+  byId('filebar').hidden = true;
+  byId('fileinfo').textContent = byId('span').textContent = '';
+  position.removeAttribute('aria-valuetext');
+  position.max = 0;
+  byId('file').value = '';
+  channel.value = '0';
+  position.value = '0';
+}
+
+function updateRange() {
+  const {frames,rate} = currentFile;
+  const last = frames-6*rate;
+  const max = Math.ceil(last*10/rate);
+  position.max = max;
+  position.hidden = byId('prev').hidden = byId('next').hidden = max===0;
+  byId('prev').disabled = position.valueAsNumber===0;
+  byId('next').disabled = position.valueAsNumber===max;
+  const start = Math.min(last,position.valueAsNumber*rate/10);
+  const decimals = (start*1000)%rate ? 5 : 3;
+  const time = (start/rate).toFixed(decimals)+' – '+(start/rate+6).toFixed(decimals)+' 秒';
+  byId('span').textContent = time;
+  position.setAttribute('aria-valuetext',time);
+  return start;
+}
+
+// Only the latest selection can publish a reading or an error.
+async function show({file,demo} = {}) {
+  const ticket = ++revision;
+  if (file || demo) discardFile();
+  for (const button of examples)
+    button.setAttribute('aria-pressed',button.dataset.example===demo);
+  notice('正在计算 6 秒片段…');
+  try {
+    let rate=16000, bits=16, source, samples;
+    if (demo) {
+      source = '合成示例 · 6 秒';
+      samples = example(demo,rate);
+    } else {
+      if (file) {
+        const info = await parse(file,ticket);
+        if (ticket !== revision) return;
+        currentFile = info;
+        byId('fileinfo').textContent = (info.rate/1000)+' kHz · '+info.bits+' 位 · '+
+          (info.channels===1?'单声道':'立体声');
+        channel.hidden = info.channels===1;
+        byId('filebar').hidden = false;
+      }
+      const start = updateRange();
+      const index = Number(channel.value);
+      rate = currentFile.rate;
+      bits = currentFile.bits;
+      source = '本机片段 · '+(currentFile.channels===1?'单声道':index?'右声道':'左声道');
+      samples = await excerpt(currentFile,start,index,ticket);
+    }
+    if (ticket !== revision) return;
+    const result = await inspect(samples,rate,bits,ticket);
+    if (ticket === revision) render(result,source);
+  } catch (error) {
+    if (ticket !== revision) return;
+    notice(error instanceof InputError ? error.message : '无法读取或分析这个片段。请重新选择本机 WAV。',true);
+  }
+}
+
+for (const button of examples)
+  button.onclick = () => show({demo:button.dataset.example});
+byId('choose').onclick = () => byId('file').click();
+byId('file').onchange = event => {
+  const file = event.target.files[0];
+  if (file) show({file});
+};
+byId('clear').onclick = () => {
+  ++revision;
+  discardFile();
+  notice('已清除文件。可以选择新的 WAV 或合成示例。');
+  byId('choose').focus();
+};
+channel.onchange = position.oninput = () => { if (currentFile) show(); };
+function move(delta) {
+  position.valueAsNumber += delta;
+  show();
+}
+byId('prev').onclick = () => move(-60);
+byId('next').onclick = () => move(60);
+show({demo:'fan'});
+</script>
+</body>
+</html>
