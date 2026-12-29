@@ -6,6 +6,9 @@ from . import resonance as replay
 
 
 BLOCK_SAMPLES = 128
+WINDOW_BLOCKS = 10
+MIN_EXCITATION = 1.e-6
+PROJECTION_ALLOWANCE = 1 + 1.e-8
 RAMP_BLOCKS = 2 * replay.BLOCKS_PER_SECOND
 SLEW = .01
 REPORTS = tuple(k for k in range(replay.EARLIEST_ENABLE_END, replay.END+1) if replay._control_report(k))
@@ -76,13 +79,14 @@ class _Drive(NamedTuple):
     gain: float
     excitation: float
     commands: dict
+    windows: tuple
 
 
 def _projection_energy(hz, enabled, segments):
     """Exact real sinusoid fit per window from the piecewise constant IQ prediction."""
     omega = 2*math.pi*hz / (replay.BLOCKS_PER_SECOND*BLOCK_SAMPLES)
     origin = (enabled-replay.VERIFICATION_END)*BLOCK_SAMPLES
-    size = 10*BLOCK_SAMPLES
+    size = WINDOW_BLOCKS*BLOCK_SAMPLES
     finish = RAMP_BLOCKS*BLOCK_SAMPLES
 
     def image(start, n):
@@ -98,12 +102,12 @@ def _projection_energy(hz, enabled, segments):
             length = min(stop, (index+1)*size) - start
             sums[index] += length*value + image(start, length)*value.conjugate()
             start += length
-    energy = 0.
+    energy = []
     for i, total in enumerate(sums):
         mirror = image(i*size, size)
         fit = (size*total - mirror*total.conjugate()) / (size**2 - abs(mirror)**2)
-        energy += abs(fit)**2
-    return energy
+        energy.append(abs(fit)**2)
+    return tuple(energy)
 
 
 def _drive(row, fields, active):
@@ -114,7 +118,7 @@ def _drive(row, fields, active):
     gain = replay._number(scale, .2, 4)
     excitation = float(power)
     if (abs(hz-row["hz"]) > .05 + 110*math.ulp(1.) or
-            not math.isfinite(excitation) or excitation <= 1.e-6):
+            not math.isfinite(excitation) or excitation <= MIN_EXCITATION):
         raise ValueError
     segments, changes = [], {}
     previous = 0j
@@ -145,10 +149,11 @@ def _drive(row, fields, active):
         commands[k] = command
     # |x| <= |p|. Allow for roundoff between the sample-by-sample C++
     # oscillator and the closed form, never for missing excitation.
-    available = _projection_energy(hz, enabled, segments)
-    if available <= 1.e-6 or excitation > available*(1 + 1.e-8):
+    windows = _projection_energy(hz, enabled, segments)
+    available = sum(windows)
+    if available <= MIN_EXCITATION or excitation > available*PROJECTION_ALLOWANCE:
         raise ValueError
-    return _Drive(hz, gain, excitation, commands)
+    return _Drive(hz, gain, excitation, commands, windows)
 
 
 def _stop(side, enabled):
@@ -264,6 +269,18 @@ def validate(row, changes, fields):
     return (a, b), drive
 
 
+def _shared_energy(drive, peer, decision, common):
+    # Already completed windows have identical x. Only later windows,
+    # including any straddling the event, can add to the difference.
+    # A weak fit also completed all windows and has a known upper bound.
+    if not drive or (not peer and decision != "weak_drive"):
+        return
+    ceiling = peer.excitation if peer else MIN_EXCITATION
+    remaining = sum(drive.windows[common:])
+    if drive.excitation > ceiling + remaining*PROJECTION_ALLOWANCE:
+        raise ValueError
+
+
 def check_scenarios(records):
     # Same generated path, seed, return and background. Only the event
     # and its start time vary. Compare every shared prefix, in either order.
@@ -293,6 +310,9 @@ def check_scenarios(records):
                         command != previous.commands.get(k)
                         for k, command in drive.commands.items() if k <= event)):
                     raise ValueError
+                common = (event - enabled) // WINDOW_BLOCKS
+                _shared_energy(drive, previous, other["decision"], common)
+                _shared_energy(previous, drive, row["decision"], common)
                 # RampEcho.begin uses only the preceding listening blocks,
                 # even when the first disturbed block also enables control.
                 if (enabled + RAMP_BLOCKS <= event or

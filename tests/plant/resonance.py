@@ -625,6 +625,34 @@ class InvalidReply(unittest.TestCase):
                 with self.subTest(reverse=reverse, commands=commands), self.assertRaises(bench.Refused):
                     compare(reverse, peak, commands, reported)
 
+    def test_complete_fit_must_agree_on_shared_window_energy(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        steady, event = ("steady", plan, 16, 0), ("startup", plan[:-1] + (7,), 8, 0)
+
+        def compare(reverse, total, other, enabled=1164):
+            start = (1177-enabled)*128 + 37
+            base = f"1 {enabled} inactive 0 lost_lock 1614 1177 437 .0004 - supported 150 -1 20 20"
+
+            def reply(value):
+                reason = f"trend:93,1,{value}:{start},.0004,0" if value else "weak_drive"
+                return base.replace("inactive", reason)
+
+            records = [(steady, base, reply(total)), (event, base, reply(other))]
+            self.compare_replies(records[::-1] if reverse else records)
+
+        # At block 1289, 12 whole windows are shared. The event can
+        # change the straddling window and the 12 that follow it.
+        for reverse in (True, False):
+            compare(reverse, 3.6e-6, 3.6e-6)
+            compare(reverse, 3.6e-6, 1.52e-6)
+            compare(reverse, 3.08e-6, None)
+            # Enable at 1169 places the event exactly on a window edge.
+            compare(reverse, 3.6e-6, 1.52e-6, 1169)
+            for total, other in ((3.6e-6, 1.2e-6), (3.6e-6, None),
+                                 (3.6e-6, 1.51999e-6), (3.08001e-6, None)):
+                with self.subTest(reverse=reverse, total=total, other=other), self.assertRaises(bench.Refused):
+                    compare(reverse, total, other)
+
     def test_calibration_and_listening_precede_their_boundary_blocks(self):
         pure, quiet = list(ramp._trials("93.000", False))[:2]
         reject = "0 0 inactive 0 weak_path 110 0 0 0 - incomplete 0 0 0 0"
