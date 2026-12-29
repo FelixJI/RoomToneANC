@@ -158,7 +158,7 @@ async function replay(browser,width) {
   checkPeaks(r,93);
   assert.match(r.source,/左声道/);
   assert.equal(r.span,'0.000 – 6.000 秒');
-  assert.equal(await page.locator('[aria-pressed=true]').count(),0);
+  assert.equal(await page.locator('[data-example][aria-pressed=true]').count(),0);
   assert(await page.isDisabled('#prev'));
   // Do not read JUNK contents, the second half or a complete copy of the file.
   const pcm = stereo.indexOf('data')+8;
@@ -316,6 +316,146 @@ async function replay(browser,width) {
       assert(await page.isHidden('#filebar'));
     }
   }
+  // The same recording can get quieter in the chosen band and louder overall.
+  await activate('#powerMode');
+  async function comparison() {
+    await page.locator('#comparison:not([hidden]), #notice[data-error=true]:not([hidden])').waitFor();
+    const result = await page.evaluate(() => ({
+      labels:[...document.querySelectorAll('#comparison h3')].map(e=>e.textContent),
+      changes:[...document.querySelectorAll('#comparison strong')].map(e=>e.textContent),
+      rows:[...document.querySelectorAll('#comparison tr')].slice(1).map(row=>
+        [...row.querySelectorAll('td')].map(e=>e.textContent)),
+      visible:!document.querySelector('#comparison').hidden,
+      message:document.querySelector('#notice').textContent,
+      spoken:document.querySelector('#spoken').textContent,
+      warnings:document.querySelector('#warnings').textContent,
+      overflow:document.documentElement.scrollWidth>innerWidth,
+      private:document.body.textContent.includes('private-sample.wav')
+    }));
+    assert(!result.overflow && !result.private);
+    assert.deepEqual(errors,[]);
+    return result;
+  }
+  const compare = async () => { await activate('#compare'); return comparison(); };
+  function changes(result,first,second) {
+    assert(result.visible,JSON.stringify(result));
+    assert.deepEqual(result.changes,[first,second]);
+    for (const item of [first,second,...result.labels])
+      assert(result.spoken.includes(item),result.spoken);
+  }
+  function refused(result,pattern) {
+    assert(!result.visible);
+    assert.match(result.message,pattern);
+    assert.deepEqual([result.rows,result.spoken],[[],'']);
+  }
+  changes(await comparison(),'+6.02 dB','−4.22 dB');
+  await activate('[data-power="both"]');
+  changes(await comparison(),'+6.02 dB','+5.31 dB');
+  await activate('[data-power="drift"]');
+  const drift = await comparison();
+  changes(drift,'+3.98 dB','+3.98 dB');
+  assert.match(drift.warnings,/前后.*6\.02 dB/);
+  assert(drift.spoken.includes(drift.warnings));
+  // Left has a full-scale frame only in the gap. Right clips at the very end.
+  const rate = 8000, frames = rate*20;
+  const long = wave((t,ch) => {
+    if ((t>=20 && t<21) || (ch && t>=61-1/rate)) return 1;
+    const middle = t>=21 && t<41;
+    return (middle ? .5 : 1)*sine(93,t)+(middle?1.6:.25)*sine(140,t,.31);
+  },{rate,bits:24,channels:2,seconds:61});
+  const start = long.indexOf('data')+8;
+  await page.evaluate(()=>{window.reads=[];});
+  await choose(long);
+  await page.locator('#powerForm:visible').waitFor();
+  const chunks = () => page.evaluate(()=>window.reads.filter(([a,b])=>b-a>10000));
+  assert.deepEqual(await chunks(),[]);
+  for (const value of ['','89.999','110.001']) {
+    await page.fill('#center',value);
+    refused(await compare(),/90.*110/);
+  }
+  await page.fill('#center','93');
+  await page.fill('#mid','19.9');
+  refused(await compare(),/重叠/);
+  await page.fill('#mid','21');
+  await page.fill('#post','41.1');
+  refused(await compare(),/长度|超出/);
+  assert.deepEqual(await chunks(),[]);
+  await page.fill('#post','41');
+  const local = await compare();
+  changes(local,'+6.02 dB','−4.22 dB');
+  assert.match(local.spoken,/左声道.*升高/);
+  assert.match(local.spoken,/不能据此判断降噪/);
+  assert.deepEqual(await chunks(),[0,21,41].map(t=>[start+t*rate*6,start+(t*rate+frames)*6]));
+  assert.equal(local.rows.length,4);
+  const expected = [[.005,.0053125],[.00125,.01405],[.005,.0053125],[.005,.0053125]];
+  local.rows.forEach((row,i) => {
+    assert.equal(row.length,2);
+    row.forEach((value,j)=>assert(Math.abs(Number(value)/expected[i][j]-1)<.0001,value));
+    assert(Number(row[0])<=Number(row[1]));
+  });
+  await page.selectOption('#channel','1');
+  assert(await page.isHidden('#comparison'));
+  assert.equal(await page.textContent('#spoken'),'');
+  refused(await compare(),/第 3 段.*41 秒.*削波/);
+  await page.selectOption('#channel','0');
+  await activate('#toneMode');
+  assert.equal((await reading()).kind,'repeat');
+  await activate('#powerMode');
+  assert.equal(await page.inputValue('#post'),'41');
+  assert(await page.isHidden('#comparison'));
+
+  if (!mobile) {
+    const actual = async (buffer,center='93') => {
+      await choose(buffer);
+      await page.locator('#powerForm:visible').waitFor();
+      await page.fill('#center',center);
+      return compare();
+    };
+    await choose(wave(t=>sine(93,t),{rate,seconds:60-1/rate}));
+    refused(await comparison(),/60 秒/);
+    await activate('#toneMode');
+    checkPeaks(await reading(),93);
+    await activate('#powerMode');
+    const impulse = wave(t=>t%20===10 ? .5 : 0,{rate,bits:24,seconds:60});
+    const flat = await actual(impulse,'93.051');
+    assert.equal(flat.rows.length,4);
+    for (const row of flat.rows.slice(0,3)) {
+      for (const [j,bandwidth] of [2,120].entries())
+        assert(Math.abs(Number(row[j])*27*rate*rate/bandwidth-1)<.0001);
+    }
+    const floor = await actual(wave(t=>sine(140,t)*(t>=20&&t<40?2:1),
+      {rate,seconds:60}));
+    changes(floor,'暂不比较','−6.02 dB');
+    assert.match(floor.spoken,/升高/);
+    const silence = await actual(wave(t=>t<40?0:.02,{rate,seconds:60}));
+    changes(silence,'暂不比较','暂不比较');
+    assert.doesNotMatch(JSON.stringify(silence),/NaN|Infinity/);
+    // If folded to 8 kHz without filtering, this strong tone would land at 93 Hz.
+    const high = await actual(wave(t=>sine(7907,t),{rate:16000,bits:24,seconds:60}));
+    changes(high,'暂不比较','暂不比较');
+    const edge = await actual(wave(t=>sine(t>=20&&t<40?91.875:92.125,t),{rate,seconds:60}));
+    assert.match(edge.warnings,/边缘/);
+    assert.equal(edge.changes[1],'0.00 dB');
+    assert(Math.abs(parseFloat(edge.changes[0])-5.92)<.06);
+    for (const [selector,value] of [['#center','110'],['#pre','0.1']]) {
+      await page.evaluate(()=>{window.pauseRead=true;});
+      await activate('#compare');
+      await page.locator('html[data-pending]').waitFor();
+      await page.fill(selector,value);
+      await page.evaluate(async fail=>{
+        window.finishRead(fail);
+        await new Promise(requestAnimationFrame);
+      },selector==='#pre');
+      assert(await page.isHidden('#comparison'));
+      assert.equal(await page.textContent('#spoken'),'');
+      assert.equal(await page.getAttribute('#notice','data-error'),'false');
+    }
+  }
+  await activate('#clear');
+  assert.equal(await page.textContent('#spoken'),'');
+  await activate('#toneMode');
+  checkPeaks(await reading(),93,94);
+
   assert.deepEqual(errors,[]);
   await page.close();
 }

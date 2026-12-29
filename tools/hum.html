@@ -85,6 +85,51 @@ dd {font-weight: 650}
 footer {color: var(--soft); margin-top: 1.25rem; font-size: .9rem}
 summary {color: var(--ink); min-height: 44px; padding: .65rem 0; font-weight: 650}
 details p {margin-bottom: .65rem; max-width: 75ch}
+#modes {display: flex; gap: .25rem; background: #e3ebe5; border-radius: 11px; padding: .22rem}
+#modes button {border-color: transparent; flex: 1; white-space: nowrap}
+#modes button[aria-pressed=false]:not(:hover) {background: transparent}
+#powerForm {border-top: 1px solid var(--rule); margin-top: .5rem; padding-top: .75rem}
+#powerForm p,#caution {color: var(--soft); font-size: .9rem}
+#powerForm div {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) auto; align-items: end; margin-top: .6rem; gap: .7rem}
+#powerForm label {font-weight: 600; font-size: .86rem}
+#powerForm input {display: block; width: 100%; font-size: 1rem; margin-top: .25rem; background: white; border: 1px solid #92aaa5; border-radius: 8px; padding: .4rem; height: 44px}
+#compare {background: var(--teal); color: white}
+#compare:hover {background: #004e49}
+#comparison {border: 1px solid var(--rule); border-radius: 16px; background: var(--paper); padding: 1.25rem 1.5rem}
+#comparison h2 {display: flex; align-items: baseline; flex-wrap: wrap; gap: .3rem .75rem; margin: .5rem 0 .75rem}
+#comparison span {color: var(--soft); font-size: .86rem; font-weight: 400}
+#bands {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .8rem}
+#bands div {border-radius: 12px; background: var(--mint); padding: 1rem 1.25rem; color: #004e49}
+#bands div[data-state=rise],#warnings {background: #fff0e5; color: var(--rust)}
+#bands div[data-state=flat] {color: var(--ink); background: #e9eeeb}
+#bands strong {display: block; font-size: clamp(1.4rem,3.3vw,2.75rem); letter-spacing: -.035em}
+#warnings {border-left: 4px solid var(--rust); margin-top: .8rem; padding: .6rem .9rem}
+table {text-align: right; width: 100%; border-collapse: collapse; margin: .85rem 0}
+caption {font-weight: 700; text-align: left; margin-bottom: .4rem}
+caption span {margin-left: .35rem}
+th,td {border-bottom: 1px solid var(--rule); padding: .55rem .8rem; width: 36%}
+th:first-child {text-align: left; width: 28%}
+tbody th {font-weight: 500}
+tbody small {font-size: inherit; color: var(--soft)}
+td {background: linear-gradient(to right,#e1f2eb var(--width),transparent var(--width)); border-left: 1px solid var(--rule)}
+tbody tr:last-child {background: #f1f4ef; font-weight: 650}
+tbody tr:last-child td {background: none}
+@media (max-width: 780px) {
+  #modes {order: 1; flex-basis: 100%}
+  #powerForm div {grid-template-columns: repeat(2,minmax(0,1fr))}
+  #compare {grid-column: 1/-1}
+  #comparison {padding: .9rem}
+  #bands {gap: .45rem}
+  #powerExamples {grid-template-columns: repeat(3,minmax(0,1fr))}
+  #powerExamples span {grid-column: 1/-1}
+  tbody small {display: block; font-size: inherit}
+  #powerIntro h1 {text-wrap: balance}
+  #bands div {padding: .7rem}
+  #bands h3,#bands p {font-size: .88rem}
+  #bands strong {font-size: clamp(1.14rem,5vw,1.85rem)}
+  #comparison h2 span,caption span {display: block; margin: 0}
+  th,td {font-size: clamp(.75rem,2.9vw,.94rem); padding: .5rem .12rem; overflow-wrap: anywhere}
+}
 @media (max-width: 860px) {
   #result {grid-template-columns: minmax(0, 1fr); grid-template-areas: "reading" "graph" "parts"; gap: .8rem}
   #reading,#parts,#plots {padding: 1rem}
@@ -114,23 +159,37 @@ details p {margin-bottom: .65rem; max-width: 75ch}
 <body>
 <header class="bar">
   <div class="brand"><svg aria-hidden="true" width="38" height="24" viewBox="0 0 38 24"><path d="M2 12h5l3-6 4 15 5-18 5 16 4-12 3 5h5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>RoomToneANC</div>
+  <div id="modes" role="group" aria-label="分析方式">
+    <button id="toneMode" aria-pressed="true">六秒频谱</button>
+    <button id="powerMode" aria-pressed="false">三段功率</button>
+  </div>
   <small>仅本地计算 · 不播放</small>
 </header>
 <main>
   <div class="intro">
-    <div>
+    <div id="toneIntro">
       <h1>嗡声里有几个峰？</h1>
       <p>看 90–110 Hz 的谱峰，再用 6 秒内的强弱起伏核对。</p>
+    </div>
+    <div id="powerIntro" hidden>
+      <h1>嗡声和低频都降了吗？</h1>
+      <p>同一声道各取 20 秒。比较中段和前后两段的平均功率。</p>
     </div>
     <input type="file" id="file" accept=".wav,audio/wav" hidden>
     <button id="choose"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11ZM3 11h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>选择本机 WAV</button>
   </div>
-  <div class="examples" role="group" aria-label="合成示例">
+  <div class="examples" id="toneExamples" role="group" aria-label="合成示例">
     <span>合成示例</span>
     <button data-example="fan">93 + 94 Hz</button>
     <button data-example="near">99.6 + 100 Hz</button>
     <button data-example="single">单音 99.6 Hz</button>
     <button data-example="am">93 Hz 调幅</button>
+  </div>
+  <div class="examples" id="powerExamples" role="group" aria-label="功率示例" hidden>
+    <span>合成示例 · 93 Hz</span>
+    <button data-power="rise">宽带升高</button>
+    <button data-power="both">两带都降低</button>
+    <button data-power="drift">前后不同</button>
   </div>
   <section id="filebar" aria-label="片段和声道" hidden>
     <div class="fileline">
@@ -138,14 +197,36 @@ details p {margin-bottom: .65rem; max-width: 75ch}
       <select id="channel" aria-label="声道"><option value="0">左声道</option><option value="1">右声道</option></select>
       <button id="clear">清除文件</button>
     </div>
-    <div class="controls">
+    <div id="toneControls" class="controls">
       <label for="position" id="span"></label>
       <button id="prev">前 6 秒</button>
       <input id="position" type="range" min="0" step="1" value="0" aria-label="片段起点">
       <button id="next">后 6 秒</button>
     </div>
+    <form id="powerForm" hidden novalidate autocomplete="off">
+      <p id="intervals">每段 20 秒。按 0.1 秒填起点，可留空档避开过渡。选择相同位置、固定增益的稳定片段。</p>
+      <div>
+        <label>前段起点 · 秒<input id="pre" type="number" min="0" step="0.1" value="0" required></label>
+        <label>中段起点 · 秒<input id="mid" type="number" min="0" step="0.1" value="20" required></label>
+        <label>后段起点 · 秒<input id="post" type="number" min="0" step="0.1" value="40" required></label>
+        <label>中心 · Hz<input id="center" type="number" min="90" max="110" step="0.001" placeholder="如 93" required></label>
+        <button id="compare">计算三段</button>
+      </div>
+    </form>
   </section>
   <div role="status" aria-live="polite" aria-atomic="true"><p id="notice" hidden></p><span id="spoken"></span></div>
+  <section id="comparison" aria-label="三段功率比较" hidden>
+    <div class="tag" id="powerSource"></div>
+    <h2>功率变化 Δ <span>正值表示中段低于前后均值</span></h2>
+    <div id="bands"></div>
+    <p id="warnings" hidden></p>
+    <table>
+      <caption>线性功率 · FS² <span>两列横条共用同一标尺</span></caption>
+      <thead><tr><th scope="col">时段 · 秒</th><th scope="col">目标 ±1 Hz</th><th scope="col">80–200 Hz</th></tr></thead>
+      <tbody id="powers"></tbody>
+    </table>
+    <p id="caution">频率移过边缘也会改变功率。增益或环境变化时请重新核对，不能据此判断降噪效果。</p>
+  </section>
   <section id="result" aria-label="六秒分析" hidden>
     <section id="reading">
       <div class="tag" id="source"></div>
@@ -179,6 +260,8 @@ details p {margin-bottom: .65rem; max-width: 75ch}
   <details>
     <summary>支持哪些文件？如何判断读数？</summary>
     <p>请选有权使用的本地 RIFF/WAVE 文件，至少 6 秒，16 或 24 位整数 PCM，单声道或立体声。支持 8、12、16、22.05、24、32、44.1 和 48 kHz。立体声默认只看左声道，切换后可单独看右声道。</p>
+    <p>三段功率需要至少 60 秒。先用六秒频谱查看前后片段，再手填 90–110 Hz 内想核对的同一中心。计算前请自行确认声道、位置和增益一致。页面不会判断何时开启了设备。</p>
+    <p>先算前后两段功率的算术平均，再除以中段，取常用对数乘 10。FS 指数字满量程，功率按 4 秒 Hann 窗的单边功率谱密度积分。读数过弱时不算该带的分贝差。恰在带边的单音约有一半功率落在带内。</p>
     <p>频谱浅色底纹标出 90–110 Hz。时间从所选片段开头算起。图的高度按本段信号归一化，不能比较不同文件的音量。录音的采样时钟、自动增益和削波都可能影响结果，读数不是声压级。</p>
     <p>六秒频谱用 Hann 窗，格点间距 0.1 Hz。两峰通过初筛后会一起估计，显示的小数位不代表精度。频差用屏幕上的两数相减。周期由功率起伏单独估算，仅在与约 0.37–2.1 Hz 的双峰间隔吻合时给出。更近的双峰可能无法分开。</p>
     <p>例如 93 和 94 Hz 相差 1 Hz，约每秒增强一次。99.6 和 100 Hz 相差 0.4 Hz，约每 2.5 秒增强一次。单一信号的调幅也能产生多条谱线。保持静音，不要据此启用输出或调整校准。</p>
@@ -254,10 +337,10 @@ async function parse(file, ticket) {
   return {...info,file,offset,frames};
 }
 
-async function excerpt(info, start, channel, ticket) {
+async function excerpt(info, start, channel, ticket, seconds=6) {
   const {file,offset,frame,bits,rate} = info;
-  const raw = await read(file,offset + start*frame,6*rate*frame,ticket);
-  const samples = new Float64Array(6*rate);
+  const raw = await read(file,offset + start*frame,seconds*rate*frame,ticket);
+  const samples = new Float64Array(seconds*rate);
   const scale = 2**(bits-1);
   for (let i=0, p=channel*bits/8; i<samples.length; ++i,p+=frame) {
     const n = bits === 16 ? raw.getInt16(p,true) : raw.getInt8(p+2)*65536 + raw.getUint16(p,true);
@@ -568,12 +651,212 @@ function render(result, source) {
   redraw();
 }
 
-const examples = [...document.querySelectorAll('[data-example]')];
+function plan(rate) {
+  const n = 4*rate;
+  let size = 1;
+  while (size<2*n) size *= 2;
+  const taper = new Float64Array(n);
+  for (let i=0; i<n; ++i) taper[i] = .5-.5*Math.cos(2*Math.PI*i/n);
+  return {rate, taper, real:new Float64Array(size), imag:new Float64Array(size)};
+}
+
+// In-place radix-2 transform of real input (imag starts at zero).
+function transform(real, imag) {
+  const size = real.length;
+  for (let i=1,j=0; i<size; ++i) {
+    let bit = size>>1;
+    for (; j&bit; bit>>=1) j ^= bit;
+    j ^= bit;
+    if (i<j) {
+      const v = real[i];
+      real[i] = real[j];
+      real[j] = v;
+    }
+  }
+  for (let half=1; half<size; half*=2) {
+    const wr = Math.cos(-Math.PI/half), wi = Math.sin(-Math.PI/half);
+    for (let base=0; base<size; base+=2*half) {
+      let c=1, s=0;
+      for (let i=base; i<base+half; ++i) {
+        const j = i+half;
+        const u = real[j]*c-imag[j]*s, v = real[j]*s+imag[j]*c;
+        real[j] = real[i]-u;
+        imag[j] = imag[i]-v;
+        real[i] += u;
+        imag[i] += v;
+        const nc = c*wr-s*wi;
+        s = s*wr+c*wi;
+        c = nc;
+      }
+    }
+  }
+}
+
+function integrate(bins,step,low,high) {
+  const left = low/step, right = high/step;
+  let total = 0;
+  for (let k=Math.round(left); k<=Math.round(right); ++k) {
+    const fraction = Math.min(k+.5,right)-Math.max(k-.5,left);
+    total += bins[k]*fraction;
+  }
+  return total;
+}
+
+async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
+  const step = rate/real.length, bins = new Float64Array(Math.ceil(200.25/step)+1);
+  let energy = 0;
+  for (const x of samples) energy += x*x;
+  // Treat tiny leakage and near-quantization power as unreadable, never silence.
+  const quantum = 2**(1-bits);
+  const floor = Math.max(2*quantum*quantum,2e-5*energy/samples.length);
+  // One-sided PSD times bin width. The unpadded periodic Hann has energy 3N/8.
+  const scale = 2/(9*real.length*(3*taper.length/8));
+  for (let block=0; block<9; ++block) {
+    const start = 2*rate*block;
+    for (let i=0; i<taper.length; ++i) real[i] = taper[i]*samples[start+i];
+    real.fill(0,taper.length);
+    imag.fill(0);
+    transform(real,imag);
+    for (let k=1; k<bins.length; ++k) bins[k] += (real[k]**2+imag[k]**2)*scale;
+    await new Promise(resolve=>setTimeout(resolve,0));
+    if (ticket !== revision) throw new Error();
+  }
+  function band(low,high) {
+    const value = integrate(bins,step,low,high);
+    const edge = [low,high].some(f=>integrate(bins,step,f-.25,f+.25)>.4*value);
+    return {value,weak:value<=floor,edge:value>floor && edge};
+  }
+  return [band(center-1,center+1),band(80,200)];
+}
+
+function powerExample(name, index, rate) {
+  const samples = new Float64Array(20*rate);
+  const drift = name==='drift', middle = index===1;
+  const target = drift ? (index===2 ? .25 : .125) : (middle ? .05 : .1);
+  const fan = drift ? 0 : (name==='rise' && middle ? .16 : .025);
+  for (let i=0; i<samples.length; ++i) {
+    const t = 2*Math.PI*i/rate;
+    samples[i] = target*Math.cos(93*t+.25)+fan*Math.cos(140*t+.57);
+  }
+  return samples;
+}
+
+function powerSelection({rate,frames}) {
+  const center = byId('center');
+  if (!center.validity.valid)
+    throw new InputError('请填入 90–110 Hz 内的中心频率，最多 3 位小数。');
+  const starts = ['pre','mid','post'].map(id=>{
+    const input = byId(id);
+    if (!input.validity.valid)
+      throw new InputError('请以 0.1 秒为步长填写三个起点，从 0 秒开始。');
+    return Math.round(input.valueAsNumber*10)*(rate/10);
+  });
+  if (starts[1]<starts[0]+20*rate || starts[2]<starts[1]+20*rate)
+    throw new InputError('请按先后顺序选择三段，每段 20 秒，不能重叠。');
+  if (starts[2]+20*rate>frames) throw new InputError('后段超出文件长度。请检查三个起点。');
+  return {center:center.valueAsNumber,starts};
+}
+
+async function comparePower(ticket, demo) {
+  const info = currentFile, index = Number(channel.value);
+  const {rate,bits} = demo ? {rate:8000,bits:24} : info;
+  const {center,starts} = demo ? {center:93,starts:[0,20*rate,40*rate]} : powerSelection(info);
+  const workspace = plan(rate), rows = [];
+  for (let i=0; i<3; ++i) {
+    notice('正在计算第 '+(i+1)+' 段，共 3 段…');
+    let samples;
+    try {
+      samples = demo ? powerExample(demo,i,rate) : await excerpt(info,starts[i],index,ticket,20);
+    } catch (error) {
+      if (error instanceof InputError)
+        throw new InputError('第 '+(i+1)+' 段从 '+(starts[i]/rate)+' 秒开始。'+error.message);
+      throw error;
+    }
+    if (ticket!==revision) return;
+    rows.push(await power20(samples,bits,center,workspace,ticket));
+  }
+  if (ticket!==revision) return;
+  const source = demo ? '合成示例' : '本机片段 · '+(info.channels===1?'单声道':index?'右声道':'左声道');
+  renderPower(source,center,starts.map(start=>start/rate),rows);
+}
+
+function renderPower(source, center, times, rows) {
+  const labels = [center+' Hz ±1 Hz','80–200 Hz'];
+  const segment = ['前段','中段','后段','前后均值'];
+  const warnings = [], summary = [], powers = [[],[],[],[]];
+  byId('powerSource').textContent = source+' · 每段 20 秒';
+  function add(parent,tag,text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+  labels.forEach((label,j)=>{
+    const band = rows.map(row=>row[j]);
+    const name = j ? '宽带' : '目标带';
+    const [pre,mid,post] = band.map((reading,i)=>{
+      const value = reading.weak ? null : reading.value;
+      powers[i].push(value);
+      return value;
+    });
+    const avg = pre!==null && post!==null ? (pre+post)/2 : null;
+    powers[3].push(avg);
+    let change = '暂不比较', state = 'flat', text = '有片段功率过弱';
+    if (avg!==null && mid!==null) {
+      const delta = 10*Math.log10(avg/mid);
+      const diff = Math.abs(delta).toFixed(2);
+      if (diff==='0.00') {
+        change = '0.00 dB';
+        text = '显示精度内相同';
+      } else {
+        change = (delta>0 ? '+' : '−')+diff+' dB';
+        state = delta>0 ? 'fall' : 'rise';
+        text = delta>0 ? '中段降低' : '中段升高';
+      }
+    }
+    const panel = add(byId('bands'),'div','');
+    panel.dataset.state = state;
+    add(panel,'h3',label);
+    add(panel,'strong',change);
+    add(panel,'p',text);
+    summary.push(label+' '+change+'，'+text);
+    if (avg!==null) {
+      const drift = Math.abs(10*Math.log10(pre/post));
+      if (drift>2) warnings.push(name+'前后相差 '+drift.toFixed(2)+' dB，平均值可能掩盖变化。');
+    }
+    if (band.some(v=>v.edge))
+      warnings.push(name+'的能量靠近边缘，先检查是否发生频移。');
+  });
+  const maxPower = Math.max(0,...powers.flat().filter(value=>value!==null));
+  powers.forEach((row,i)=>{
+    const tr = add(byId('powers'),'tr','');
+    const header = add(tr,'th',segment[i]);
+    header.scope = 'row';
+    if (i<3) add(header,'small',' '+times[i]+'–'+Number((times[i]+20).toFixed(1)));
+    for (const value of row) {
+      const formatted = value===null ? '过弱' : value<.001 ? value.toExponential(5) : value.toPrecision(6);
+      const cell = add(tr,'td',formatted);
+      cell.style.setProperty('--width',(value ? 100*value/maxPower : 0)+'%');
+    }
+  });
+  byId('warnings').textContent = warnings.join('');
+  byId('warnings').hidden = !warnings.length;
+  byId('notice').textContent = '';
+  byId('notice').hidden = true;
+  byId('comparison').hidden = false;
+  byId('spoken').textContent = [source,'每段 20 秒','与前后均值比较',...summary].join('。')+'。'+
+    warnings.join('')+byId('caution').textContent;
+}
+
+const examples = [...document.querySelectorAll('[data-example],[data-power]')];
 const position = byId('position'), channel = byId('channel');
-let currentFile = null;
+const powerForm = byId('powerForm');
+let currentFile = null, opening = null, powerMode = false;
 
 function notice(message, failed=false) {
   displayed = null;
+  byId('comparison').hidden = true;
+  for (const id of ['bands','powers','powerSource','warnings']) byId(id).replaceChildren();
   byId('result').hidden = true;
   delete byId('result').dataset.kind;
   for (const el of document.querySelectorAll('#reading > *, #parts dd, #plots svg')) {
@@ -587,7 +870,8 @@ function notice(message, failed=false) {
 }
 
 function discardFile() {
-  currentFile = null;
+  currentFile = opening = null;
+  powerForm.reset();
   byId('filebar').hidden = true;
   byId('fileinfo').textContent = byId('span').textContent = '';
   position.removeAttribute('aria-valuetext');
@@ -614,27 +898,41 @@ function updateRange() {
 }
 
 // Only the latest selection can publish a reading or an error.
-async function show({file,demo} = {}) {
+async function show({file,demo,compare=false} = {}) {
   const ticket = ++revision;
   if (file || demo) discardFile();
   for (const button of examples)
-    button.setAttribute('aria-pressed',button.dataset.example===demo);
-  notice('正在计算 6 秒片段…');
+    button.setAttribute('aria-pressed',(button.dataset.example || button.dataset.power)===demo);
+  notice(file ? '正在读取文件信息…' : powerMode ? '准备比较三段功率…' : '正在计算 6 秒片段…');
   try {
+    if (file) {
+      opening = file;
+      const info = await parse(file,ticket);
+      if (ticket !== revision) return;
+      currentFile = info;
+      channel.hidden = info.channels===1;
+      byId('filebar').hidden = false;
+    }
+    if (currentFile) {
+      const {rate,bits,channels,frames} = currentFile;
+      const length = Math.floor(frames*10/rate)/10;
+      byId('fileinfo').textContent = (rate/1000)+' kHz · '+bits+' 位 · '+
+        (channels===1?'单声道':'立体声')+(powerMode ? ' · '+length+' 秒' : '');
+      byId('toneControls').hidden = powerMode;
+      powerForm.hidden = !powerMode || frames<60*rate;
+      if (powerMode && powerForm.hidden)
+        return notice('三段功率至少需要 60 秒。仍可切回六秒频谱查看这份文件。',true);
+    }
+    if (powerMode) {
+      if (demo || compare) await comparePower(ticket,demo);
+      else notice('请核对起点和中心，再点“计算三段”。可先切到六秒频谱查看峰位。');
+      return;
+    }
     let rate=16000, bits=16, source, samples;
     if (demo) {
       source = '合成示例 · 6 秒';
       samples = example(demo,rate);
     } else {
-      if (file) {
-        const info = await parse(file,ticket);
-        if (ticket !== revision) return;
-        currentFile = info;
-        byId('fileinfo').textContent = (info.rate/1000)+' kHz · '+info.bits+' 位 · '+
-          (info.channels===1?'单声道':'立体声');
-        channel.hidden = info.channels===1;
-        byId('filebar').hidden = false;
-      }
       const start = updateRange();
       const index = Number(channel.value);
       rate = currentFile.rate;
@@ -648,11 +946,41 @@ async function show({file,demo} = {}) {
   } catch (error) {
     if (ticket !== revision) return;
     notice(error instanceof InputError ? error.message : '无法读取或分析这个片段。请重新选择本机 WAV。',true);
+  } finally {
+    if (ticket===revision) {
+      opening = null;
+      if (compare) {
+        const result = byId('comparison');
+        (result.hidden ? byId('notice') : result).scrollIntoView({block:'nearest'});
+      }
+    }
   }
 }
 
+function switchMode(toPower) {
+  if (powerMode===toPower) return;
+  powerMode = toPower;
+  byId('toneMode').setAttribute('aria-pressed',!toPower);
+  byId('powerMode').setAttribute('aria-pressed',toPower);
+  byId('toneIntro').hidden = byId('toneExamples').hidden = toPower;
+  byId('powerIntro').hidden = byId('powerExamples').hidden = !toPower;
+  if (currentFile) show();
+  else if (opening) show({file:opening});
+  else show({demo:toPower?'rise':'fan'});
+}
+
+byId('toneMode').onclick = () => switchMode(false);
+byId('powerMode').onclick = () => switchMode(true);
+powerForm.onsubmit = event => {
+  event.preventDefault();
+  if (powerMode && currentFile) show({compare:true});
+};
+powerForm.oninput = () => {
+  ++revision;
+  notice('参数已修改，请重新计算。');
+};
 for (const button of examples)
-  button.onclick = () => show({demo:button.dataset.example});
+  button.onclick = () => show({demo:button.dataset.example || button.dataset.power});
 byId('choose').onclick = () => byId('file').click();
 byId('file').onchange = event => {
   const file = event.target.files[0];
