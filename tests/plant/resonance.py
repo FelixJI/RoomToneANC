@@ -165,6 +165,19 @@ class Replay(unittest.TestCase):
 
         self.check_ramp(steady)
 
+    def test_confirmation_on_last_block_cannot_start_a_ramp(self):
+        # In this correlated background, confirmation first succeeds
+        # after the last block. There is no next ticket for either method.
+        plan = (90002, 37, 150, 30, -1, 10, 1, 700, 11657, 0)
+        with patch.object(ramp, "_trials", return_value=[("colored", plan, 16, 1)]):
+            row, = ramp.compare("90.002")["cases"]
+        self.assertEqual(row["decay"]["reason"], "supported")
+        self.assertEqual(row["baseline"], row["candidate"])
+        self.assertEqual(row["candidate"]["reason"], "not_started")
+        self.assertIsNone(row["enable_block"])
+        self.assertFalse(row["installed"])
+        self.assertEqual(row["decision"], "inactive")
+
     def test_ramp_command(self):
         p = cli("--ramp-check", "--peak-hz", "93")
         self.assertEqual(p.returncode, 0, p.stderr)

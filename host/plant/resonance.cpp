@@ -160,7 +160,9 @@ Outcome run(Trial trial) {
             return out;
         }
         enable = false;
-        if (!drive) {
+        // Installation schedules the next ticket. Confirmation on the
+        // final block cannot enable a predictor or count as a start.
+        if (!drive && k + 1 < end) {
             const auto& e = result.estimate;
             if (result.calibrated && result.present && roomtone::qualified(e) &&
                 roomtone::Control::matches(hz, e.hz)) ++stable;
