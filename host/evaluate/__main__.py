@@ -311,9 +311,12 @@ def main(argv=None):
     cmd.add_argument("--variant", choices=sorted(VARIANTS), action=Once,
                      help="配合 --peak-hz 选择形态，默认为 adv 独立版")
     cmd = sub.add_parser("track", parents=[common], help="静默复核单峰确认、撤回和重获",
-                         description="默认用合成示例。也可选本地整数 PCM WAV，按 16 kHz 跟踪 6–60 秒。"
-                                     "需要 C++17，可加 --json 或 --output。仅限主机诊断，不能代替台架或现场验收。"
-                                     "不采集、不播放，请保持静音。")
+                         formatter_class=argparse.RawDescriptionHelpFormatter,
+                         description="默认用合成示例。可选本地整数 PCM WAV，按 16 kHz 跟踪 6–60 秒。\n"
+                                     "需要 C++17，可加 --json 或 --output。不采集、不播放，请保持静音。\n"
+                                     "仅限主机诊断，不能代替台架或现场验收。",
+                         epilog="转换时先留足前后滤波所需的原始帧。分析时长按 0.2 秒向下取整。\n"
+                                "报告注明原采样率、声道和实际分析起止，分列滤波所用的前后帧和未用尾帧。")
     cmd.add_argument("--wav", action=Once, metavar="FILE", help="16 或 24 位，单声道或双声道")
     cmd.add_argument("--resample", action="store_true", help="允许将 44.1 或 48 kHz 低通转换到 16 kHz。"
                      "转换需起止两侧各约 3 毫秒的原始帧，可能影响确认和撤回。")
