@@ -4,7 +4,7 @@ from collections import Counter
 from . import bench, probe, resonance
 
 
-EVENT_BLOCK = 289 + 16*125
+EVENT_BLOCK = resonance.SCORE_START
 EVENTS = ("none", "withdraw", "rival", "split", "shift", "gain", "disconnect")
 LABELS = ("无", "撤走声源", "加入相差 0.4 Hz 的邻音", "分裂 ±0.0025 Hz", "主音突升 0.08 Hz",
           "声路增益降低 2%", "断开回声路径")
@@ -54,7 +54,8 @@ def _pair(group, plan, before, after):
     supported = base["decay"]["reason"] == "supported"
     if installed and not supported:
         raise ValueError
-    if not installed and (base != candidate or (supported and base["control_blocks"])):
+    started = bool(base["control_blocks"]) or base["reason"] in resonance.FAULTS
+    if not installed and (base != candidate or (supported and started)):
         raise ValueError
     if base["first_control_block"] != candidate["first_control_block"]:
         raise ValueError

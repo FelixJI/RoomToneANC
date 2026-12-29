@@ -15,7 +15,14 @@ FAULTS = {"lost_lock", "source_lost", "frequency", "mismatch", "amplification"}
 REASONS = {**probe.REASONS, "lost_lock": "失去单峰锁定", "frequency": "频差超限",
            "source_lost": "目标信号消失", "mismatch": "响应失配", "amplification": "检测到增噪",
            "not_started": "未产生控制命令", "interrupted": "控制命令不连续"}
-END = 289 + 24 * 125
+VERIFICATION_END = 289
+BLOCKS_PER_SECOND = 125
+# The fresh tracker needs a full second for its first qualified report.
+# Then 625 more blocks, the enable ticket, and only then a nonzero block.
+# The same bound as a count includes the first possible enable fault.
+FIRST_APPLIED = VERIFICATION_END + BLOCKS_PER_SECOND + 5*BLOCKS_PER_SECOND + 1
+SCORE_START = VERIFICATION_END + 16*BLOCKS_PER_SECOND
+END = VERIFICATION_END + 24*BLOCKS_PER_SECOND
 EVENT = 30 * 16000
 REFERENCE = {
     "direct": "纯延迟，参数匹配", "gain_low": "增益低估 2%", "gain_high": "增益高估 2%",
@@ -83,10 +90,14 @@ def _worker(plan, data, *, disturbed=False):
     peak = _number(peak, 0, .25000001)
     if not 0 < blocks <= END or not 0 <= count <= blocks or not 0 <= first < blocks:
         raise ValueError
-    if not (bool(count) == bool(first) == bool(peak)) or first and (first < 289 or first+count > blocks):
+    if not (bool(count) == bool(first) == bool(peak)) or first and (first < FIRST_APPLIED or first+count > blocks):
         raise ValueError
-    if blocks <= 289:
-        if reason not in {"weak_path", "unstable_probe", "background"} or fit != "incomplete":
+    if blocks <= VERIFICATION_END:
+        # Response checks run at the end of each probe pair. Background is
+        # checked at the final quiet block, before the host response read.
+        allowed = {110: ("weak_path", "unstable_probe"), 220: ("weak_path", "unstable_probe"),
+                   VERIFICATION_END: ("weak_path", "background")}
+        if reason not in allowed.get(blocks, ()) or fit != "incomplete":
             raise ValueError
         stage = "rejected"
     else:
@@ -94,7 +105,7 @@ def _worker(plan, data, *, disturbed=False):
             raise ValueError
         if reason == "interrupted" and blocks == END and first and count < END - first:
             stage = "stopped"
-        elif reason in FAULTS:
+        elif reason in FAULTS and blocks >= FIRST_APPLIED:
             stage = "stopped" if first else "idle"
         elif blocks == END and reason == ("held" if first else "not_started"):
             stage = "held" if first else "idle"
@@ -102,7 +113,7 @@ def _worker(plan, data, *, disturbed=False):
             raise ValueError
     if stage == "held" and count != END - first:
         raise ValueError
-    full = not disturbed and stage == "held" and first <= END - 1000
+    full = not disturbed and stage == "held" and first <= SCORE_START
     if full != (score != "-"):
         raise ValueError
     train, check = (_number(x, -300, 300) for x in (train, check))

@@ -218,6 +218,28 @@ class InvalidReply(unittest.TestCase):
                         ("0 " + base).split(), (variant + " " + bad).split()])):
                 reconstruction.compare("93")
 
+    def test_pairs_cannot_bypass_warmup_and_confirmation(self):
+        plan = (93000, 37, 15, 100, 0, 615, 1, 700, 6000, 0)
+        for k, stop in ((289, 290), (915, 915), (1039, 1039)):
+            held = f"held 3289 {k} {3289-k} .12 26 supported 15 0 20 20"
+            idle = "not_started 3289 0 0 0 - supported 15 0 20 20"
+            for base, candidate in [(held, held), (idle, f"lost_lock {stop} 0 0 0 - supported 15 0 20 20")]:
+                with self.subTest(k=k, candidate=candidate), self.assertRaises(bench.Refused), \
+                        patch.object(reconstruction, "_trials", return_value=[("steady", plan)]), \
+                        patch.object(resonance, "_run", return_value=iter([
+                            ("0 " + base).split(), ("1 " + candidate).split()])):
+                    reconstruction.compare("93")
+
+        # A fault can still occur after enabling but before the first
+        # nonzero command. Supported predictions must already be installed.
+        stopped = "lost_lock 1177 0 0 0 - supported 15 0 20 20"
+        before = ("0 " + stopped).split()
+        with self.assertRaises(ValueError):
+            reconstruction._pair("steady", plan, before, before)
+        pair = reconstruction._pair("steady", plan, before, ("1 " + stopped).split())
+        self.assertTrue(pair["installed"])
+        self.assertIsNone(pair["candidate"]["attenuation_db"])
+
     def test_intervention_timing_excludes_early_and_never_stopped(self):
         row = dict(first_control_block=1177, reason="lost_lock", blocks=2289,
                    stage="stopped", control_blocks=1112)
@@ -240,6 +262,8 @@ class InvalidReply(unittest.TestCase):
         for reply in ("held 3289 1177 2112 .12 - supported 15 0 20 20",
                       "lost_lock 1300 1177 123 .02 26 supported 15 0 20 20",
                       "unstable_probe 110 0 0 0 - supported 15 0 20 20",
+                      "unstable_probe 109 0 0 0 - incomplete 0 0 0 0",
+                      "background 220 0 0 0 - incomplete 0 0 0 0",
                       "held 3289 1177 2112 .12 26 supported nan 0 20 20",
                       "held 3289 1177 2112 .12 26 supported 15 0 20 1"):
             with self.assertRaises(bench.Refused):

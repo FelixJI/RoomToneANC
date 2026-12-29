@@ -71,10 +71,12 @@ Measurement calibrate_worker(runtime::Worker& worker, const runtime::Config& con
         input.applied_blocks = std::min(k+1, probes);
         if (!source(ticket, input.mic)) return {"cancelled", k};
         const auto result = worker.process(ticket, input);
+        // Reject any control proposal, including on the last block of a
+        // failed calibration. A normal refusal must not mask a protocol fault.
+        if (result.proposal != IQ{}) return {"protocol", k+1};
         if (result.fault || result.halt)
             return {result.fault ? result.fault : result.halt, k+1};
-        if (result.calibrated != (k+1 == verification_end) || result.proposal != IQ{})
-            return {"protocol", k+1};
+        if (result.calibrated != (k+1 == verification_end)) return {"protocol", k+1};
         response.observe(k, ticket, input.mic);
     }
     return response.read();
