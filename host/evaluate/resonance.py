@@ -135,7 +135,20 @@ def _worker(plan, data, *, disturbed=False):
     train, check = (_number(x, -300, 300) for x in (train, check))
     time, detune = _number(time, 0, 600), _number(detune, -4, 4)
     supported = fit == "supported"
-    if supported and not (4 < time < 500 and abs(detune) < 3.95 and min(train, check) > 10*math.log10(4)):
+    # Keep the decision ordering and geometry in decay::Experiment.
+    # A rejected calibration has no fit, not even a search result.
+    improvement = min(train, check)
+    threshold = 10*math.log10(4)
+    interior = 4 < time < 500 and abs(detune) < 3.95
+    if fit == "incomplete":
+        if any((time, detune, train, check)):
+            raise ValueError
+    elif time < 3 or train < -1.e-9:
+        raise ValueError
+    elif fit in ("boundary", "mismatch", "supported"):
+        if (fit == "boundary") == interior or improvement <= threshold:
+            raise ValueError
+    elif fit == "inconclusive" and improvement > threshold + 1.e-10:
         raise ValueError
     return dict(hz=hz/1000, delay_samples=delay, time_ms=ms, mix_percent=mix, detune_hz=offset,
                 seed=seed, source_returns=bool(returns), stage=stage, reason=reason, blocks=blocks,
