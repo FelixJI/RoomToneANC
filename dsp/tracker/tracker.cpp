@@ -34,18 +34,20 @@ void Tracker::Envelope::add(double value) {
     ++bins;
 }
 
-double Tracker::Envelope::trend_power() const {
+Tracker::Envelope::Trend Tracker::Envelope::trend() const {
     // Orthogonal, centred polynomials on 0..bins-1, bins >= 3.
     const double mid = (bins - 1) * 0.5;
     const double variance = (bins * bins - 1) / 12.0;
     const double line = first - mid * total;
     const double curve = second - 2 * mid * first + (mid * mid - variance) * total;
-    return (line * line + 15 * curve * curve / (bins * bins - 4)) / (bins * bins * variance);
+    const double quadratic = 15 * curve * curve / (bins * bins - 4);
+    const double norm = bins * bins * variance;
+    return {(line * line + quadratic) / norm, curve < 0 ? quadratic / norm : 0.};
 }
 
 bool Tracker::Envelope::moving(double jitter) const {
     // Each half-second mean contains 50 cycles.
-    return trend_power() > trend_margin * jitter / (50 * bins) + 1e-8 * mean() * mean();
+    return trend().power > trend_margin * jitter / (50 * bins) + 1e-8 * mean() * mean();
 }
 
 // A fan tone can inflate cycle differences yet average out in half-second
@@ -55,13 +57,17 @@ bool Tracker::Envelope::steady_half_seconds() const {
     // quadratic. Divide the residual sum of squares by (bins - 3), then
     // by bins as in moving(). Clamp cancellation in a nearly flat fit.
     const double level = mean() * mean();
-    const double trend = trend_power();
-    const double residual = std::max(0., energy / bins - level - trend);
-    return trend <= trend_margin * residual / (bins - 3) + 1e-8 * level;
+    const Trend fit = trend();
+    const double residual = std::max(0., energy / bins - level - fit.power);
+    // Near a beat maximum the envelope bends down even when the slope
+    // is zero. Also withhold clearance for this component alone above
+    // twice the residual scale and the existing relative floor.
+    return fit.power <= trend_margin * residual / (bins - 3) + 1e-8 * level &&
+           fit.concave_power <= std::max(4 * residual / (bins - 3), 1e-8 * level);
 }
 
 bool Tracker::Envelope::flat() const {
-    return bins == 6 && mean() > 0 && trend_power() <= 1e-8 * mean() * mean() &&
+    return bins == 6 && mean() > 0 && trend().power <= 1e-8 * mean() * mean() &&
            energy / bins <= (1 + 1e-7) * mean() * mean();
 }
 

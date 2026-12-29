@@ -47,7 +47,10 @@ private:
         int bins{};
         void add(double value);
         double mean() const { return total / bins; }
-        double trend_power() const;
+        struct Trend {
+            double power, concave_power;
+        };
+        Trend trend() const;
         bool moving(double jitter) const;
         bool steady_half_seconds() const;
         bool flat() const;
