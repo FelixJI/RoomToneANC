@@ -61,10 +61,11 @@ def _number(field, lo, hi):
     return value
 
 
-def _run(main, plans):
+def _run(main, plans, *, reconstruct=False):
     requests = [" ".join(map(str, plan)) for plan in plans]
     try:
-        lines = run_cpp(f"host/plant/{main}.cpp", "\n".join(requests) + "\n").splitlines()
+        options = {"reconstruct": True} if reconstruct else {}
+        lines = run_cpp(f"host/plant/{main}.cpp", "\n".join(requests) + "\n", **options).splitlines()
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise bench.Refused("无法编译或执行回放，请核对 C++17 工具链和临时目录权限") from None
     if len(lines) != len(requests):
@@ -75,7 +76,7 @@ def _run(main, plans):
         yield line[len(request):].split()
 
 
-def _worker(plan, data):
+def _worker(plan, data, *, disturbed=False):
     hz, delay, ms, mix, offset, seed, returns = plan
     reason, blocks, first, count, peak, score, fit, time, detune, train, check = data
     blocks, first, count = map(int, (blocks, first, count))
@@ -101,7 +102,7 @@ def _worker(plan, data):
             raise ValueError
     if stage == "held" and count != END - first:
         raise ValueError
-    full = stage == "held" and first <= END - 1000
+    full = not disturbed and stage == "held" and first <= END - 1000
     if full != (score != "-"):
         raise ValueError
     train, check = (_number(x, -300, 300) for x in (train, check))

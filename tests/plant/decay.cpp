@@ -51,7 +51,8 @@ void check(double hz, int delay, unsigned seed, double phase) {
         adc[n] += float(.003 * carrier(hz, n).real());
     const auto disturbed = analyze(adc);
     require(!supported(disturbed) && estimate.time_ms == disturbed.time_ms &&
-            estimate.detune_hz == disturbed.detune_hz && estimate.train_db == disturbed.train_db,
+            estimate.detune_hz == disturbed.detune_hz && estimate.train_db == disturbed.train_db &&
+            estimate.gain == disturbed.gain && estimate.tail == disturbed.tail,
             "holdout leakage");
     require(!supported(analyze(observe(hz, delay, seed, 28, phase, true))), "two strong modes");
     require(!supported(analyze(observe(hz, delay, seed, 63, phase, false, .06))), "low SNR");

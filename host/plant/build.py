@@ -8,13 +8,15 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run_cpp(main, requests=""):
+def run_cpp(main, requests="", *, reconstruct=False):
     sources = [ROOT / main, ROOT / "dsp/control/control.cpp", ROOT / "dsp/tracker/tracker.cpp"]
-    # The isolated comparison never links Worker. Its test hook stays
-    # off for all runtime replays and normal firmware builds.
-    if main == "host/plant/reference.cpp":
+    # Only explicit host experiments have access to the prediction hook.
+    reference = main == "host/plant/reference.cpp"
+    if reconstruct and main != "host/plant/resonance.cpp":
+        raise ValueError("reconstruction requires the resonance replay")
+    if reference or reconstruct or main == "tests/plant/reconstruction.cpp":
         sources.append(("/D" if os.name == "nt" else "-D") + "ROOMTONE_HOST_ECHO_STUDY")
-    else:
+    if not reference:
         sources.append(ROOT / "firmware/runtime/runtime.cpp")
     with TemporaryDirectory() as folder:
         if os.name == "nt":
