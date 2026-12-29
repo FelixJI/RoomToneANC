@@ -174,6 +174,7 @@ Outcome run(Trial trial) {
                 if (trial.fitted && FittedEcho::supported(out.fit)) {
                     const IQ measured = trial.fitted == 3 ? worker.study_echo(ramp)
                                                          : worker.study_echo(predictor);
+                    out.ramp.gain = std::abs(measured);
                     predictor.start(out.fit, measured, hz, drive_hz, config.delay, first + block);
                     out.installed = true;
                 }
@@ -216,8 +217,16 @@ int main() {
                   << ' ';
         if (t.fitted >= 2) std::cout << t.event_second << ' ' << t.correlated << ' ';
         std::cout << r.installed << ' ';
-        if (t.fitted >= 2)
-            std::cout << r.enabled_at << ' ' << r.ramp.reason << ' ' << r.ramp.fraction << ' ';
+        if (t.fitted >= 2) {
+            const auto& fit = r.ramp;
+            std::cout << r.enabled_at << ' ' << fit.reason;
+            if (fit.excitation > 0) {
+                std::cout << ':' << fit.hz << ',' << fit.gain << ',' << fit.excitation;
+                for (const auto& part : fit.drive)
+                    std::cout << ':' << part.offset << ',' << part.prediction.real() << ',' << part.prediction.imag();
+            }
+            std::cout << ' ' << fit.fraction << ' ';
+        }
 #endif
         std::cout << r.reason << ' ' << r.blocks << ' ' << r.first;
 #ifdef ROOMTONE_HOST_ECHO_STUDY

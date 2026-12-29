@@ -1,11 +1,18 @@
 #pragma once
 
 #include "probe.h"
+#include <vector>
 
 namespace simulation {
 struct RampDecision {
     const char* reason = "inactive";
     double fraction{};
+
+    // Private replay evidence. Only complex command transitions, never
+    // microphone samples. Offsets count samples since the enable ticket.
+    struct Segment { unsigned offset; roomtone::IQ prediction; };
+    std::vector<Segment> drive;
+    double hz{}, gain{}, excitation{};
 };
 
 // Host-only, single-use wrapper. Observe the existing command ramp, without
@@ -91,6 +98,7 @@ class RampEcho final : public roomtone::Control::EchoStudy {
             decision.reason = "weak_drive";
             return;
         }
+        decision.excitation = xx;
         const double beta = xy/xx;
         const double residual = (yy - beta*xy)/(during-1);
         // Every residual shares the same pre-enable mean. This is a
@@ -109,7 +117,10 @@ class RampEcho final : public roomtone::Control::EchoStudy {
             const double sz = sum_t - a*sum_x;
             if (!(zz > 1.e-12*tt) || zy*zy > 2.5*2.5*noise*(zz + sz*sz/history))
                 decision.reason = "trend";
-            else decision = {"adjusted", .5*beta};
+            else {
+                decision.reason = "adjusted";
+                decision.fraction = .5*beta;
+            }
         }
     }
 
@@ -120,7 +131,10 @@ public:
     // the estimate before its matching delayed prediction arrives in shape().
     void prepare(const runtime::Ticket& t, const audio::Block& mic) {
         if (t.mode == runtime::Mode::Listening) return listen(t, mic);
-        if (t.enable) begin();
+        if (t.enable) {
+            decision.hz = t.hz;
+            begin();
+        }
         if (!collecting) return;
         input = mic;
         cursor = 0;
@@ -131,6 +145,9 @@ public:
     IQ shape(IQ delayed) override {
         const IQ raw = frozen.shape(delayed);
         if (!collecting) return raw + decision.fraction*delayed;
+        auto& segments = decision.drive;
+        if (delayed != (segments.empty() ? IQ{} : segments.back().prediction))
+            segments.push_back({observed*window + unsigned(source.samples()), delayed});
         source.add(input[cursor++] - std::real(raw*clock), clock);
         effect.add(std::real(delayed*clock), clock);
         clock *= step;

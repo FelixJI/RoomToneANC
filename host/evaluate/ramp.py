@@ -60,7 +60,7 @@ def _pair(trial, before, after, records=None):
         replies.append(reply[:1] + reply[4:6] + [first] + reply[7:])
     row = paired._pair(group, plan, *replies, frozen=True, event_block=block, events=EVENTS)
     enabled = int(after[1])
-    reason = after[2]
+    reason, *fields = after[2].split(":")
     fraction = replay._number(after[3], -.004, .004)
     if (before[1] != after[1] or before[2] != "inactive" or float(before[3]) != 0
             or reason not in DECISIONS or (reason == "adjusted") != bool(fraction)):
@@ -69,9 +69,9 @@ def _pair(trial, before, after, records=None):
         raise ValueError
     row.update(enable_block=enabled or None, event_block=block if plan[-1] else None,
                background="ar_095" if colored else "uniform", decision=reason, gain_step=fraction)
-    active = ramp_checks.validate(row, changes)
+    active, drive = ramp_checks.validate(row, changes, fields)
     if records is not None:
-        records.append((trial, row, active, after[-5:]))
+        records.append((trial, row, active, after[-5:], drive))
     return row
 
 
