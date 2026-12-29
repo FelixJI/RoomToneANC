@@ -1,5 +1,6 @@
 """End-to-end resonance checks, observation limits and damaged result streams."""
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -198,6 +199,10 @@ class Replay(unittest.TestCase):
         self.assertEqual((report["experiment"], report["mode"], report["real"]),
                          ("ramp_check", "SIMULATED", "EVIDENCE_MISSING"))
         cases = report["cases"]
+        # The internal drive and fit evidence stays out of the public results.
+        for row in cases:
+            self.assertIn(row["decision"], ramp.DECISIONS)
+            self.assertTrue({"drive", "commands", "excitation"}.isdisjoint(row))
         steady = [r for r in cases if r["group"] == "steady"]
         self.assertEqual(len(steady), 444)
         added = 0
@@ -235,14 +240,21 @@ class Replay(unittest.TestCase):
             self.assertEqual((r["baseline"]["stage"], r["candidate"]["reason"]), ("held", "lost_lock"))
         colored, = [r for r in cases if r["group"] == "colored"]
         self.assertEqual((colored["decision"], colored["candidate"]["stage"]), ("unstable", "held"))
-        # Same path, same noise. A real, slow change of source amplitude
-        # during the fit can invert the apparent benefit of the correction.
+        # Same path and noise. The fade should veto this particular adjustment.
         ambiguity, = [r for r in cases if r["group"] == "ambiguity"]
         recovery, = [r for r in cases if r["group"] == "previous" and r["hz"] == ambiguity["hz"]]
-        self.assertEqual(recovery["candidate"]["stage"], "held")
-        self.assertEqual((ambiguity["baseline"]["event_state"], ambiguity["candidate"]["event_state"]),
-                         ("still_active", "stopped"))
+        self.assertEqual((recovery["decision"], recovery["baseline"]["reason"], recovery["candidate"]["stage"]),
+                         ("adjusted", "lost_lock", "held"))
+        self.assertEqual((ambiguity["event"], ambiguity["decision"], ambiguity["candidate"]["event_state"]),
+                         ("fade", "trend", "still_active"))
         self.assertEqual(ambiguity["event_block"] - ambiguity["enable_block"], 125)
+        # Four useful adjustments also get vetoed, including a steady input.
+        missed = [r for r in cases if r["group"] == "missed"]
+        self.assertEqual([(r["hz"], r["event"], r["candidate"]["blocks"]) for r in missed],
+                         [(90, "none", 1314), (102.888, "rise", 1877),
+                          (103.492, "fade", 1877), (103.9, "rise", 1902)])
+        for r in missed:
+            self.assertEqual((r["decision"], r["candidate"]["reason"]), ("trend", "lost_lock"))
         withdraw = [r for r in cases if r["event"] == "withdraw"]
         self.assertEqual(len(withdraw), 6)
         self.assertTrue(any(r["baseline"]["event_state"] == "early" for r in withdraw))
@@ -253,7 +265,8 @@ class Replay(unittest.TestCase):
         slow, = [r for r in cases if r["group"] == "startup" and r["event"] == "split" and r["hz"] == 93]
         self.assertGreater(slow["candidate"]["after_event_ms"], slow["baseline"]["after_event_ms"])
         summary = ramp.render(report)
-        for message in ("校正导致提前失锁", "相关背景", "17 秒后仍控制", "延后"):
+        for message in ("校正导致提前失锁", "相关背景", "17 秒后仍控制", "延后",
+                        "无法排除时间趋势", "错过改善", "102.888 Hz"):
             self.assertIn(message, summary)
 
     def test_known_response(self):
@@ -297,6 +310,34 @@ class Replay(unittest.TestCase):
 
 
 class InvalidReply(unittest.TestCase):
+    @staticmethod
+    def attach_drive(before, after, delay=37):
+        # Supply a piecewise-real example at maximum calibrated gain.
+        # Ramp by 0.01 per report, taper back to any declared pause.
+        if after[2] not in ("trend", "adjusted", "inconclusive", "out_of_range"):
+            return
+        enabled = int(after[1])
+        peak = min(float(before[8]), float(after[8]))
+        # A stop on either side can bound the last shared commands.
+        history = max((before[6], after[6]), key=lambda s: s.count(","))
+        edges = [int(k) for k in history.split(",") if k]
+        reports = [289+(125*j+9)//10 for j in range(1, 241)]
+        after[2] += ":93,4,1.0001e-6"
+        for i in range(0, len(edges), 2):
+            if not edges[i]:
+                return
+            stop = edges[i+1] if i+1 < len(edges) else 3290
+            run = [k for k in reports if edges[i] <= k <= stop]
+            previous = 0.
+            for j, k in enumerate(run):
+                start = (k-enabled)*128 + delay
+                if start >= 32000:
+                    return
+                level = min(peak, .01*(j+1), .01*(len(run)-1-j), .001*(k-enabled))
+                if level != previous:
+                    after[2] += f":{start},{4*level},0"
+                    previous = level
+
     def test_ramp_needs_a_command_inside_the_observation_window(self):
         # [1164, 1414) ends before the first command, or before the
         # known path delay has carried even one commanded sample to the mic.
@@ -310,12 +351,13 @@ class InvalidReply(unittest.TestCase):
 
             def check(decision, outcome):
                 replies = [base, ("1 1164 " + decision + " " + outcome).split()]
+                self.attach_drive(*replies, delay)
                 with patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
                         patch.object(resonance, "_run", return_value=iter(replies)):
                     return ramp.compare("93")
 
             self.assertEqual(check("weak_drive 0", stopped)["cases"][0]["decision"], "weak_drive")
-            for decision in ("adjusted .002", "inconclusive 0", "out_of_range 0"):
+            for decision in ("adjusted .002", "inconclusive 0", "out_of_range 0", "trend 0"):
                 with self.subTest(first=first, delay=delay, decision=decision), self.assertRaises(bench.Refused):
                     check(decision, held if decision.startswith("adjusted") else stopped)
 
@@ -324,8 +366,10 @@ class InvalidReply(unittest.TestCase):
         plan = (93000, delay, 150, 30, -1, 1, 1, 700, 6000, 0)
         fit = " supported 150 -1 20 20"
         prefix = f"1 {enabled} "
-        return ramp._pair(("steady", plan, 16, 0), (prefix + "inactive 0 " + left + fit).split(),
-                          (prefix + decision + " " + right + fit).split())
+        before = (prefix + "inactive 0 " + left + fit).split()
+        after = (prefix + decision + " " + right + fit).split()
+        InvalidReply.attach_drive(before, after, delay)
+        return ramp._pair(("steady", plan, 16, 0), before, after)
 
     def test_ramp_command_history_before_the_split(self):
         held = "held 3289 1177 2112 .12 26"
@@ -392,9 +436,10 @@ class InvalidReply(unittest.TestCase):
         # appear with a rejected correction.
         a = "lost_lock 1614 1177,1439,1452 424 .09 -"
         b = a.replace("1439,1452", "1464,1477")
-        self.pair_commands(a, a, decision="inconclusive 0")
-        with self.assertRaises(ValueError):
-            self.pair_commands(a, b, decision="inconclusive 0")
+        for decision in ("inconclusive 0", "trend 0"):
+            self.pair_commands(a, a, decision=decision)
+            with self.assertRaises(ValueError):
+                self.pair_commands(a, b, decision=decision)
 
     def test_report_slew_bounds_after_shared_history_and_gaps(self):
         held = "held 3289 1177 2112 .12 26"
@@ -453,13 +498,87 @@ class InvalidReply(unittest.TestCase):
         left = "lost_lock 1614 1402 212 .09 -"
         right = "held 3289 1402 1887 .12 26"
         self.pair_commands(left, left, 1535, "weak_drive 0")
-        for decision in ("adjusted .002", "out_of_range 0", "inconclusive 0"):
+        for decision in ("adjusted .002", "out_of_range 0", "inconclusive 0", "trend 0"):
             with self.subTest(decision=decision), self.assertRaises(ValueError):
                 self.pair_commands(left, right if decision.startswith("adjusted") else left, 1535, decision)
         self.pair_commands(left, right, 1408)
         tiny = "held 3289 1177 2112 .000001 0"
         with self.assertRaises(ValueError):
             self.pair_commands(tiny, tiny, decision="inconclusive 0")
+
+    def test_ramp_rejects_impossible_energy_in_a_single_segment(self):
+        # A partial window and one complete window. Both carry too
+        # little projection energy even at maximum calibration gain.
+        for delay, peak in ((1450, ".0029"), (256, ".000247")):
+            row = f"lost_lock 1614 1402 212 {peak} -"
+            self.pair_commands(row, row, delay, "weak_drive 0")
+            for decision in ("trend 0", "inconclusive 0", "adjusted .002", "out_of_range 0"):
+                with self.subTest(delay=delay, decision=decision), self.assertRaises(ValueError):
+                    self.pair_commands(row, row, delay, decision)
+
+        for delay, peak in ((1450, ".004"), (256, ".000251")):
+            row = f"lost_lock 1614 1402 212 {peak} -"
+            self.pair_commands(row, row, delay, "trend 0")
+
+    def test_command_phase_changes_inside_observation_window(self):
+        # Two commands 13 blocks apart. The last fit window spans a
+        # phase reversal. Use a direct real least squares reference.
+        hz, origin = 93.04, (1164-289)*128
+        power = 0.
+        for start in (29440, 30720):
+            cc = ss = cs = yc = ys = 0.
+            for i in range(start, start+1280):
+                phase = 2*math.pi*hz*(origin+i)/16000
+                c, s = math.cos(phase), math.sin(phase)
+                sign = 0 if i < 29696 else 1 if i < 31360 else -1
+                y = sign*(.0032*c-.0024*s)
+                cc += c*c
+                ss += s*s
+                cs += c*s
+                yc += y*c
+                ys += y*s
+            power += ((ss*yc-cs*ys)**2 + (cc*ys-cs*yc)**2)/(cc*ss-cs*cs)**2
+
+        def check(energy, second="-.0032,-.0024"):
+            label = f"trend:{hz},1,{energy}:29696,.0032,.0024:31360,{second} 0"
+            row = "lost_lock 1614 1389 225 .004 -"
+            self.pair_commands(row, row, 896, label)
+
+        check(power)
+        with self.assertRaises(ValueError):
+            check(power*1.0001)
+        # Same peak and timing but no reversal leave substantially more drive.
+        check(power*1.5, ".0032,.002399")
+        with self.assertRaises(ValueError):
+            check(power*1.5)
+
+    def test_replay_needs_consistent_drive_evidence(self):
+        row = "lost_lock 1614 1402 212 .000251 -"
+
+        def check(trace):
+            return self.pair_commands(row, row, 256, "trend:" + trace + " 0")
+
+        # One exact window. The available squared projection is .001004**2.
+        valid = "93,4,1.008016e-6:30720,.001004,0"
+        self.assertEqual(check(valid)["decision"], "trend")
+        for bad in ("", "93,4,1.008016e-6", valid.replace("93,", "93.051,"),
+                    valid.replace(",4,", ",4.1,"), valid.replace("1.008016", "1.009"),
+                    valid.replace("1.008016e-6", "1e-6"), valid.replace(".001004", ".00101"),
+                    valid.replace("1.008016e-6", "nan"), valid.replace(".001004", "inf"),
+                    valid.replace("30720", "30721"), valid.replace("30720", "32000"),
+                    valid + ":30720,.001,0", valid.replace(".001004", "0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+
+    def test_quiet_commands_throughout_the_ramp_cannot_support_a_fit(self):
+        # Even a full window at 4 times the reported peak cannot
+        # sustain the required projection energy across 25 windows.
+        for peak in (".00003", ".000045"):
+            row = f"lost_lock 1614 1177 437 {peak} -"
+            self.pair_commands(row, row, decision="weak_drive 0")
+            for decision in ("trend 0", "adjusted .002", "out_of_range 0", "inconclusive 0"):
+                with self.subTest(peak=peak, decision=decision), self.assertRaises(ValueError):
+                    self.pair_commands(row, row, decision=decision)
 
     def test_mismatch_requires_an_earlier_reference(self):
         # Alternating 13/12-block reports, including a partial first window.
@@ -471,16 +590,70 @@ class InvalidReply(unittest.TestCase):
         later = "mismatch 1189 1177 12 .008 -"
         self.pair_commands(later, later, decision="incomplete 0")
 
-    def test_calibration_and_listening_precede_their_boundary_blocks(self):
-        def compare(records):
-            trials, replies = [], []
-            for trial, frozen, candidate in records:
-                trials.append(trial)
-                replies.extend([frozen.split(), candidate.split()])
-            with patch.object(ramp, "_trials", return_value=trials), \
-                    patch.object(resonance, "_run", return_value=iter(replies)):
-                return ramp.compare("93")
+    @staticmethod
+    def compare_replies(records):
+        trials, replies = [], []
+        for trial, frozen, candidate in records:
+            trials.append(trial)
+            replies.extend([frozen.split(), candidate.split()])
+        with patch.object(ramp, "_trials", return_value=trials), \
+                patch.object(resonance, "_run", return_value=iter(replies)):
+            return ramp.compare("93")
 
+    def test_event_peak_respects_observed_commands_before_the_event(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        steady, event = ("steady", plan, 16, 0), ("startup", plan[:-1] + (1,), 8, 0)
+        fit = " supported 150 -1 20 20"
+
+        def compare(reverse, peak, commands, interrupted_peak):
+            a = f"1 1164 inactive 0 lost_lock 1614 1177 437 {peak} -" + fit
+            b = f"1 1164 inactive 0 source_lost 1292 1177 115 {interrupted_peak} -" + fit
+            records = [(steady, a, a.replace("inactive", "trend:93,1,1.2e-6:" + commands)),
+                       (event, b, b.replace("inactive", "incomplete"))]
+            self.compare_replies(records[::-1] if reverse else records)
+
+        # The last command before a stop at 1292 was proposed for block
+        # 1289 (the event block); the next report at 1302 is independent.
+        constant = "1701,.00025,0"
+        change = "1701,.00001,0:"
+        for reverse in (True, False):
+            compare(reverse, ".00025", constant, ".00025")
+            compare(reverse, ".0004", change + "17701,.0004,0", ".00001")
+            for peak, commands, reported in ((".00025", constant, ".00001"),
+                                             (".0004", change + "16037,.0004,0", ".00001"),
+                                             (".0004", change + "17701,.0004,0", ".00025")):
+                with self.subTest(reverse=reverse, commands=commands), self.assertRaises(bench.Refused):
+                    compare(reverse, peak, commands, reported)
+
+    def test_complete_fit_must_agree_on_shared_window_energy(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        steady, event = ("steady", plan, 16, 0), ("startup", plan[:-1] + (7,), 8, 0)
+
+        def compare(reverse, total, other, enabled=1164):
+            start = (1177-enabled)*128 + 37
+            base = f"1 {enabled} inactive 0 lost_lock 1614 1177 437 .0004 - supported 150 -1 20 20"
+
+            def reply(value):
+                reason = f"trend:93,1,{value}:{start},.0004,0" if value else "weak_drive"
+                return base.replace("inactive", reason)
+
+            records = [(steady, base, reply(total)), (event, base, reply(other))]
+            self.compare_replies(records[::-1] if reverse else records)
+
+        # At block 1289, 12 whole windows are shared. The event can
+        # change the straddling window and the 12 that follow it.
+        for reverse in (True, False):
+            compare(reverse, 3.6e-6, 3.6e-6)
+            compare(reverse, 3.6e-6, 1.52e-6)
+            compare(reverse, 3.08e-6, None)
+            # Enable at 1169 places the event exactly on a window edge.
+            compare(reverse, 3.6e-6, 1.52e-6, 1169)
+            for total, other in ((3.6e-6, 1.2e-6), (3.6e-6, None),
+                                 (3.6e-6, 1.51999e-6), (3.08001e-6, None)):
+                with self.subTest(reverse=reverse, total=total, other=other), self.assertRaises(bench.Refused):
+                    compare(reverse, total, other)
+
+    def test_calibration_and_listening_precede_their_boundary_blocks(self):
         pure, quiet = list(ramp._trials("93.000", False))[:2]
         reject = "0 0 inactive 0 weak_path 110 0 0 0 - incomplete 0 0 0 0"
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
@@ -488,8 +661,8 @@ class InvalidReply(unittest.TestCase):
         row = "1 1289 inactive 0 lost_lock 1302 0 0 0 - supported 150 -1 20 20"
         unstable = row.replace("inactive", "unstable")
         waiting = row.replace("inactive", "incomplete")
-        compare([(pure, reject, reject), (quiet, reject, reject)])
-        compare([(steady, row, unstable), (event, row, unstable)])
+        self.compare_replies([(pure, reject, reject), (quiet, reject, reject)])
+        self.compare_replies([(steady, row, unstable), (event, row, unstable)])
         conflicts = [[(steady, row, unstable), (event, row, waiting)]]
         for bad in ("weak_path 220", "unstable_probe 110", "unstable_probe 220"):
             other = reject.replace("weak_path 110", bad)
@@ -497,7 +670,7 @@ class InvalidReply(unittest.TestCase):
         for records in conflicts:
             for order in (records, records[::-1]):
                 with self.subTest(last=order[-1][2]), self.assertRaises(bench.Refused):
-                    compare(order)
+                    self.compare_replies(order)
 
     def test_event_cannot_rewrite_earlier_results(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
@@ -514,6 +687,8 @@ class InvalidReply(unittest.TestCase):
                 trials.reverse()
                 records.reverse()
             replies = [(r + fit).split() for pair in records for r in pair]
+            self.attach_drive(replies[0], replies[1])
+            self.attach_drive(replies[2], replies[3])
             with patch.object(ramp, "_trials", return_value=trials), \
                     patch.object(resonance, "_run", return_value=iter(replies)):
                 return ramp.compare("93")["cases"][int(not reverse)]
@@ -568,10 +743,13 @@ class InvalidReply(unittest.TestCase):
                     improved.replace("adjusted", "unknown"), improved.replace("1 1164", "0 1164"),
                     "1 1164 unstable 0 " + held, "1 1164 incomplete 0 " + source,
                     "1 1164 short_history 0 " + source,
+                    "1 1164 trend .002 " + source, "1 1164 trend 0 " + held, "1 1164 trend 0 " + early,
                     "1 1164 adjusted .002 " + early, improved[:-3]):
+            replies = [ref.split(), bad.split()]
+            self.attach_drive(*replies)
             with self.subTest(bad=bad), self.assertRaises(bench.Refused), \
                     patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
-                    patch.object(resonance, "_run", return_value=iter([ref.split(), bad.split()])):
+                    patch.object(resonance, "_run", return_value=iter(replies)):
                 ramp.compare("93")
 
     def test_reconstruction_refuses_mixed_or_incomplete_pairs(self):

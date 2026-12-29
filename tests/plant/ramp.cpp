@@ -16,7 +16,10 @@ struct Frozen final : roomtone::Control::EchoStudy {
     }
 };
 
-void check(double beta, unsigned listening, bool unstable, bool silent, const char* reason) {
+enum class Variation { steady, rise, fade, aligned };
+
+void check(double beta, unsigned listening, bool unstable, bool silent, const char* reason,
+           Variation variation = Variation::steady) {
     Frozen frozen;
     RampDecision result;
     RampEcho study(frozen, result);
@@ -48,11 +51,16 @@ void check(double beta, unsigned listening, bool unstable, bool silent, const ch
     for (unsigned k = 0; k < 2*duration; k += block) {
         t.enable = k == 0;
         audio::Block mic{};
-        const double level = .07 * (1 + (k/(10*block))%25) / 25;
+        // 25 window midpoints. Only 'aligned' makes the drive exactly
+        // proportional to time, so even a steady source is ambiguous.
+        const double t_mid = (k/(10*block))%25 + .5;
+        const double level = .07 * (t_mid + (variation == Variation::aligned ? 0. : .5)) / 25;
+        const double slope = variation == Variation::rise ? .005 : variation == Variation::fade ? -.005 : 0.;
+        const double amplitude = .12 * (1 + slope*t_mid/25);
         const IQ delayed = silent ? IQ{} : -level*unit;
         const IQ predicted = IQ{.72, .34} * delayed;
         // A different error after the first fit must never trigger refitting.
-        const IQ total = .12*unit + predicted + (k < duration ? beta : -beta)*delayed;
+        const IQ total = amplitude*unit + predicted + (k < duration ? beta : -beta)*delayed;
         for (unsigned i = 0; i < block; ++i)
             mic[i] = float(std::real(total * turn(t.hz, t.first+i-origin)));
         study.prepare(t, mic);
@@ -74,6 +82,10 @@ void check(double beta, unsigned listening, bool unstable, bool silent, const ch
 int main() {
     check(.006, 513, false, false, "adjusted");
     check(-.006, 513, false, false, "adjusted");
+    // Without the veto, a 0.5% change reverses the apparent error.
+    check(.006, 513, false, false, "trend", Variation::rise);
+    check(-.006, 513, false, false, "trend", Variation::fade);
+    check(.006, 513, false, false, "trend", Variation::aligned);
     check(.009, 513, false, false, "out_of_range");
     check(.006, 499, false, false, "short_history");
     check(.006, 513, true, false, "unstable");

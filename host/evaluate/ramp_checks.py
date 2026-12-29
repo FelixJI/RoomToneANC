@@ -1,10 +1,14 @@
 """Consistency checks for the host-only ramp comparison."""
 import math
+from typing import NamedTuple
 
 from . import resonance as replay
 
 
 BLOCK_SAMPLES = 128
+WINDOW_BLOCKS = 10
+MIN_EXCITATION = 1.e-6
+PROJECTION_ALLOWANCE = 1 + 1.e-8
 RAMP_BLOCKS = 2 * replay.BLOCKS_PER_SECOND
 SLEW = .01
 REPORTS = tuple(k for k in range(replay.EARLIEST_ENABLE_END, replay.END+1) if replay._control_report(k))
@@ -30,7 +34,7 @@ def _commands(side, changes):
     return active
 
 
-def _bounds(sides, active, split, enabled):
+def _bounds(sides, active, split, enabled, drives):
     """Largest possible levels under slew, silence and a shared prefix."""
     first = sides[0]["first_control_block"]
     last_block = max(map(len, active))
@@ -39,48 +43,117 @@ def _bounds(sides, active, split, enabled):
         if side["peak_command"] > sides[1-i]["peak_command"] and not any(active[i][split:]):
             raise ValueError
     levels = []
-    for side, state in zip(sides, active):
+    for side, state, drive in zip(sides, active, drives):
         # Each proposal changes by at most SLEW. A later return to
         # zero bounds the preceding commands too. A fault just ends the run.
         v = [side["peak_command"] if state[k] else 0. for k in reports if k < len(state)]
+        if drive:
+            for i, k in enumerate(reports[:len(v)]):
+                if k in drive.commands:
+                    v[i] = min(v[i], abs(drive.commands[k]))
         for i in range(len(v)-2, -1, -1):
             v[i] = min(v[i], v[i+1]+SLEW)
         levels.append(v)
+    # Each trace constrains its own run. Intersect only the common
+    # reports, then verify the observed magnitudes against that result
+    # even when the other run stopped before it could return a trace.
     for i, (x, y) in enumerate(zip(*levels)):
         if reports[i] >= split:
             break
         levels[0][i] = levels[1][i] = min(x, y)
-    for side, v in zip(sides, levels):
+    for side, v, drive in zip(sides, levels, drives):
         # The initial report may be partial. The timed ramp cannot
         # advance faster than 0.25 in 250 blocks.
         last = 0.
         for i, value in enumerate(v):
             last = v[i] = min(value, last+SLEW, .25*(reports[i]-enabled)/RAMP_BLOCKS)
+            k = reports[i]
+            if drive and k in drive.commands and abs(drive.commands[k]) > v[i] + 1.e-10:
+                raise ValueError
         if side["peak_command"] > max(v) + 1.e-10:
             raise ValueError
-    return list(zip(reports, levels[0]))
 
 
-def _drive_bound(updates, enabled, delay):
-    # Bound the in-phase projection in each 80 ms window. Calibration
-    # gain is at most 4. The negative-frequency image is bounded by
-    # 1/sin(2*pi*90/16000) < 29 over the entire carrier band.
-    window = 10*BLOCK_SAMPLES
-    sums = [0.] * (RAMP_BLOCKS//10)
+class _Drive(NamedTuple):
+    hz: float
+    gain: float
+    excitation: float
+    commands: dict
+    windows: tuple
+
+
+def _projection_energy(hz, enabled, segments):
+    """Exact real sinusoid fit per window from the piecewise constant IQ prediction."""
+    omega = 2*math.pi*hz / (replay.BLOCKS_PER_SECOND*BLOCK_SAMPLES)
+    origin = (enabled-replay.VERIFICATION_END)*BLOCK_SAMPLES
+    size = WINDOW_BLOCKS*BLOCK_SAMPLES
     finish = RAMP_BLOCKS*BLOCK_SAMPLES
-    for i, (k, level) in enumerate(updates):
-        start = (k-enabled)*BLOCK_SAMPLES + delay
-        if start >= finish:
-            break
-        stop = finish
-        if i+1 < len(updates):
-            stop = min(stop, (updates[i+1][0]-enabled)*BLOCK_SAMPLES + delay)
+
+    def image(start, n):
+        # Sum of exp(-2j*theta) on this particular contiguous span.
+        phase = -omega*(2*(origin+start) + n-1)
+        return complex(math.cos(phase), math.sin(phase)) * (math.sin(n*omega)/math.sin(omega))
+
+    # Twice the complex inner product of the real prediction with the carrier.
+    sums = [0j] * (finish//size)
+    for (start, value), (stop, _) in zip(segments, segments[1:] + [(finish, 0j)]):
         while start < stop:
-            index = start//window
-            boundary = min(stop, (index+1)*window)
-            sums[index] += level*(boundary-start)
-            start = boundary
-    return sum((2*4*s/(window-29))**2 for s in sums)
+            index = start//size
+            length = min(stop, (index+1)*size) - start
+            sums[index] += length*value + image(start, length)*value.conjugate()
+            start += length
+    energy = []
+    for i, total in enumerate(sums):
+        mirror = image(i*size, size)
+        fit = (size*total - mirror*total.conjugate()) / (size**2 - abs(mirror)**2)
+        energy.append(abs(fit)**2)
+    return tuple(energy)
+
+
+def _drive(row, fields, active):
+    """Check evidence for decisions that require non-negligible excitation."""
+    enabled, delay = row["enable_block"], row["delay_samples"]
+    f, scale, power = fields[0].split(",")
+    hz = replay._number(f, 90, 110)
+    gain = replay._number(scale, .2, 4)
+    excitation = float(power)
+    if (abs(hz-row["hz"]) > .05 + 110*math.ulp(1.) or
+            not math.isfinite(excitation) or excitation <= MIN_EXCITATION):
+        raise ValueError
+    segments, changes = [], {}
+    previous = 0j
+    for item in fields[1:]:
+        offset, real, imag = item.split(",")
+        start, value = int(offset), complex(float(real), float(imag))
+        block, extra = divmod(start-delay, BLOCK_SAMPLES)
+        if (block <= 0 or extra or start >= RAMP_BLOCKS*BLOCK_SAMPLES or
+                not replay._control_report(enabled+block) or segments and start <= segments[-1][0] or
+                not math.isfinite(abs(value)) or value == previous or abs(value-previous) > gain*SLEW+1.e-10):
+            raise ValueError
+        segments.append((start, value))
+        changes[enabled+block] = value/gain
+        previous = value
+
+    # Undo the delay and gain. A fixed phase rotation does not change
+    # command magnitudes, slew or transitions to and from silence.
+    commands = {}
+    command = 0j
+    for k in REPORTS:
+        if k <= enabled:
+            continue
+        if (k-enabled)*BLOCK_SAMPLES + delay >= RAMP_BLOCKS*BLOCK_SAMPLES:
+            break
+        command = changes.get(k, command)
+        if bool(command) != bool(active[k]):
+            raise ValueError
+        commands[k] = command
+    # |x| <= |p|. Allow for roundoff between the sample-by-sample C++
+    # oscillator and the closed form, never for missing excitation.
+    windows = _projection_energy(hz, enabled, segments)
+    available = sum(windows)
+    if available <= MIN_EXCITATION or excitation > available*PROJECTION_ALLOWANCE:
+        raise ValueError
+    return _Drive(hz, gain, excitation, commands, windows)
 
 
 def _stop(side, enabled):
@@ -139,7 +212,10 @@ def _score(row, side):
         raise ValueError
 
 
-def validate(row, changes):
+def validate(row, changes, fields):
+    requires = row["decision"] in ("adjusted", "out_of_range", "inconclusive", "trend")
+    if requires != bool(fields):
+        raise ValueError
     sides = row["baseline"], row["candidate"]
     a, b = (_commands(side, edges) for side, edges in zip(sides, changes))
     enabled = row["enable_block"]
@@ -147,7 +223,7 @@ def validate(row, changes):
         if (row["installed"] or a != b or sides[0] != sides[1] or
                 any(s["control_blocks"] or s["reason"] in replay.FAULTS for s in sides)):
             raise ValueError
-        return a, b
+        return (a, b), None
 
     end, last = min(len(a), len(b)), max(len(a), len(b))
     first = sides[0]["first_control_block"]
@@ -187,11 +263,22 @@ def validate(row, changes):
                         raise ValueError
     elif a != b or sides[0] != sides[1]:
         raise ValueError
-    updates = _bounds(sides, (a, b), split, enabled) if first else []
-    if reason in ("adjusted", "out_of_range", "inconclusive"):
-        if _drive_bound(updates, enabled, delay) <= 1.e-6:
-            raise ValueError
-    return a, b
+    drive = _drive(row, fields, a) if requires else None
+    if first:
+        _bounds(sides, (a, b), split, enabled, (drive, drive))
+    return (a, b), drive
+
+
+def _shared_energy(drive, peer, decision, common):
+    # Already completed windows have identical x. Only later windows,
+    # including any straddling the event, can add to the difference.
+    # A weak fit also completed all windows and has a known upper bound.
+    if not drive or (not peer and decision != "weak_drive"):
+        return
+    ceiling = peer.excitation if peer else MIN_EXCITATION
+    remaining = sum(drive.windows[common:])
+    if drive.excitation > ceiling + remaining*PROJECTION_ALLOWANCE:
+        raise ValueError
 
 
 def check_scenarios(records):
@@ -199,29 +286,40 @@ def check_scenarios(records):
     # and its start time vary. Compare every shared prefix, in either order.
     groups = {}
     calibrations = {}
-    for trial, row, active, fit in records:
+    gains = {}
+    for trial, row, active, fit, drive in records:
         _, plan, _, colored = trial
         # Return, disturbance and colored background all begin after
         # calibration. All calibration failures have the same empty fit.
         key = plan[:6], plan[7]
         base = row["baseline"]
         failure = (base["blocks"], base["reason"]) if base["stage"] == "rejected" else None
+        if drive and gains.setdefault(key, drive.gain) != drive.gain:
+            raise ValueError
         result = fit, failure
         if calibrations.setdefault(key, result) != result:
             raise ValueError
         group = groups.setdefault((plan[:-1], colored), [])
-        for other, states in group:
+        for other, states, previous in group:
             event = min(r["event_block"] or replay.END for r in (row, other))
             enabled = row["enable_block"]
             if min(enabled or replay.END+1, other["enable_block"] or replay.END+1) <= event:
                 if enabled != other["enable_block"] or row["installed"] != other["installed"]:
                     raise ValueError
+                if drive and previous and (drive.hz != previous.hz or any(
+                        command != previous.commands.get(k)
+                        for k, command in drive.commands.items() if k <= event)):
+                    raise ValueError
+                common = (event - enabled) // WINDOW_BLOCKS
+                _shared_energy(drive, previous, other["decision"], common)
+                _shared_energy(previous, drive, row["decision"], common)
                 # RampEcho.begin uses only the preceding listening blocks,
                 # even when the first disturbed block also enables control.
                 if (enabled + RAMP_BLOCKS <= event or
                         min(row["baseline"]["blocks"], other["baseline"]["blocks"]) <= event or
                         "unstable" in (row["decision"], other["decision"])):
-                    if (row["decision"], row["gain_step"]) != (other["decision"], other["gain_step"]):
+                    if ((row["decision"], row["gain_step"]) != (other["decision"], other["gain_step"])
+                            or drive != previous):
                         raise ValueError
             for method, a, b in zip(("baseline", "candidate"), active, states):
                 x, y = row[method], other[method]
@@ -232,5 +330,5 @@ def check_scenarios(records):
                     if any(x[k] != y[k] for k in ("blocks", "reason", "peak_command", "control_blocks")):
                         raise ValueError
                 elif x["first_control_block"] and x["first_control_block"] <= event:
-                    _bounds((x, y), (a, b), event+1, enabled)
-        group.append((row, active))
+                    _bounds((x, y), (a, b), event+1, enabled, (drive, previous))
+        group.append((row, active, drive))
