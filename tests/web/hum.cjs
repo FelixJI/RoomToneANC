@@ -99,11 +99,17 @@ async function replay(browser,width) {
         spoken:get('#spoken').textContent, caption:get('#spectrum').getAttribute('aria-label'),
         labels:[...document.querySelectorAll('#spectrum text')].map(e=>e.textContent),
         parts:[...document.querySelectorAll('#parts dd')].map(e=>e.textContent),
+        companions:[...document.querySelectorAll('#companions dl div')].map(row=>
+          [...row.children].map(e=>e.textContent)),
         dots:[...document.querySelectorAll('#spectrum circle')].map(e=>e.cx.baseVal.value),
         overflow:document.documentElement.scrollWidth>innerWidth,
         private:document.body.textContent.includes('private-sample.wav')
       };
     });
+    if (r.kind!=='repeat') {
+      assert.deepEqual(r.companions,[]);
+      assert.doesNotMatch(r.spoken,/半频附近|二倍频附近/);
+    }
     assert(!r.overflow && !r.private);
     assert.deepEqual(errors,[]);
     return r;
@@ -124,6 +130,24 @@ async function replay(browser,width) {
       assert(r.dots[1]-r.dots[0]>=10,JSON.stringify(r.dots));
     } else {
       for (const part of r.parts) assert(Math.abs(parseFloat(part)-first)<=.05,part);
+    }
+  }
+  function checkCompanions(r,half,twice) {
+    assert.equal(r.kind,'repeat');
+    assert.match(r.spoken,/图外伴随峰.*相对主峰/);
+    assert.deepEqual(r.companions.map(c=>c[0]),['半频附近','二倍频附近']);
+    for (const [i,[label,value]] of r.companions.entries()) {
+      assert(r.spoken.includes(label+' '+value),r.spoken);
+      const expected = i ? twice : half;
+      if (!expected) {
+        assert.equal(value,'未见匹配峰');
+        continue;
+      }
+      const match = value.match(/^([\d.]+) Hz · ([−+]?[\d.]+) dB$/);
+      assert(match && !value.includes('−0.0 dB'),value);
+      assert(Math.abs(Number(match[1])-expected[0])<=.02,value);
+      const db = Number(match[2].replace('−','-'));
+      assert(Math.abs(db-20*Math.log10(expected[1]))<=.2,value);
     }
   }
   function checkError(r,pattern) {
@@ -147,7 +171,39 @@ async function replay(browser,width) {
   await activate('#zoom');
   checkPeaks(await reading(),99.6,100);
   checkPeaks(await demo('single'),99.6);
+  const related = await demo('related');
+  checkPeaks(related,99.6);
+  checkCompanions(related,[49.8,.25],[199.2,.05]);
+  await activate('#zoom');
+  assert.match(await page.getAttribute('#spectrum','aria-label'),/86 到 114/);
+  checkCompanions(await reading(),[49.8,.25],[199.2,.05]);
+  const shifted = await demo('offset');
+  checkPeaks(shifted,99.6);
+  checkCompanions(shifted);
   assert.equal((await demo('am')).kind,'unsure');
+
+  // The right channel alone has companions, and only in the first window.
+  const layered = wave((t,ch)=>sine(93,t,.48)+(ch && t<6 ? .25*sine(46.5,t,.2)+.05*sine(186,t,1.4) : 0),
+    {rate:48000,bits:24,extended:true,channels:2,seconds:12});
+  await choose(layered);
+  checkCompanions(await reading());
+  await page.selectOption('#channel','1');
+  const both = await reading();
+  checkPeaks(both,93);
+  checkCompanions(both,[46.5,.25],[186,.05]);
+  assert.match(both.spoken,/半频附近.*46\.50 Hz.*−12\.0 dB.*二倍频附近.*186\.00 Hz.*−26\.0 dB/);
+  await activate('#next');
+  checkCompanions(await reading());
+  await activate('#prev');
+  checkCompanions(await reading(),[46.5,.25],[186,.05]);
+  const firstFrame = layered.indexOf('data')+8, partBytes = 6*48000*6;
+  const companionReads = await page.evaluate(()=>window.reads.filter(([a,b])=>b-a>10000));
+  const firstPart = [firstFrame,firstFrame+partBytes];
+  assert.deepEqual(companionReads,[firstPart,firstPart,[firstFrame+partBytes,firstFrame+2*partBytes],firstPart]);
+  await activate('#clear');
+  await page.evaluate(()=>{window.reads=[];});
+  assert.equal(await page.textContent('#companions'),'');
+  assert.equal(await page.textContent('#spoken'),'');
 
   const stereo = wave((t,ch) => {
     if (t<6) return (ch?-1:1)*sine(93,t);
@@ -200,6 +256,39 @@ async function replay(browser,width) {
   await activate('#clear');
 
   if (!mobile) {
+    // Actual offsets, not just 0.5 and 2 times the rounded main peak.
+    for (const [rate,bits,f,half,twice] of [
+      [8000,16,90,[45,1.25]], [12000,24,110,null,[220,.2]],
+      [16000,16,99.6,[49.88,.4],[199.12,.25]],
+      [22050,24,100,[50,1],[200,.3]], [24000,16,93,[46.43,.4],[186.07,.3]],
+      [32000,24,94.95,null,[189.9,.3]], [44100,16,108,[54,.05]]
+    ]) {
+      const tone = (t,p,phase) => p ? p[1]*sine(p[0],t,phase) : 0;
+      await choose(wave(t=>sine(f,t,.71)+tone(t,half,.23)+tone(t,twice,1.9),{rate,bits}));
+      const read = await reading();
+      checkPeaks(read,f);
+      checkCompanions(read,half,twice);
+    }
+    // Reject a misleading 2x independently of the good half-frequency.
+    for (const other of [
+      t=>.03*sine(186,t), t=>.4*sine(186.15,t),
+      t=>.4*sine(186,t)+.25*sine(187,t),
+      t=>.25*sine(186,t)*(t<2 ? .45 : 1),
+      t=>.4*sine(186,t)*(t>=4 ? -1 : 1),
+      t=>.4*sine(186,t)*Math.cos(2*Math.PI*.2*(t-3)),
+      ...[0,1,2].map(k=>t=>Math.floor(t/2)===k ? 0 : .4*sine(186,t))
+    ]) {
+      await choose(wave(t=>sine(93,t)+.2*sine(46.5,t,.57)+other(t),{rate:8000}));
+      checkCompanions(await reading(),[46.5,.2]);
+    }
+    // High tones would fold onto both expected peaks if decimated to 2 kHz.
+    await choose(wave(t=>sine(110,t)+sine(1945,t)+sine(1780,t),{rate:48000}));
+    checkCompanions(await reading());
+    await choose(wave(t=>(.4+2.7*Math.sin(2*Math.PI*96*t))/32768));
+    checkCompanions(await reading());
+    await choose(wave(t=>sine(93,t)+sine(94,t)+.5*sine(46.5,t)+.4*sine(186,t)));
+    checkPeaks(await reading(),93,94);
+
     // Rounded endpoints differ by 0.39 Hz. Power varies at about 0.397 Hz.
     await choose(wave(t=>.098*Math.cos(2*Math.PI*90.037*t+1.137)+
                         .069*Math.cos(2*Math.PI*90.434*t+2.4),{rate:12000}));
@@ -298,7 +387,7 @@ async function replay(browser,width) {
     // A pending old success or failure must not overwrite a newer selection.
     for (const action of ['replace','demo','clear']) {
       await page.evaluate(()=>{window.pauseRead=true;});
-      await choose(ok);
+      await choose(wave(t=>sine(93,t)+.25*sine(186,t)));
       await page.locator('html[data-pending]').waitFor();
       assert(await page.isHidden('#result'));
       if (action==='replace') {
@@ -311,13 +400,15 @@ async function replay(browser,width) {
         await new Promise(requestAnimationFrame);
       },action==='demo');
       if (action==='replace') checkError(await reading(),/不完整/);
-      else if (action==='demo') checkPeaks(await reading(),99.6);
+      else if (action==='demo') checkCompanions(await reading());
       else assert.match(await page.textContent('#notice'),/已清除/);
       assert(await page.isHidden('#filebar'));
     }
   }
-  // The same recording can get quieter in the chosen band and louder overall.
+  await demo('related');
   await activate('#powerMode');
+  assert.equal(await page.textContent('#companions'),'');
+  // The same recording can get quieter in the chosen band and louder overall.
   async function comparison() {
     await page.locator('#comparison:not([hidden]), #notice[data-error=true]:not([hidden])').waitFor();
     const result = await page.evaluate(() => ({
