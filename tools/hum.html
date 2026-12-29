@@ -1045,7 +1045,7 @@ function rangeInspector({slices,wide,cap,floor,picks,focus}) {
   const explain = add(panel,'details','');
   add(explain,'summary','参考线和提示怎么算？');
   add(explain,'p','对选中的中段窗口，比较前后 18 格的同一频段和两旁各移 1 Hz 的频段，取其中最高功率作为参考线。靠近 80 或 200 Hz 时只用范围内的频段。过弱的频段用该格可读底限代替。任一前后格的宽带读数过弱时不画参考线。');
-  add(explain,'p','只标出超出最多且差值同时高于本格可读底限和本格宽带功率 10% 的频段。有过弱或突增警示时优先定位到警示格。其余先看中段九格内超出参考线最多的频段，增量在六位有效数字下并列时选靠中间的一格。前后片段中短暂的强声会抬高参考线。频移、同一声音变强或边界外的强声漏入都可能触发提示。');
+  add(explain,'p','只标出超出最多且差值同时高于本格可读底限和本格宽带功率 10% 的频段。有过弱或突增警示时优先定位到警示格。其余仅比较中段九格里各自达到提示门槛的频段，先看增量最大的一格。按六位有效数字比较，并列时选靠中间的一格。前后片段中短暂的强声会抬高参考线。频移、同一声音变强或边界外的强声漏入都可能触发提示。');
   function setLabel(button,action,k) {
     button.replaceChildren();
     add(button,'span',action);
@@ -1088,7 +1088,7 @@ function rangeInspector({slices,wide,cap,floor,picks,focus}) {
       note = '虚线为前后参考线。';
       if (increase<0) note += '各频段的增量均未达到提示门槛。';
       else if (picks.slice(9,18).every(p=>p.increase>=0)) note += '中段九格均有频段超过提示门槛。';
-      else if (index===focus) note += '中段增量最大的频段在本格。';
+      else if (index===focus) note += '在中段达到提示门槛的频段中，本格增量最大。';
     }
     status.textContent = '实线为本格功率。'+note;
     const path = v=>v.map((p,i)=>i+','+(97-94*p/scale).toFixed(3)).join(' ');

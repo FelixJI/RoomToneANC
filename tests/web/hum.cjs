@@ -648,6 +648,22 @@ async function replay(browser,width) {
       assert.match(await page.innerText('#scan'),/未达到提示门槛/);
       assert.equal(await range.inputValue(),String(93+offset));
     }
+    // A larger absolute burst in a louder window falls short of its own 10% gate.
+    await actual(wave(t=>{
+      const amp = t<28 || t>=40 ? .3 : t<32 ? .2+.1*Math.cos(Math.PI*(t-28)/4) : .1;
+      return amp*Math.sin(2*Math.PI*93*t) +
+        (t>=20 && t<24 ? .08*Math.sin(2*Math.PI*176*t) :
+         t>=36 && t<40 ? .06*Math.sin(2*Math.PI*140*t) : 0);
+    },{rate,bits:24,seconds:60}));
+    assert.equal(await page.textContent('#span4'),'中段 · 36–40 秒');
+    assert.match(await scan(),/139–141 Hz.*26\.5%/s);
+    assert.match(await page.innerText('#scan'),/达到提示门槛.*增量最大/);
+    await pick(9);
+    assert.equal(await suggestions.count(),1);
+    assert.match(await page.innerText('#scan'),/未达到提示门槛/);
+    await range.press('End');
+    for (let i=199; i>176; --i) await range.press('ArrowLeft');
+    assert.match(await scan(),/175–177 Hz.*6\.6%/s);
     // These bursts lie just outside the range. The window still leaks into it.
     for (const f of [79.95,200.05]) {
       await actual(wave(t=>sine(93,t)+(t>=33.4 && t<34.6 ? 1.5*sine(f,t) : 0),
