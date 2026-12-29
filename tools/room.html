@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>同一个频率，换个位置呢？ · RoomToneANC</title>
+<style>
+:root {
+  --ink: #162e35; --soft: #506268; --rule: #d5dedb; --paper: #fffefa;
+  --teal: #00695f; --mint: #e1f2eb; --rust: #96361d;
+  font: 16px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums; accent-color: var(--teal);
+  color: var(--ink); background: #f4f5ef;
+}
+* {box-sizing: border-box}
+[hidden] {display: none !important}
+body {max-width: 1260px; margin: auto; padding: 0 3.5% 2rem}
+h1,h2,h3,p,fieldset {margin: 0}
+h1 {font-size: clamp(1.55rem, 3.1vw, 2.4rem); letter-spacing: -.035em; line-height: 1.3}
+h2,h3 {font-size: 1.04rem}
+button,input {font: inherit; color: inherit; margin: 0; min-width: 0}
+button,input[type=range],.choice {cursor: pointer}
+button {
+  min-height: 44px; border: 1px solid var(--rule); background: var(--paper);
+  border-radius: 8px; padding: .4rem .9rem; font-weight: 600;
+}
+button:hover {border-color: var(--teal); background: var(--mint)}
+button[aria-pressed=true] {color: white; background: var(--ink); border-color: var(--ink)}
+:focus-visible {outline: 3px solid #2368af; outline-offset: 3px}
+small,.hint,details p {font-size: .875rem; color: var(--soft)}
+.row {display: flex; align-items: center; justify-content: space-between; gap: .7rem}
+header {padding: 1rem 0; border-bottom: 1px solid var(--rule)}
+header b {font-size: 1.125rem; letter-spacing: -.025em}
+header small {margin-right: auto; padding-left: .8rem; border-left: 1px solid #b8c6c2}
+#reset {background: transparent; color: var(--teal); border: 0; padding: 0 .3rem; font-size: .9rem}
+#reset:hover {text-decoration: underline}
+.intro {flex-wrap: wrap; padding: 1.55rem 0 1.25rem; gap: 1rem}
+.intro p {color: var(--soft); margin-top: .45rem}
+#examples {display: flex; flex-wrap: wrap; gap: .4rem; font-size: .93rem}
+.board {
+  display: grid; grid-template-columns: 26% minmax(0,1fr) 25%;
+  grid-template-areas: "inputs view probe" "choices view probe";
+  background: var(--paper); border: 1px solid var(--rule);
+  border-radius: 16px; box-shadow: 0 8px 22px #162e3505;
+}
+.board > * {min-width: 0; padding: 1.25rem}
+#inputs {grid-area: inputs; align-self: start}
+#values {display: grid; grid-template-columns: 1fr 1fr; gap: .65rem .8rem; margin: .8rem 0 0}
+#values label {min-width: 0; font-size: .86rem; color: var(--soft)}
+#values input {
+  display: block; margin-top: .2rem; width: 100%; padding: .45rem .55rem;
+  min-height: 44px; border: 1px solid #a9bab7; border-radius: 7px;
+  background: white; color: var(--ink); font-size: 1rem; font-weight: 600;
+}
+#values input:invalid {border-color: var(--rust); background: #fff3ee}
+#choices {grid-area: choices; padding-top: 0; align-self: start}
+#choices h2 {padding-top: .85rem; border-top: 1px solid var(--rule)}
+#count {font-weight: 600; font-size: .9rem; color: var(--teal)}
+#patterns {margin: .55rem -.3rem 0; padding: .3rem; max-height: 17.6rem; overflow: auto}
+.choice {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: .6rem;
+  font-size: .92rem; align-items: center; padding: .45rem .6rem;
+  min-height: 58px; border: 1px solid transparent; border-radius: 8px;
+}
+.choice:hover {border-color: #a0bfb6}
+.choice:has(:checked) {background: var(--mint); color: #00564f}
+.choice:has(:focus-visible) {outline: 2px solid #2368af; outline-offset: 1px}
+.choice small {display: block; font-size: .8rem}
+.choice > span:last-child {font-size: .8rem; color: var(--soft); text-align: right}
+#view {
+  grid-area: view; display: flex; flex-direction: column; gap: .85rem;
+  border-inline: 1px solid var(--rule); padding-inline: 1.55rem;
+}
+#selectedHz {font-size: clamp(1.55rem,2.2vw,1.95rem); font-weight: 700; letter-spacing: -.02em}
+#slice {text-align: right}
+#live,#plane {display: block; color: var(--teal); font-weight: 700; font-size: .95rem}
+@media (min-width:941px) {#live {display: none}}
+#map {flex: 1; display: grid; grid-template-columns: minmax(0,1fr); place-items: center; padding: 12px 21px 19px 29px}
+#wall {position: relative; outline: 1px solid var(--ink); background: #fff5d2}
+#plan {position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y}
+.axis {position: absolute; color: var(--soft); font-size: .8rem; pointer-events: none; white-space: nowrap}
+.axis.x {top: calc(100% + 4px); left: 50%; transform: translateX(-50%)}
+.axis.y {right: calc(100% + 8px); top: 50%; transform: translateY(-50%); line-height: 1.12; text-align: center}
+#marks {position: absolute; inset: 0; pointer-events: none}
+.pin {
+  position: absolute; width: 9px; height: 9px; background: white;
+  border: 2px solid var(--ink); outline: 1px solid white; border-radius: 50%; transform: translate(-50%,-50%);
+}
+#here {background: #ff6738; width: 17px; height: 17px; outline-width: 2px}
+#marks.small .pin {width: 7px; height: 7px}
+#marks.small #here {width: 11px; height: 11px; outline-width: 1px}
+#marks.tight :not(#here) {display: none}
+#path {position: absolute; height: 2px; background: var(--ink); box-shadow: 0 0 0 1px #ffffffcc; margin-top: -1px}
+.legend {display: flex; gap: .65rem; align-items: center; justify-content: center; font-size: .8rem; color: var(--soft)}
+#scale {height: 9px; width: 42%; border-radius: 2px; outline: 1px solid #162e3526}
+#probe {grid-area: probe; display: flex; flex-direction: column; gap: 1rem}
+#result {background: var(--mint); color: #00564f; padding: .85rem 1rem; border-radius: 10px}
+#result h3 {font-size: .9rem; font-weight: 600}
+#result h3::before {content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  border: 1px solid var(--ink); background: #ff6738; margin-right: .4rem}
+#at {font-size: 2.35rem; letter-spacing: -.035em; line-height: 1.3}
+.neighbors {display: grid; grid-template-columns: 1fr 1fr; margin-top: .5rem; border-top: 1px solid #b5d4ca; padding-top: .55rem; gap: .3rem}
+.neighbors b {display: block; font-size: 1.1rem}
+#sliders label {font-size: .88rem; font-weight: 600; flex-wrap: wrap; gap: .15rem}
+#sliders span {font-weight: 400; color: var(--soft)}
+#sliders input {display: block; width: 100%; height: 36px; margin: 0 0 .55rem}
+#sliders input:last-child {margin-bottom: 0}
+#cue {font-size: .91rem; color: var(--ink); border-top: 1px solid var(--rule); padding-top: .9rem}
+#empty {grid-column: 2 / -1; grid-row: 1 / 3; border-left: 1px solid var(--rule); display: grid; place-content: center; text-align: center}
+#empty p {max-width: 30rem; margin: .5rem auto 0; color: var(--soft)}
+#empty[data-error=true] h2 {color: var(--rust)}
+#summary {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+footer {display: flex; flex-wrap: wrap; justify-content: space-between; gap: .7rem; margin: 1.05rem 0}
+details {border-top: 1px solid var(--rule); padding-top: 1rem}
+summary {color: var(--teal); font-weight: 600; cursor: pointer}
+details p {max-width: 56rem; margin-top: .5rem}
+@media (max-width:1080px) {
+  .board {grid-template-columns: 28% minmax(0,1fr) 26%}
+  .board > * {padding-inline: 1rem}
+  .choice {gap: .35rem; padding-inline: .35rem}
+}
+@media (max-width:940px) {
+  .board {
+    grid-template-columns: minmax(250px,36%) minmax(0,1fr);
+    grid-template-areas: "inputs view" "choices view" "probe probe";
+  }
+  #view {border-right: 0}
+  #probe {border-top: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1.7fr}
+  #probe > .row,#cue {grid-column: 1 / -1}
+  #result {align-self: start}
+  #patterns {max-height: 15.6rem}
+}
+@media (max-width:690px) {
+  header {padding: .55rem 0}
+  header small {display: none}
+  .intro {padding: 1rem 0; gap: .65rem}
+  .intro p {font-size: .9rem}
+  #examples {gap: .3rem; width: 100%}
+  #examples button {padding-inline: .3rem; font-size: .86rem; flex: 1 1 auto}
+  .board {grid-template-areas: "inputs" "choices" "view" "probe"; grid-template-columns: minmax(0,1fr)}
+  .board > * {padding: 1rem}
+  #inputs {padding-bottom: .75rem}
+  #values {grid-template-columns: repeat(4,minmax(0,1fr)); gap: .4rem; margin-top: .45rem}
+  #values label {font-size: .8rem}
+  #values input {padding-inline: .32rem}
+  #choices {padding-top: 0}
+  #patterns {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .2rem; max-height: 10.9rem}
+  .choice {grid-template-columns: auto 1fr; gap: .1rem .4rem; line-height: 1.45}
+  .choice input {grid-row: span 2}
+  .choice > span:last-child {text-align: left}
+  #view {border: 0; border-top: 1px solid var(--rule); gap: .6rem}
+  #probe {display: flex; padding-top: .9rem; gap: .7rem}
+  #result {
+    width: 100%; text-align: center; display: grid; grid-template-columns: 1fr 1.25fr 1fr;
+    align-items: center; padding: .8rem .2rem; line-height: 1.4;
+  }
+  #result > div:first-child {grid-area: 1/2; border-inline: 1px solid #b5d4ca}
+  #at {font-size: clamp(1.2rem,5.5vw,1.6rem)}
+  .neighbors {display: contents}
+  .neighbors b {font-size: 1rem}
+  #result small,#result h3 {font-size: .8rem}
+  #result h3::before {margin-right: .2rem}
+  #empty {grid-column: 1; grid-row: 3; border-left: 0; border-top: 1px solid var(--rule)}
+}
+@media (max-width:460px) {
+  #values {grid-template-columns: 1fr 1fr; gap: .48rem .8rem}
+  #values label {display: flex; gap: .4rem; align-items: center}
+  #values input {margin: 0; max-width: 7rem; appearance: textfield}
+  #values input::-webkit-inner-spin-button {appearance: none}
+  #values label > span {flex: none; min-width: 2.35rem}
+  #map {padding-inline: 22px 13px}
+}
+</style>
+</head>
+<body>
+<header class="row">
+  <b class="row">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#00695f"/>
+      <path d="M6 16h4l3-10 5 20 4-15 2 5h2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+    </svg>
+    RoomToneANC
+  </b>
+  <small>房间驻波 · 离线演示</small>
+  <button id="reset">↺ 恢复初始</button>
+</header>
+<main>
+  <div class="row intro">
+    <div>
+      <h1>同一个频率，换个位置呢？</h1>
+      <p>在假想空房里移动测点，看一组驻波的强弱如何变化。</p>
+    </div>
+    <div id="examples" role="group" aria-label="切换示例">
+      <button id="near">93 Hz 附近</button>
+      <button id="twins">两个 100 Hz</button>
+      <button id="layer">换个高度</button>
+    </div>
+  </div>
+  <noscript>请在本地浏览器中启用 JavaScript 计算房间模态。</noscript>
+  <div class="board">
+    <section id="inputs">
+      <div class="row"><h2>房间与观察值</h2><small>90–110 Hz</small></div>
+      <div id="values">
+        <label><span>长 · m</span><input id="length" type="number" min="1" max="12" step="0.01" inputmode="decimal" autocomplete="off" required></label>
+        <label><span>宽 · m</span><input id="width" type="number" min="1" max="12" step="0.01" inputmode="decimal" autocomplete="off" required></label>
+        <label><span>高 · m</span><input id="height" type="number" min="1" max="6" step="0.01" inputmode="decimal" autocomplete="off" required></label>
+        <label><span>观察 Hz</span><input id="tone" type="number" min="90" max="110" step="0.001" inputmode="decimal" autocomplete="off" required></label>
+      </div>
+    </section>
+    <section id="choices">
+      <h2 class="row"><span id="pick">选择房间模态</span><span id="count"></span></h2>
+      <p class="hint" id="sort">按与观察频率的差距排序。<span id="more" hidden>滚动可看更多。</span></p>
+      <div id="patterns" role="radiogroup" aria-labelledby="pick" aria-describedby="sort"></div>
+    </section>
+    <section id="view">
+      <div class="row">
+        <div><h2 id="selectedHz"></h2><p id="direction" class="hint"></p></div>
+        <div class="hint" id="slice">
+          <span id="live" aria-hidden="true"></span>
+          <span id="elevation"></span>
+          <span id="plane" hidden>整层为节点</span>
+        </div>
+      </div>
+      <div id="map">
+        <div id="wall">
+          <canvas id="plan" role="img" aria-describedby="help">用测点滑块核对空间分布。</canvas>
+          <span class="axis x">长 X →</span><span class="axis y">↑<br>Y</span>
+          <div id="marks" aria-hidden="true">
+            <div id="path"></div>
+            <span class="pin" id="wPin"></span><span class="pin" id="ePin"></span>
+            <span class="pin" id="here"></span>
+          </div>
+        </div>
+      </div>
+      <div class="legend">弱 0%<span id="scale" aria-hidden="true"></span>100% 强</div>
+      <p class="hint" id="help">点图移动橙色测点，或用滑块调整。<span id="offsets"></span></p>
+    </section>
+    <section id="probe">
+      <div class="row"><h2>相对声压幅值</h2><small>单个模态</small></div>
+      <div id="result">
+        <div><h3>当前测点</h3><b id="at"></b></div>
+        <div class="neighbors">
+          <div><small>左 20 cm</small><b id="west"></b></div>
+          <div><small>右 20 cm</small><b id="east"></b></div>
+        </div>
+      </div>
+      <div id="sliders">
+        <label class="row" for="x">沿长 X <span id="xValue"></span></label>
+        <input id="x" type="range" min="0" max="100" autocomplete="off" aria-label="沿长 X">
+        <label class="row" for="y">沿宽 Y <span id="yValue"></span></label>
+        <input id="y" type="range" min="0" max="100" autocomplete="off" aria-label="沿宽 Y">
+        <label class="row" for="z">离地 Z <span id="zValue"></span></label>
+        <input id="z" type="range" min="0" max="100" autocomplete="off" aria-label="离地 Z">
+      </div>
+      <p id="cue"></p>
+    </section>
+    <section id="empty" hidden><h2></h2><p></p></section>
+  </div>
+  <p id="summary" role="status" aria-atomic="true"></p>
+  <footer class="hint">
+    <span>100% 取这个模态在全房的最大幅值。图中无法判断实际响度、声源或降噪量。</span>
+    <span>仅本地计算 · 不保存尺寸 · 不采音或播放</span>
+  </footer>
+  <details>
+    <summary>这些条纹、方向和百分比是什么意思？</summary>
+    <p>图中长 X 向右，宽 Y 向上，原点在左下角。高度从地面起算。声音在平行墙面之间来回反射，某些频率会形成稳定的强弱分布，叫作房间模态。括号里的三个数字表示沿长、宽、高的阶数。数字为零时，沿这个方向移动不会改变该模态的幅值。虚线标出竖直节点面与本层的交线。节点处该分量为零，其他声音仍可能很强。</p>
+    <p>试试“两个 100 Hz”。保持测点不动，轮流选择沿长和沿宽的 100 Hz。频率一样，强弱分布可以完全不同。再选“换个高度”，把离地高度从中间移向地面。色标始终以整个房间为参考。</p>
+    <p>这里假设矩形空房、刚性边界、声速 343 m/s。尺寸决定候选频率，观察值只影响顺序与差值。尺寸变化、墙面不规则、家具、声源位置及多个模态叠加都会影响实际读数。即使频率相合也不能确认发生共振，请勿据此设置控制频率。</p>
+  </details>
+</main>
+<script>
+'use strict';
+const node = id => document.getElementById(id);
+const show = (id, value) => { node(id).textContent = value; };
+const fields = ['length','width','height','tone'].map(node);
+const axes = ['x','y','z'].map(node);
+const patterns = node('patterns');
+const canvas = node('plan');
+const palette = [[255,245,210],[182,224,188],[83,186,161],[18,125,131],[12,56,74]];
+node('scale').style.background = 'linear-gradient(to right,' +
+  palette.map(rgb=>'rgb('+rgb+')').join(',') + ')';
+let lengths, modes, current;
+
+function candidates([l,w,h], target) {
+  const result = [];
+  const highest = length => Math.ceil(2*110*length/343);
+  for (let i=0; i<=highest(l); ++i) {
+    for (let j=0; j<=highest(w); ++j) {
+      for (let k=0; k<=highest(h); ++k) {
+        const hz = 343/2 * Math.hypot(i/l,j/w,k/h);
+        if (hz < 90 || hz > 110) continue;
+        const order = [i,j,k];
+        const names = ['长','宽','高'].filter((_,n)=>order[n]);
+        const label = (names.length===1 ? '沿' : '') + names.join('·') + ' ('+order.join(',')+')';
+        result.push({hz, delta:hz-target, order, label});
+      }
+    }
+  }
+  // Keep different directions even when the eigenfrequencies coincide.
+  return result.sort((a,b)=>Math.abs(a.delta)-Math.abs(b.delta) ||
+    b.order[0]-a.order[0] || b.order[1]-a.order[1]);
+}
+
+function difference(delta) {
+  const d = Math.abs(delta);
+  if (d < 1e-10) return '差 0 Hz';
+  if (d < .005) return (delta > 0 ? '高' : '低')+' <0.01 Hz';
+  return (delta > 0 ? '+' : '−') + d.toFixed(2)+' Hz';
+}
+
+// Normalize to the maximum of this mode in the whole room, never the slice.
+const axis = (n,p) => Math.abs(Math.cos(Math.PI*n*p));
+function percent(value) {
+  if (value < 1e-10) return '0%';
+  if (value > 1-1e-10) return '100%';
+  if (value < .001) return '<0.1%';
+  if (value > .999) return '>99.9%';
+  return (100*value).toFixed(1)+'%';
+}
+
+function paint() {
+  if (!current) return;
+  const [i,j,k] = current.order;
+  const height = axis(k,axes[2].valueAsNumber/100);
+  const box = canvas.getBoundingClientRect();
+  // Keep the marker centers true to scale. At small sizes use the readings below.
+  const spacing = box.width*.2/lengths[0];
+  node('marks').classList.toggle('small',spacing<16);
+  node('marks').classList.toggle('tight',spacing<11);
+  show('offsets',spacing<11 ? '图上间距太小，只标当前点。左右 20 cm 见读数。' :
+    '白点沿长度方向各偏移 20 cm。');
+  const scale = Math.min(devicePixelRatio,2);
+  const w = canvas.width = Math.max(1,Math.round(box.width*scale));
+  const h = canvas.height = Math.max(1,Math.round(box.height*scale));
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(w,h);
+  const along = Array.from({length:w},(_,x)=>axis(i,(x+.5)/w));
+  for (let y=0; y<h; ++y) {
+    const across = height*axis(j,1-(y+.5)/h);
+    for (let x=0; x<w; ++x) {
+      const level = across*along[x]*(palette.length-1);
+      const band = Math.min(Math.floor(level),palette.length-2);
+      const a = palette[band], b = palette[band+1];
+      const p = 4*(y*w+x);
+      for (let c=0; c<3; ++c) image.data[p+c] = a[c] + (b[c]-a[c])*(level-band);
+      image.data[p+3] = 255;
+    }
+  }
+  context.putImageData(image,0,0);
+  // Mark the vertical nodal planes where they meet this section.
+  if (height < 1e-10) return;
+  context.strokeStyle = '#7f5c39';
+  context.lineWidth = scale;
+  context.setLineDash([4*scale,4*scale]);
+  context.beginPath();
+  for (let n=0; n<i; ++n) {
+    const x = w*(n+.5)/i;
+    context.moveTo(x,0);
+    context.lineTo(x,h);
+  }
+  for (let n=0; n<j; ++n) {
+    const y = h*(n+.5)/j;
+    context.moveTo(0,y);
+    context.lineTo(w,y);
+  }
+  context.stroke();
+}
+
+function locate() {
+  if (!current) return;
+  const [i,j,k] = current.order;
+  // Dimensions in centimeters and slider values in whole percent give at most four decimals.
+  const meters = (v,index) => (v*lengths[index]).toFixed(4).replace(/0$/,'')+' m';
+  const [x,y,z] = axes.map((input,index)=>{
+    const v = input.valueAsNumber/100;
+    const label = input.value+'% · '+meters(v,index);
+    show(input.id+'Value',label);
+    input.setAttribute('aria-valuetext',label);
+    return v;
+  });
+  show('elevation','离地 '+meters(z,2));
+  const max = axis(k,z);
+  const across = max*axis(j,y);
+  const amplitude = p => across*axis(i,p);
+  const gap = .2/lengths[0];
+  const start = x-gap, end = x+gap;
+  function mark(id,p) {
+    const el = node(id);
+    el.hidden = p < -1e-10 || p > 1+1e-10;
+    const value = el.hidden ? '超出房间' : percent(amplitude(p));
+    el.style.left = p*100+'%';
+    el.style.top = (1-y)*100+'%';
+    return value;
+  }
+  const at = mark('here',x), west = mark('wPin',start), east = mark('ePin',end);
+  const left = node('wPin').hidden ? x : start;
+  const right = node('ePin').hidden ? x : end;
+  Object.assign(node('path').style, {left:left*100+'%', width:(right-left)*100+'%', top:(1-y)*100+'%'});
+  show('at',at);
+  show('live','测点 '+at);
+  show('west',west);
+  show('east',east);
+
+  const whole = max < 1e-10;
+  node('plane').hidden = !whole;
+  const cue = whole ? '整个截面都在节点上。调节离地高度，观察这个模态重新出现。' :
+    at==='0%' ? '测点在节点上，这一分量为零。其他模态和直达声仍可能很强。' :
+    !i && !j ? '本层各处幅值相同。调节离地高度，比较不同的水平截面。' :
+    i===0 ? '沿 X 移动时，这个模态的幅值不变。试着调整另一个方向。' :
+    '虚线标出这个模态的节点。越靠近节点，这一分量就越弱。';
+  show('cue',cue);
+  const desc = node('selectedHz').textContent+'，'+current.label+'，'+difference(current.delta)+
+    '，长 '+axes[0].value+'%，宽 '+axes[1].value+'%，'+node('elevation').textContent;
+  canvas.setAttribute('aria-label',desc+'。此层峰值 '+percent(max)+'，当前点 '+at+'。');
+  show('summary',desc+'。当前 '+at+'，左 20 厘米 '+west+'，右 20 厘米 '+east+'。'+cue);
+}
+
+function select(index) {
+  current = modes[index];
+  show('selectedHz',current.hz.toFixed(2)+' Hz');
+  show('direction',current.label);
+  node('wall').style.aspectRatio = lengths[0]+' / '+lengths[1];
+  node('wall').style.width = 'min(100%,'+390*lengths[0]/lengths[1]+'px)';
+  paint();
+  locate();
+}
+
+function scrollHint() {
+  node('more').hidden = patterns.scrollHeight<=patterns.clientHeight;
+}
+
+function refresh() {
+  const bad = fields.find(input=>!input.validity.valid);
+  lengths = fields.slice(0,3).map(input=>input.valueAsNumber);
+  current = null;
+  modes = bad ? [] : candidates(lengths,fields[3].valueAsNumber);
+  patterns.replaceChildren();
+  for (const id of ['choices','view','probe']) node(id).hidden = !modes.length;
+  const empty = node('empty');
+  empty.hidden = Boolean(modes.length);
+  if (!modes.length) {
+    const title = bad ? '请核对'+['长度','宽度','高度','观察频率'][fields.indexOf(bad)] :
+      '90–110 Hz 内没有匹配的房间模态';
+    const note = bad ? '请输入 '+bad.min+'–'+bad.max+(bad.id==='tone' ? ' Hz，最多三位小数。' : ' m，最多两位小数。') :
+      '房间仍可能有这个频率的声音。试着改动尺寸，或选择上方的示例。';
+    empty.dataset.error = Boolean(bad);
+    empty.querySelector('h2').textContent = title;
+    empty.querySelector('p').textContent = note;
+    show('summary',title+'。'+note);
+    for (const id of ['selectedHz','direction','at','west','east','cue','live','elevation','count']) show(id,'');
+    for (const input of axes) {
+      show(input.id+'Value','');
+      input.removeAttribute('aria-valuetext');
+    }
+    node('plane').hidden = true;
+    canvas.removeAttribute('aria-label');
+    canvas.width = 1;
+    return;
+  }
+  show('count',modes.length+' 项');
+  modes.forEach((mode,index)=>{
+    const item = document.createElement('label');
+    item.className = 'choice';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.autocomplete = 'off';
+    radio.name = 'mode';
+    radio.value = mode.order.join(',');
+    radio.checked = index===0;
+    radio.onchange = ()=>{
+      select(index);
+      item.scrollIntoView({block:'nearest'});
+    };
+    const info = document.createElement('span');
+    const freq = document.createElement('b');
+    const name = document.createElement('small');
+    const delta = document.createElement('span');
+    freq.textContent = mode.hz.toFixed(2)+' Hz';
+    name.textContent = mode.label;
+    delta.textContent = difference(mode.delta);
+    info.append(freq,name);
+    item.append(radio,info,delta);
+    patterns.append(item);
+  });
+  patterns.scrollTop = 0;
+  scrollHint();
+  select(0);
+}
+
+const examples = {
+  near: [3.69,3.44,2.60,93,25,50,40],
+  twins: [3.43,3.43,2.60,100,25,50,40],
+  layer: [5,4,2.60,95.2,50,50,50],
+};
+function active(id) {
+  for (const name of Object.keys(examples)) node(name).setAttribute('aria-pressed',id===name);
+}
+function example(id) {
+  [...fields,...axes].forEach((input,n)=>{ input.value = examples[id][n]; });
+  active(id);
+  refresh();
+}
+for (const id of Object.keys(examples)) node(id).onclick = ()=>example(id);
+for (const field of fields) field.oninput = ()=>{ active(null); refresh(); };
+for (const axisInput of axes) axisInput.oninput = ()=>{
+  if (axisInput.id==='z') paint();
+  locate();
+};
+canvas.onclick = event=>{
+  const r = canvas.getBoundingClientRect();
+  axes[0].value = Math.round(100*(event.clientX-r.left)/r.width);
+  axes[1].value = Math.round(100*(1-(event.clientY-r.top)/r.height));
+  locate();
+};
+node('reset').onclick = ()=>example('near');
+new ResizeObserver(paint).observe(canvas);
+new ResizeObserver(scrollHint).observe(patterns);
+example('near');
+</script>
+</body>
+</html>
