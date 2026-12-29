@@ -83,6 +83,14 @@ def _run(main, plans, *, reconstruct=False):
         yield line[len(request):].split()
 
 
+def _control_report(blocks):
+    # Count from the start of listening. A 100 ms report boundary is in
+    # the last processed block only if the count advanced in that block.
+    elapsed = blocks - VERIFICATION_END
+    return (blocks >= EARLIEST_ENABLE_END and
+            10*elapsed // BLOCKS_PER_SECOND > 10*(elapsed-1) // BLOCKS_PER_SECOND)
+
+
 def _worker(plan, data, *, disturbed=False):
     hz, delay, ms, mix, offset, seed, returns = plan
     reason, blocks, first, count, peak, score, fit, time, detune, train, check = data
@@ -92,14 +100,14 @@ def _worker(plan, data, *, disturbed=False):
         raise ValueError
     if not (bool(count) == bool(first) == bool(peak)) or first+count > blocks:
         raise ValueError
-    if first:
-        # Control can only issue the first command in a block that crosses
-        # a 100 ms report. It is applied in the next block. The tracker
-        # clock starts after verification, alternating 13 and 12 blocks.
-        elapsed = first - VERIFICATION_END
-        reports = 10*elapsed // BLOCKS_PER_SECOND
-        if first < EARLIEST_ENABLE_END or reports == 10*(elapsed-1) // BLOCKS_PER_SECOND:
-            raise ValueError
+    # The command generated at a report first applies in the next block.
+    if first and not _control_report(first):
+        raise ValueError
+    # These faults require a valid report. In contrast, Worker can detect
+    # disappearance or amplification independently, and an invalid tracker
+    # sample can revoke a lock without waiting for the periodic report.
+    if reason in {"frequency", "mismatch"} and not _control_report(blocks):
+        raise ValueError
     if blocks <= VERIFICATION_END:
         # Response checks run at the end of each probe pair. Background is
         # checked at the final quiet block, before the host response read.

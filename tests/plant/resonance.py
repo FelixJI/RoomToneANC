@@ -134,7 +134,7 @@ class Replay(unittest.TestCase):
 
         expected = {"withdraw": ("source_lost", 24), "rival": ("lost_lock", 104),
                     "split": ("lost_lock", 5000), "shift": ("frequency", 1000),
-                    "gain": ("lost_lock", 200), "disconnect": ("lost_lock", 104)}
+                    "gain": ("lost_lock", 104), "disconnect": ("lost_lock", 104)}
         for name, (reason, limit) in expected.items():
             trials = [r for r in cases if r["event"] == name]
             self.assertEqual(len(trials), 7)
@@ -152,7 +152,10 @@ class Replay(unittest.TestCase):
                         self.assertEqual(result["event_state"], "stopped")
                         self.assertEqual(result["reason"], reason)
                         self.assertEqual(result["after_event_ms"], (result["blocks"]-2289)*8)
-                        self.assertTrue(0 < result["after_event_ms"] <= limit)
+                        if name == "split":
+                            self.assertTrue(0 < result["after_event_ms"] <= limit)
+                        else:
+                            self.assertEqual(result["after_event_ms"], limit)
             if name == "split":
                 for r in joint:
                     self.assertGreater(r["candidate"]["after_event_ms"], r["baseline"]["after_event_ms"])
@@ -255,6 +258,22 @@ class InvalidReply(unittest.TestCase):
                 continue
             accepted.add(pair["candidate"]["first_control_block"])
         self.assertEqual(accepted, allowed)
+
+    def test_report_faults_cannot_claim_an_earlier_stop(self):
+        plan = (99600, 37, 15, 30, 0, 61, 1, 700, 6000, 4)
+        # The first post-event report ends in block count 2302, the tenth
+        # at 2414. A one-block error would turn 1000 ms into 992 ms.
+        for reason in ("frequency", "mismatch"):
+            accepted = {}
+            for end in range(2290, 3290):
+                reply = f"{reason} {end} 1177 {end-1177} .12 - supported 15 0 20 20"
+                try:
+                    pair = reconstruction._pair("matched", plan, ("0 " + reply).split(), ("1 " + reply).split())
+                except ValueError:
+                    continue
+                accepted[end] = pair["candidate"]["after_event_ms"]
+            offsets = [(n*1600+127)//128 for n in range(1, 81)]
+            self.assertEqual(accepted, {2289+offset: 8*offset for offset in offsets})
 
     def test_intervention_timing_excludes_early_and_never_stopped(self):
         row = dict(first_control_block=1177, reason="lost_lock", blocks=2289,
