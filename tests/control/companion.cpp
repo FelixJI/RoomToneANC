@@ -11,7 +11,7 @@ constexpr double pi = 3.141592653589793;
 struct Scene {
     double hz, ratio, crest_s;
     unsigned seed = 1;
-    double fan = .025, background = .004;
+    double fan = .025, background = .004, fan_hz = 140;
 };
 
 // Use exactly the same fan and background for the pair and its single-tone control.
@@ -21,7 +21,7 @@ float sample(Scene scene, int n, bool split, std::mt19937& rng) {
     const double phase = -pi * gap * scene.crest_s;
     const double low = std::cos((scene.hz - gap/2)*x + .81*scene.seed - phase);
     const double high = std::cos((scene.hz + gap/2)*x + .81*scene.seed + phase);
-    const double fan = scene.fan * std::cos(140*x + 1.37*scene.seed);
+    const double fan = scene.fan * std::cos(scene.fan_hz*x + 1.37*scene.seed);
     const double noise = scene.background * (double(rng())/2147483648. - 1.);
     const double y = .12 * ((low + scene.ratio*high)/(1 + scene.ratio) + fan) + noise;
     return static_cast<float>(std::round(32768*y)/32768);
@@ -55,7 +55,8 @@ bool replay(Scene scene) {
         if (control.fault() || control.command()!=IQ{}) return false;
         if (!e.confirmed() && !control.enabled()) continue;
         const double seconds = double(e.end_sample)/rate;
-        std::cout << scene.hz << " Hz ratio " << scene.ratio << " pending " << pending
+        std::cout << scene.hz << " Hz ratio " << scene.ratio << " seed " << scene.seed
+                  << " pending " << pending
                   << " at " << seconds << " s confirmed " << e.confirmed()
                   << " enabled " << control.enabled() << '\n';
         return pending > 0 && e.confirmed() && control.enabled() &&
@@ -67,14 +68,24 @@ bool replay(Scene scene) {
 
 int main() {
     bool passed = true;
-    // Both equal and unequal pairs reach the cumulative check. The last
-    // case also challenges the fast path based on six flat crest estimates.
+    // Peak of uniform noise for a .12-amplitude sine at 10 dB SNR.
+    const double background = .12 * std::sqrt(1.5 / 10);
+    // Both equal and unequal pairs reach the cumulative check. The first
+    // 100 Hz case also challenges the fast path based on six flat crests.
     for (Scene scene : {Scene{93,1,6}, Scene{93,.85,12.5},
                         Scene{99.6,1,6}, Scene{99.6,.85,12.5},
-                        Scene{100,1,3.5,615,.05,.0005}}) {
+                        Scene{100,1,3.5,615,.05,.0005},
+                        // A shallow downward bend at a beat maximum can
+                        // hide in the scatter left by an off-band tone.
+                        Scene{100,1,10,61,.025,.004,50},
+                        Scene{94.137,.72,5.5,1540,.03,.0025,184.3},
+                        Scene{90.77,1,11.5,1506,.067,.0025,184.3},
+                        // Check fresh positive evidence near the deadline.
+                        Scene{110,1,0,85,.02,background},
+                        Scene{93,1,0,99,.02,background}}) {
         if (!replay(scene)) {
             std::cerr << "Unexpected clearance or recovery at " << scene.hz
-                      << " Hz, ratio " << scene.ratio << '\n';
+                      << " Hz, ratio " << scene.ratio << ", seed " << scene.seed << '\n';
             passed = false;
         }
     }
