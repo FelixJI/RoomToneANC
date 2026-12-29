@@ -9,6 +9,7 @@ constexpr double center = 100;
 constexpr int half_band = (band_high_hz - band_low_hz) / 2;
 static_assert(center - half_band == band_low_hz && center + half_band == band_high_hz);
 constexpr double jitter_floor = 0.00065;
+constexpr double trend_margin = 24;
 using Complex = std::complex<double>;
 
 // A real sinusoid contributes both frequency signs to each 10 ms sum.
@@ -44,7 +45,19 @@ double Tracker::Envelope::trend_power() const {
 
 bool Tracker::Envelope::moving(double jitter) const {
     // Each half-second mean contains 50 cycles.
-    return trend_power() > 24 * jitter / (50 * bins) + 1e-8 * mean() * mean();
+    return trend_power() > trend_margin * jitter / (50 * bins) + 1e-8 * mean() * mean();
+}
+
+// A fan tone can inflate cycle differences yet average out in half-second
+// bins. Also compare the trend to the scatter on its own time scale.
+bool Tracker::Envelope::steady_half_seconds() const {
+    // At least ten disjoint bins. The fit removes a constant, line and
+    // quadratic. Divide the residual sum of squares by (bins - 3), then
+    // by bins as in moving(). Clamp cancellation in a nearly flat fit.
+    const double level = mean() * mean();
+    const double trend = trend_power();
+    const double residual = std::max(0., energy / bins - level - trend);
+    return trend <= trend_margin * residual / (bins - 3) + 1e-8 * level;
 }
 
 bool Tracker::Envelope::flat() const {
@@ -372,8 +385,9 @@ bool Tracker::PeakCheck::competing(const Envelope& window, double newest, double
     const double limit = jitter_floor * span.mean() * time * time;
     // Apply the veto before the deadline decision. A trend at 25 s
     // must not leave a latent clearance for the next 100 ms report.
-    resolved = !short_trend && (noise / span.bins <= limit * limit * time ||
-                                (broad.levels.flat() && narrow.levels.flat()));
+    const bool enough = noise / span.bins <= limit * limit * time ||
+                        (broad.levels.flat() && narrow.levels.flat());
+    resolved = !short_trend && enough && span.steady_half_seconds();
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
     return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
