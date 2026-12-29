@@ -12,7 +12,7 @@ LABELS = paired.LABELS + ("主音缓降 0.5%", "主音缓升 0.5%")
 DECISIONS = {
     "inactive": "未使用拟合回声", "unstable": "监听幅值波动偏大",
     "incomplete": "渐入观察未完成", "weak_drive": "回声证据过弱", "out_of_range": "估计超限",
-    "inconclusive": "改善证据不足", "adjusted": "已校正",
+    "inconclusive": "改善证据不足", "trend": "无法排除时间趋势，保留冻结预测", "adjusted": "已校正",
 }
 
 
@@ -28,7 +28,7 @@ def _trials(peak, matrix):
                   (98524, 1342, 169, 8, 2, 481427602, 1, -770, 2000, 0)):
             yield "regression", p, 16, 0
         yield "colored", (100314, 1124, 75, 43, 3, 14770865, 1, -2057, 2000, 0), 16, 1
-        # Under a real fade, the path recovered by the steady trial can lose lock.
+        # Compare a fade with the matching steady trial on the same path.
         yield "ambiguity", paired.COUNTEREXAMPLES[1][:-1] + (7,), 7, 0
     for hz in (93000, 99600) if matrix else (int(peak.replace(".", "")),):
         for ms, seed in ((150, 1), (300, 615)):
@@ -40,6 +40,13 @@ def _trials(peak, matrix):
             if ms == 150:
                 for event in (1, 3, 6, 7, 8):
                     yield "startup", p + (event,), 8, 0
+    if matrix:
+        # Cases where the earlier fit held, but the trend check rejects it.
+        yield "missed", (90000, 685, 57, 14, 0, 331632636, 1, 2696, 400, 0), 16, 0
+        for p in ((102888, 1536, 51, 31, 1, 3849174, 1, 3053, 800, 8),
+                  (103492, 319, 118, 38, 1, 121951742, 1, 2885, 800, 7),
+                  (103900, 1046, 75, 14, 0, 988877223, 1, 871, 800, 8)):
+            yield "missed", p, 7, 0
 
 
 def _pair(trial, before, after, records=None):
@@ -131,6 +138,7 @@ def render(report):
              f"保持至末尾 {both+losses} → {both+gains}，新增 {gains}，失去 {losses}。双方都中止时有 {earlier} 条更早退出。",
              "，".join(f"{label} {decisions[k]}" for k, label in DECISIONS.items() if decisions[k]),
              "只在启用后头两秒估计一次。校正比例相对已延迟的校准预测，上限 ±0.4%。",
+             "无法排除时间趋势时跳过校正。这样也可能错过改善。",
              report["scoring"]]
     if report["peak_hz"]:
         lines.extend(map(_result, steady))
@@ -139,6 +147,9 @@ def render(report):
                              ("colored", "相关背景下保留冻结预测")):
             lines.append(f"\n{title} · 不计入上述路径")
             lines.extend(_result(r) for r in rows if r["group"] == group)
+        lines.append("\n标有“错过改善”的四条路径在旧版中曾保持至末尾。下列两列只比较冻结预测和本版，旧版结果见 docs/resonance.md 第 7 节。")
+        lines.append("复核趋势后错过改善的无扰动示例 · 不计入上述路径")
+        lines.extend(_result(r) for r in rows if r["group"] == "missed" and r["event_block"] is None)
     lines.append("\n声源缓变也可能被当成回声误差。以下扰动不计衰减。")
     last = None
     for r in rows:
@@ -150,6 +161,8 @@ def render(report):
             lines.append(f"\n复核后第 {at} 秒 · {r['hz']} Hz · {r['time_ms']} ms 拖尾 · 冻结预测 → 渐入校正")
             last = heading
         label = LABELS[EVENTS.index(r["event"])]
+        if r["group"] == "missed":
+            label += "（复核趋势后错过改善）"
         outcome = " → ".join(_exit(r[k], 24-at) for k in paired.METHODS)
         if all(r[k]["event_state"] == "stopped" for k in paired.METHODS):
             delay = r["candidate"]["after_event_ms"] - r["baseline"]["after_event_ms"]

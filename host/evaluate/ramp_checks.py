@@ -188,7 +188,7 @@ def validate(row, changes):
     elif a != b or sides[0] != sides[1]:
         raise ValueError
     updates = _bounds(sides, (a, b), split, enabled) if first else []
-    if reason in ("adjusted", "out_of_range", "inconclusive"):
+    if reason in ("adjusted", "out_of_range", "inconclusive", "trend"):
         if _drive_bound(updates, enabled, delay) <= 1.e-6:
             raise ValueError
     return a, b

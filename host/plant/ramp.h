@@ -20,6 +20,7 @@ class RampEcho final : public roomtone::Control::EchoStudy {
     std::array<Level, history> prior{};
     unsigned complete{}, observed{};
     double energy{}, mean{}, variance{}, xx{}, xy{}, yy{}, sum_x{};
+    double tt{}, tx{}, ty{}, sum_t{};
     roomtone::Projection source{}, effect{};
     IQ clock{}, step{};
     audio::Block input{};
@@ -73,6 +74,11 @@ class RampEcho final : public roomtone::Control::EchoStudy {
         // First-order amplitude response to an in-phase gain error.
         const double x = std::real(std::conj(d)*p) / std::max(1.e-8, std::abs(d));
         const double y = std::abs(d) - mean;
+        const double t = observed + .5; // midpoint since enable, in 80 ms windows
+        tt += t*t;
+        tx += t*x;
+        ty += t*y;
+        sum_t += t;
         sum_x += x;
         xx += x*x;
         xy += x*y;
@@ -93,7 +99,18 @@ class RampEcho final : public roomtone::Control::EchoStudy {
         const double bound = noise * (1 + sum_x*sum_x/(history*xx));
         if (!(std::abs(beta) <= .008)) decision.reason = "out_of_range";
         else if (!(beta*xy > 2.5*2.5*bound)) decision.reason = "inconclusive";
-        else decision = {"adjusted", .5*beta};
+        else {
+            // Project time off the drive: z = t - a*x. A residual slope
+            // (or no independent time direction) can only veto this fit.
+            // Include the same uncertainty from the shared listening mean.
+            const double a = tx/xx;
+            const double zz = tt - a*tx;
+            const double zy = ty - a*xy;
+            const double sz = sum_t - a*sum_x;
+            if (!(zz > 1.e-12*tt) || zy*zy > 2.5*2.5*noise*(zz + sz*sz/history))
+                decision.reason = "trend";
+            else decision = {"adjusted", .5*beta};
+        }
     }
 
 public:

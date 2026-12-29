@@ -235,14 +235,21 @@ class Replay(unittest.TestCase):
             self.assertEqual((r["baseline"]["stage"], r["candidate"]["reason"]), ("held", "lost_lock"))
         colored, = [r for r in cases if r["group"] == "colored"]
         self.assertEqual((colored["decision"], colored["candidate"]["stage"]), ("unstable", "held"))
-        # Same path, same noise. A real, slow change of source amplitude
-        # during the fit can invert the apparent benefit of the correction.
+        # Same path and noise. The fade should veto this particular adjustment.
         ambiguity, = [r for r in cases if r["group"] == "ambiguity"]
         recovery, = [r for r in cases if r["group"] == "previous" and r["hz"] == ambiguity["hz"]]
-        self.assertEqual(recovery["candidate"]["stage"], "held")
-        self.assertEqual((ambiguity["baseline"]["event_state"], ambiguity["candidate"]["event_state"]),
-                         ("still_active", "stopped"))
+        self.assertEqual((recovery["decision"], recovery["baseline"]["reason"], recovery["candidate"]["stage"]),
+                         ("adjusted", "lost_lock", "held"))
+        self.assertEqual((ambiguity["event"], ambiguity["decision"], ambiguity["candidate"]["event_state"]),
+                         ("fade", "trend", "still_active"))
         self.assertEqual(ambiguity["event_block"] - ambiguity["enable_block"], 125)
+        # Four useful adjustments also get vetoed, including a steady input.
+        missed = [r for r in cases if r["group"] == "missed"]
+        self.assertEqual([(r["hz"], r["event"], r["candidate"]["blocks"]) for r in missed],
+                         [(90, "none", 1314), (102.888, "rise", 1877),
+                          (103.492, "fade", 1877), (103.9, "rise", 1902)])
+        for r in missed:
+            self.assertEqual((r["decision"], r["candidate"]["reason"]), ("trend", "lost_lock"))
         withdraw = [r for r in cases if r["event"] == "withdraw"]
         self.assertEqual(len(withdraw), 6)
         self.assertTrue(any(r["baseline"]["event_state"] == "early" for r in withdraw))
@@ -253,7 +260,8 @@ class Replay(unittest.TestCase):
         slow, = [r for r in cases if r["group"] == "startup" and r["event"] == "split" and r["hz"] == 93]
         self.assertGreater(slow["candidate"]["after_event_ms"], slow["baseline"]["after_event_ms"])
         summary = ramp.render(report)
-        for message in ("校正导致提前失锁", "相关背景", "17 秒后仍控制", "延后"):
+        for message in ("校正导致提前失锁", "相关背景", "17 秒后仍控制", "延后",
+                        "无法排除时间趋势", "错过改善", "102.888 Hz"):
             self.assertIn(message, summary)
 
     def test_known_response(self):
@@ -315,7 +323,7 @@ class InvalidReply(unittest.TestCase):
                     return ramp.compare("93")
 
             self.assertEqual(check("weak_drive 0", stopped)["cases"][0]["decision"], "weak_drive")
-            for decision in ("adjusted .002", "inconclusive 0", "out_of_range 0"):
+            for decision in ("adjusted .002", "inconclusive 0", "out_of_range 0", "trend 0"):
                 with self.subTest(first=first, delay=delay, decision=decision), self.assertRaises(bench.Refused):
                     check(decision, held if decision.startswith("adjusted") else stopped)
 
@@ -392,9 +400,10 @@ class InvalidReply(unittest.TestCase):
         # appear with a rejected correction.
         a = "lost_lock 1614 1177,1439,1452 424 .09 -"
         b = a.replace("1439,1452", "1464,1477")
-        self.pair_commands(a, a, decision="inconclusive 0")
-        with self.assertRaises(ValueError):
-            self.pair_commands(a, b, decision="inconclusive 0")
+        for decision in ("inconclusive 0", "trend 0"):
+            self.pair_commands(a, a, decision=decision)
+            with self.assertRaises(ValueError):
+                self.pair_commands(a, b, decision=decision)
 
     def test_report_slew_bounds_after_shared_history_and_gaps(self):
         held = "held 3289 1177 2112 .12 26"
@@ -453,7 +462,7 @@ class InvalidReply(unittest.TestCase):
         left = "lost_lock 1614 1402 212 .09 -"
         right = "held 3289 1402 1887 .12 26"
         self.pair_commands(left, left, 1535, "weak_drive 0")
-        for decision in ("adjusted .002", "out_of_range 0", "inconclusive 0"):
+        for decision in ("adjusted .002", "out_of_range 0", "inconclusive 0", "trend 0"):
             with self.subTest(decision=decision), self.assertRaises(ValueError):
                 self.pair_commands(left, right if decision.startswith("adjusted") else left, 1535, decision)
         self.pair_commands(left, right, 1408)
@@ -568,6 +577,7 @@ class InvalidReply(unittest.TestCase):
                     improved.replace("adjusted", "unknown"), improved.replace("1 1164", "0 1164"),
                     "1 1164 unstable 0 " + held, "1 1164 incomplete 0 " + source,
                     "1 1164 short_history 0 " + source,
+                    "1 1164 trend .002 " + source, "1 1164 trend 0 " + held, "1 1164 trend 0 " + early,
                     "1 1164 adjusted .002 " + early, improved[:-3]):
             with self.subTest(bad=bad), self.assertRaises(bench.Refused), \
                     patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
