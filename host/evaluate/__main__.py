@@ -312,7 +312,8 @@ def main(argv=None):
                      help="配合 --peak-hz 选择形态，默认为 adv 独立版")
     cmd = sub.add_parser("track", parents=[common], help="静默复核单峰确认、撤回和重获",
                          description="默认用合成示例。也可选本地 16 kHz 整数 PCM WAV，片段 6–60 秒。"
-                                     "需要 C++17，可加 --json 或 --output。不采集、不播放，不授权控制。")
+                                     "需要 C++17，可加 --json 或 --output。仅限主机诊断，不能代替台架或现场验收。"
+                                     "不采集、不播放，请保持静音。")
     cmd.add_argument("--wav", action=Once, metavar="FILE", help="16 或 24 位，单声道或双声道")
     cmd.add_argument("--channel", action=Once, choices=("left", "right"), help="双声道默认取左声道")
     cmd.add_argument("--start", action=Once, metavar="S", help="从文件内指定秒数开始，最多一位小数")

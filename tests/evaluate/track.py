@@ -110,6 +110,24 @@ class LocalFile(unittest.TestCase):
                     self.assertIn("削波", result.stderr)
                     self.assertNotIn(path.name, result.stderr)
 
+    def test_ending_pending_has_no_frequency_even_after_a_confirmation(self):
+        reference = runpy.run_path(str(ROOT / "tests/tracker/run.py"))
+        data = reference["samples"](reference["seeded_cases"]()["deadline_revoke_93"])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "pending.wav"
+            write_mono(path, [round(x*32768) for x in data[:25*16000]])
+            result = cli("--wav", path, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            clip, = json.loads(result.stdout)["clips"]
+            self.assertEqual(clip["first_confirmed_s"], 24.5)
+            self.assertEqual(clip["last"], {"s": 25, "state": "pending"})
+            self.assertEqual(clip["events"][-1], clip["last"])
+            text = cli("--wav", path)
+            self.assertEqual(text.returncode, 0, text.stderr)
+            last = text.stdout.strip().splitlines()[-1]
+            self.assertRegex(last, r"末次 25\.0 秒.*待复核")
+            self.assertNotIn("Hz", last)
+
     def test_one_code_step_can_confirm_but_is_flagged(self):
         samples = [round(math.sin(math.tau * 100 * n / 16000)) for n in range(99200)]
         with TemporaryDirectory() as folder:

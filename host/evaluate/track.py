@@ -10,18 +10,21 @@ from host.plant.build import run_tracker
 from .bench import Refused
 from .pcm import read_clip
 
-SCOPE = "主机离线跟踪，仅复核信号。保持静音，不能据此开声或认定实机降噪。"
+SCOPE = "仅限主机离线跟踪，不能代替台架或现场验收。保持静音，不能据此开声或认定实机降噪。"
 INVALID = "跟踪报告不完整或与输入不符，无法判读"
 STEP = RATE // 10
-LABELS = {
-    "warmup": "重新积累样本",
-    "stabilizing": "核对稳定性",
+REJECTIONS = {
     "silence": "信号近乎静音",
     "weak_tone": "目标频带不够突出",
     "out_of_band": "主峰在跟踪范围外",
     "low_prominence": "主峰不突出",
     "ambiguous": "无法确认单峰",
     "unstable": "频率不稳定",
+}
+LABELS = {
+    **REJECTIONS,
+    "warmup": "重新积累样本",
+    "stabilizing": "核对稳定性",
     "pending": "有候选，单峰待复核",
 }
 
@@ -76,7 +79,7 @@ def _clip(name, title, rows, weak_s):
         if (state == "confirmed") != checked:
             events.append(row)
             checked = state == "confirmed"
-        if state not in ("warmup", "stabilizing", "pending", "confirmed"):
+        if state in REJECTIONS:
             last_rejection = row
     warning = None
     if weak_s is not None:
