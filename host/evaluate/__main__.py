@@ -311,12 +311,14 @@ def main(argv=None):
     cmd.add_argument("--variant", choices=sorted(VARIANTS), action=Once,
                      help="配合 --peak-hz 选择形态，默认为 adv 独立版")
     cmd = sub.add_parser("track", parents=[common], help="静默复核单峰确认、撤回和重获",
-                         description="默认用合成示例。也可选本地 16 kHz 整数 PCM WAV，片段 6–60 秒。"
+                         description="默认用合成示例。也可选本地整数 PCM WAV，按 16 kHz 跟踪 6–60 秒。"
                                      "需要 C++17，可加 --json 或 --output。仅限主机诊断，不能代替台架或现场验收。"
                                      "不采集、不播放，请保持静音。")
     cmd.add_argument("--wav", action=Once, metavar="FILE", help="16 或 24 位，单声道或双声道")
+    cmd.add_argument("--resample", action="store_true", help="允许将 44.1 或 48 kHz 低通转换到 16 kHz。"
+                     "转换需起止两侧各约 3 毫秒的原始帧，可能影响确认和撤回。")
     cmd.add_argument("--channel", action=Once, choices=("left", "right"), help="双声道默认取左声道")
-    cmd.add_argument("--start", action=Once, metavar="S", help="从文件内指定秒数开始，最多一位小数")
+    cmd.add_argument("--start", action=Once, metavar="S", help="文件内秒数，最多一位小数。默认 0，转换时最早和默认均为 0.1")
     cmd = sub.add_parser("probe", parents=[common], help="静默对照真实校准逻辑与三次复核",
                          description="主机模拟声路与拍频，不接设备。需 C++17 工具链，可加 --json 或 --output。")
     cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
@@ -358,9 +360,9 @@ def main(argv=None):
             return emit(args, text, demo["scope"])
         if args.command == "track":
             from . import track
-            if args.wav is None and (args.channel is not None or args.start is not None):
+            if args.wav is None and (args.resample or args.channel is not None or args.start is not None):
                 parser.error("文件选项需要 --wav")
-            report = track.replay(args.wav, args.channel, args.start)
+            report = track.replay(args.wav, args.channel, args.start, args.resample)
             text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else track.render(report)
             return emit(args, text, report["scope"])
         if args.command == "probe":
