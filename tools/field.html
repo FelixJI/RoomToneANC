@@ -38,7 +38,7 @@ header small {margin-right: auto; border-left: 1px solid #b8c6c2; padding-left: 
 #reset:hover {text-decoration: underline}
 .intro {padding: 1.8rem 0 1.35rem}
 .intro p {color: var(--soft); margin-top: .55rem}
-.board, .compare {
+.board, .compare, .limits {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 32%);
 }
 .board {
@@ -53,12 +53,22 @@ header small {margin-right: auto; border-left: 1px solid #b8c6c2; padding-left: 
 .legend span::before {content: ""; width: 22px; border-top: 2px dashed #596876}
 .legend .active::before {border-top: 3px solid var(--teal)}
 .legend .rise::before {border: 1px solid #d79370; background: #ffd9be; height: 10px}
+.legend .span::before {border: 1px solid #6ba4a3; height: 10px; background: #e1f2eb}
 #plot {
   display: block; width: 100%; height: clamp(230px, 22vw, 304px); flex: 1 0 auto;
   margin: .5rem 0 .2rem; cursor: crosshair; touch-action: pan-y;
 }
 #plot text {fill: var(--soft); font-size: 13px; text-anchor: middle}
 #plot .picked {font-weight: bold; fill: var(--ink)}
+.limits {grid-column: 1 / -1; border-top: 1px solid var(--rule); min-width: 0}
+.limits > div {min-width: 0; padding: 1.1rem 1.55rem}
+.gain {font-size: .94rem}
+.gain b {color: var(--teal); font-size: 1.05rem}
+.knobs {display: grid; gap: .45rem; border-left: 1px solid var(--rule)}
+.knobs > div {min-width: 0}
+#trade {display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .9rem; margin-top: .8rem; color: var(--teal); font-weight: 600; font-size: .94rem}
+#edge.louder {color: var(--rust)}
+#within {font-size: .86rem; color: var(--soft); font-weight: 400}
 .move {margin-top: .3rem; font-size: .94rem}
 #place {color: var(--teal)}
 #position {width: calc(100% - 44px); margin-inline: auto}
@@ -72,7 +82,10 @@ header small {margin-right: auto; border-left: 1px solid #b8c6c2; padding-left: 
 .louder .change {color: var(--rust)}
 .values {display: flex; gap: .5rem; align-items: center; font-size: .93rem}
 .values b {font-weight: 600}
-.controls {border-left: 1px solid var(--rule); display: flex; flex-direction: column; justify-content: space-between; gap: 1.2rem}
+.controls {
+  grid-row: 1; grid-column: 2; border-left: 1px solid var(--rule);
+  display: flex; flex-direction: column; justify-content: space-between; gap: 1.2rem;
+}
 .group + .group {padding-top: 1.05rem; border-top: 1px solid var(--rule)}
 .choices {display: flex; gap: .4rem; margin: .65rem 0}
 .choices button {flex: 1; font-size: .91rem; padding: .5rem .2rem}
@@ -99,8 +112,13 @@ details {border-top: 1px solid var(--rule); margin-top: 1rem; padding-top: .85re
 summary {cursor: pointer; font-weight: 600; color: var(--teal); padding: .5rem 0}
 details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
 @media (max-width: 880px) {
-  .board, .compare {grid-template-columns: 1fr}
-  .controls {border-left: 0; border-top: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1fr}
+  .board, .compare, .limits {grid-template-columns: 1fr}
+  .controls {
+    grid-row: auto; grid-column: auto; border-left: 0; border-top: 1px solid var(--rule);
+    display: grid; grid-template-columns: 1fr 1fr;
+  }
+  .knobs {grid-template-columns: 1fr 1fr; border: 0; gap: 1.8rem}
+  .limits > .knobs {padding-top: 0}
   .group + .group {border: none; padding: 0}
   .group:first-child {grid-row: span 2}
   .points {padding: 0}
@@ -116,7 +134,7 @@ details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
   header small {border: none; padding: 0; font-size: .78rem}
   .intro {padding: 1.1rem 0 .85rem}
   .intro p {font-size: .9rem; text-wrap: pretty}
-  .chart, .controls {padding: 1rem .8rem}
+  .chart, .controls, .limits > div {padding: 1rem .8rem}
   #plot {height: 212px}
   #plot text {font-size: 12px}
   .legend {font-size: .8rem; gap: .7rem}
@@ -130,6 +148,27 @@ details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
   th, td {padding: .2rem}
   tbody button {padding: .2rem .15rem}
   td.change {max-width: 7.4rem}
+}
+@media (min-width: 881px) and (max-height: 900px) {
+  header {padding: .45rem 0}
+  .intro {padding: 1rem 0}
+  .intro p {margin-top: .25rem}
+  .controls {gap: .6rem}
+  .group + .group {padding-top: .65rem}
+  .controls, .chart, .limits > div {padding-block: .9rem}
+  #plot {height: 240px}
+}
+@media (max-width: 500px) {
+  .limits .row {gap: .25rem}
+  .limits h2 {font-size: .98rem}
+  .gain, .gain b {font-size: .86rem}
+  .choices.options {gap: .3rem}
+  .options button {padding: .35rem .15rem; font-size: .84rem}
+  .knobs {grid-template-columns: 1fr; gap: .25rem}
+  #within {display: block}
+}
+@media (max-width: 460px) {
+  #selected, #trade {flex-direction: column; align-items: flex-start}
 }
 </style>
 </head>
@@ -148,24 +187,48 @@ details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
 <main>
   <div class="intro">
     <h1>挪开 20 厘米，还安静吗？</h1>
-    <p>控制麦和音箱固定，只移动虚拟测点。单音模拟，不采音、不播放、不接设备。</p>
+    <p>移动测点，比较耳位与周围的变化。单音模拟，不采音、不播放、不接设备。</p>
   </div>
   <noscript>请在本地浏览器中启用 JavaScript 查看合成声场。</noscript>
   <div class="board">
     <section class="chart">
       <div class="row wrap">
         <h2>相对声压幅值</h2>
-        <div class="legend"><span>关</span><span class="active">开</span><span class="rise">增噪区域</span></div>
+        <div class="legend"><span>关</span><span class="active">开</span><span class="rise">增噪区域</span><span class="span">试算范围</span></div>
       </div>
-      <svg id="plot" role="img" aria-label="横轴为相对耳位的厘米数。实线高于虚线处增噪，读数见下方测点和表格"></svg>
+      <svg id="plot" role="img" aria-label="横轴为相对耳位的厘米数，淡绿色为试算范围，实线高于虚线处增噪，读数见测点和表格"></svg>
       <div class="row move">
         <label for="position">测点横移（cm）</label>
-        <b id="place"></b>
+        <div><span id="within"></span> <b id="place"></b></div>
       </div>
       <input id="position" type="range" min="-40" max="40" value="20">
       <div id="selected" role="status">
         <span class="values">关 <b class="off"></b> → 开 <b class="on"></b></span>
         <strong class="change"></strong>
+      </div>
+    </section>
+    <section class="limits" aria-label="模拟控制声">
+      <div>
+        <div class="row wrap">
+          <h2 id="approach">范围内增噪限制</h2>
+          <span class="gain">控制声幅值 <b id="gain"></b></span>
+        </div>
+        <div class="choices options" role="group" aria-labelledby="approach">
+          <button id="fixed" aria-pressed="true">固定幅值</button>
+          <button id="strict" aria-pressed="false">不增噪</button>
+          <button id="allow" aria-pressed="false">最多增 3 dB</button>
+        </div>
+        <div id="trade" role="status"><span id="ear"></span><span id="edge"></span></div>
+      </div>
+      <div class="knobs">
+        <div>
+          <div class="row"><label for="radius">试算范围 · 左右各</label><output for="radius" id="extent"></output></div>
+          <input id="radius" type="range" min="0" max="40" value="20">
+        </div>
+        <div>
+          <div class="row"><label for="lag">附加相位滞后</label><output for="lag" id="degrees"></output></div>
+          <input id="lag" type="range" min="0" max="30" value="0">
+        </div>
       </div>
     </section>
     <section class="controls" aria-label="模拟条件">
@@ -211,6 +274,7 @@ details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
           <tr id="PR"><th scope="row"><button>PR 右 20 cm</button></th><td class="off"></td><td class="on"></td><td class="change"></td></tr>
         </tbody>
       </table>
+      <p class="note" id="coverage"></p>
       <p class="note">以耳位关闭控制时的幅值为 1。分贝按未舍入的功率比计算。原声压为零时，没有可比较的分贝值。</p>
     </section>
     <section class="lessons">
@@ -221,9 +285,11 @@ details p {max-width: 78ch; font-size: .92rem; margin-top: .5rem}
   </div>
   <details>
     <summary>模型怎么算？真实房间还缺哪些证据？</summary>
-    <p>取声速 343 m/s，横移 x 和带符号的节点位置 s 都用米，波数 k = 2πf / 343。平面波垂直于横轴传播，线上原声压为 1。驻波由两个反向波叠加，原声压为 sin(k(s − x)) / sin(ks)，越过节点会反相。</p>
-    <p>音箱简化为正对耳位、相距 0.55 m 的自由场点声源，至测点距离 r = √(0.55² + x²)。它在耳位产生幅值 0.75 的反相声，在测点再乘 0.55 / r 并滞后 k(r − 0.55) 弧度。先按相位相加，再取幅值。衰减为 10 log₁₀(关功率 / 开功率)，单音功率与幅值平方成正比。负衰减在图中显示为增噪。</p>
-    <p>这里单独设定每种声场的耳位幅值，忽略反射对音箱的影响、背景、头部、校准和控制误差。图中没有实际房间的安静区边界。</p>
+    <p>控制麦和音箱固定。取声速 343 m/s，横移 x 和带符号的节点位置 s 都用米，波数 k = 2πf / 343。平面波垂直于横轴传播，线上原声压为 1。驻波由两个反向波叠加，原声压为 sin(k(s − x)) / sin(ks)，越过节点会反相。</p>
+    <p>音箱简化为正对耳位、相距 0.55 m 的自由场点声源，至测点距离 r = √(0.55² + x²)。固定模式在耳位加入相对幅值 0.750 的反相声。测点处幅值乘 0.55 / r，滞后 k(r − 0.55) 弧度，再加滑块所选的相位滞后。先按相位相加，再取幅值。衰减为 10 log₁₀(关功率 / 开功率)，单音功率与幅值平方成正比。负衰减在图中显示为增噪。</p>
+    <p>选择“不增噪”或“最多增 3 dB”后，在试算范围内限制开时的功率不超过关时的 1 倍或约 1.995 倍。取不大于 0.750、满足限制的最大千分位幅值。范围碰到原声节点，两种限制都只能将控制声减至零。固定模式不受范围限制。</p>
+    <p>范围内若无节点，驻波靠近节点一端最难满足限制。令该端原声为 D，幅值比 h = 0.55 / r，c 为总滞后角的余弦，增噪上限为 B dB。幅值上界为 D × (c + √(c² + 10<sup>B/10</sup> − 1)) / h。滑块表示相位偏差的最大绝对值，图示取额外滞后，在范围内是两种限制需考虑的最不利方向。</p>
+    <p>试算只适用于这一条线和当前单音。没有模拟反射对音箱的影响、背景、头部、增益误差或其他方向。范围外仍可能明显增噪。不能据此设定音箱或判断真实房间里的安静范围。</p>
     <p>现场需另获授权。还要测另一常用位置 P1。四点各需至少三组有效的关–开–关记录，耳位须覆盖至少两次独立事件。PL、PR 和 P1 每组的窄带和 80–200 Hz 宽带增噪都不得超过 3 dB。</p>
   </details>
 </main>
@@ -237,21 +303,50 @@ const frequency = byId('freq');
 const node = byId('node');
 let scene = 'right';
 
-// Superpose signed pressures. Taking magnitudes before adding loses the phase flip at a node.
-function pressure(cm) {
+const radius = byId('radius');
+const lag = byId('lag');
+const limits = ['fixed', 'strict', 'allow'];
+let mode = 'fixed';
+
+function field(cm, {k, s, angle}) {
   const x = cm / 100;
-  const k = 2 * Math.PI * frequency.valueAsNumber / 343;
-  const s = (scene === 'left' ? -1 : 1) * node.valueAsNumber / 100;
-  const source = scene === 'plane' ? 1 : Math.sin(k * (s - x)) / Math.sin(k * s);
   const r = Math.hypot(.55, x);
-  const a = .75 * .55 / r;
-  const phase = k * (r - .55);
+  const source = s === 0 ? 1 : Math.sin(k * (s - x)) / Math.sin(k * s);
+  return {source, h: .55 / r, phase: k * (r - .55) + angle};
+}
+
+function model() {
+  const span = radius.valueAsNumber;
+  const s = scene === 'plane' ? 0 : (scene === 'left' ? -1 : 1) * node.valueAsNumber / 100;
+  const edge = s < 0 ? -span : span;
+  const m = {k: 2 * Math.PI * frequency.valueAsNumber / 343, s, span, edge,
+             angle: lag.valueAsNumber * Math.PI / 180, gain: .75};
+  // In this frequency and distance range only the edge nearest the node
+  // can tighten the cap. The full interval proof is in docs/resonance.md.
+  if (mode !== 'fixed' && s !== 0) {
+    if (span / 100 >= Math.abs(s)) m.gain = 0;
+    else {
+      const {source, h, phase} = field(edge, m);
+      const c = Math.cos(phase);
+      const power = mode === 'allow' ? 10 ** .3 : 1;
+      const cap = source / h * (c + Math.sqrt(c*c + power - 1));
+      m.gain = Math.min(.75, Math.floor(1000 * cap) / 1000);
+    }
+  }
+  return m;
+}
+
+// Superpose signed pressures. Taking magnitudes before adding loses the phase flip at a node.
+function pressure(cm, m) {
+  const {source, h, phase} = field(cm, m);
+  const a = m.gain * h;
   const off = Math.abs(source);
   const on = Math.hypot(source - a * Math.cos(phase), a * Math.sin(phase));
   return {off, on, db: off === 0 ? null : 20 * Math.log10(off / on)};
 }
 
-function describe(db) {
+function describe({db, on}) {
+  if (db === null && on === 0) return '均为零，无可比 dB';
   if (db === null) return '增噪，无法比较 dB';
   if (db === 0) return '无变化';
   const amount = Math.abs(db);
@@ -262,28 +357,29 @@ function describe(db) {
   return (db < 0 ? '增噪 ' : '降噪 ') + (amount < .01 ? '<0.01' : rounded) + ' dB';
 }
 
-function readout(element, {off, on, db}) {
+function readout(element, result) {
+  const {off, on} = result;
   element.querySelector('.off').textContent = off.toFixed(3);
   element.querySelector('.on').textContent = on.toFixed(3);
   element.classList.toggle('louder', on > off);
-  element.querySelector('.change').textContent = describe(db);
+  element.querySelector('.change').textContent = describe(result);
 }
 
 const inset = 30;
-function draw(cm) {
+function draw(cm, m) {
   const width = plot.clientWidth, height = plot.clientHeight;
   const top = 32, bottom = height - 27;
   const X = x => inset + (x + 40) / 80 * (width - 2 * inset);
   // Eighth-centimetre grid includes every selectable point and every possible node.
   const samples = Array.from({length: 641}, (_, i) => {
     const x = i / 8 - 40;
-    return {x, ...pressure(x)};
+    return {x, ...pressure(x, m)};
   });
   const limit = Math.ceil(2.1 * Math.max(...samples.map(p => Math.max(p.off, p.on)))) / 2;
   const Y = y => bottom - y / limit * (bottom - top);
   const xy = (x, y) => X(x).toFixed(2) + ',' + Y(y).toFixed(2);
   const path = (list, key) => list.map(p => xy(p.x, p[key])).join(' ');
-  let svg = '';
+  let svg = `<rect class="range" x="${X(-m.span)}" y="${top}" width="${X(m.span)-X(-m.span)}" height="${bottom-top}" fill="#e1f2eb"/>`;
   for (let v = 0; v <= limit; v += .5) {
     svg += `<path d="M${inset} ${Y(v)}H${width-inset}" stroke="#dce2df"/>
             <text x="11" y="${Y(v)+4}">${v}</text>`;
@@ -300,10 +396,13 @@ function draw(cm) {
     // The one-node field has a single rise interval on the node side.
     svg += `<polygon points="${path(rise,'off')} ${path(rise.reverse(),'on')}" fill="#ffd9be"/>`;
   }
+  for (const bound of (m.span ? [-m.span, m.span] : [0])) {
+    svg += `<path d="M${X(bound)} ${top}V${bottom}" stroke="#387f7d" stroke-width="1.5" stroke-dasharray="5 3"/>`;
+  }
   svg += `<polyline points="${path(samples,'off')}" fill="none" stroke="#596876" stroke-width="2.4" stroke-dasharray="7 5"/>
           <polyline points="${path(samples,'on')}" fill="none" stroke="#00695f" stroke-width="3" stroke-linejoin="round"/>
           <path d="M${X(cm)} 24V${bottom}" stroke="#162e35" stroke-width="1.5"/>`;
-  const {off, on} = pressure(cm);
+  const {off, on} = pressure(cm, m);
   svg += `<rect x="${X(cm)-4.5}" y="${Y(off)-4.5}" width="9" height="9" fill="#fff" stroke="#596876" stroke-width="2"/>
           <circle cx="${X(cm)}" cy="${Y(on)}" r="5" fill="#00695f" stroke="#fff" stroke-width="1.5"/>`;
   plot.innerHTML = svg;
@@ -311,6 +410,7 @@ function draw(cm) {
 
 function render() {
   const cm = position.valueAsNumber;
+  const m = model();
   const uniform = scene === 'plane';
   const side = scene === 'left' ? '左' : '右';
   for (const id of ['left', 'right', 'plane']) {
@@ -325,20 +425,41 @@ function render() {
   frequency.setAttribute('aria-valuetext', byId('hz').textContent);
   const where = cm === 0 ? '耳位 P0' : (cm < 0 ? '左移 ' : '右移 ') + Math.abs(cm) + ' cm';
   byId('place').textContent = where;
-  position.setAttribute('aria-valuetext', where);
-  readout(byId('selected'), pressure(cm));
+  const inside = Math.abs(cm) <= m.span ? '范围内' : '范围外';
+  byId('within').textContent = inside;
+  position.setAttribute('aria-valuetext', where + '，' + inside);
+  readout(byId('selected'), pressure(cm, m));
   for (const [id, x] of Object.entries(points)) {
-    readout(byId(id), pressure(x));
+    readout(byId(id), pressure(x, m));
     byId(id).querySelector('button').setAttribute('aria-pressed', x === cm);
   }
+  for (const id of limits) byId(id).setAttribute('aria-pressed', mode === id);
+  byId('gain').textContent = m.gain.toFixed(3);
+  byId('extent').textContent = m.span + ' cm';
+  byId('degrees').textContent = lag.value + '°';
+  radius.setAttribute('aria-valuetext', byId('extent').textContent);
+  lag.setAttribute('aria-valuetext', byId('degrees').textContent);
+  const edge = byId('edge');
+  const crosses = !uniform && m.span >= node.valueAsNumber;
+  const boundary = pressure(m.edge, m);
+  byId('ear').textContent = '耳位' + describe(pressure(0, m));
+  edge.classList.toggle('louder', m.gain > 0 && (crosses || boundary.on > boundary.off));
+  edge.textContent = !m.gain ? '范围触及节点，控制声归零' :
+    crosses ? side + '侧节点在范围内，原本为零处增噪' :
+    !m.span ? '范围仅含耳位' : (uniform ? '两侧' : side + '侧') + '边界' + describe(boundary);
+
+  byId('coverage').textContent = '耳位在试算范围内，PL 和 PR ' +
+    (m.span === 20 ? '正好在边界上。' : m.span < 20 ? '都在范围外。' : '也在范围内。') +
+    (mode === 'fixed' ? '固定幅值不限制增噪。' : '范围外仍可能增噪。');
   const finding = byId('finding');
-  const near = pressure(scene === 'left' ? -20 : 20);
+  const near = pressure(scene === 'left' ? -20 : 20, m);
   finding.classList.toggle('louder', near.on > near.off);
-  finding.textContent = uniform ? '横向一致时，左右邻点都变安静了。选一个驻波节点，比较同一耳位降幅下的两侧。' :
+  finding.textContent = !m.gain ? '原声在节点为零，加入控制声就会增噪。模拟幅值归零后两条线重合，耳位也没有降噪。缩小试算范围再比较。' :
+    uniform ? '横向一致时，左右邻点都变安静了。选一个驻波节点，观察两侧变化。' :
     near.db === null ? side + '邻点恰在原声节点上。开控制后，这里从无声变为有声，分贝比值没有定义。' :
     near.db < 0 ? side + '邻点的原声很弱，加入控制声后反而更响。' + (near.db < -3 ? '模拟增噪已超过 3 dB。' : '') :
-    'PL、PR 两个固定邻点都有改善。把节点移到距耳位 20 厘米处，看看哪边会变响。';
-  draw(cm);
+    '左右邻点都没有变响。将测点移到' + side + '侧 ' + node.value + ' cm 的节点，看看原本声压为零的地方。';
+  draw(cm, m);
 }
 
 function move(cm) {
@@ -361,16 +482,20 @@ plot.onclick = event => {
 for (const id of ['left', 'right', 'plane']) {
   byId(id).onclick = () => {scene = id; render();};
 }
-for (const input of [frequency, node, position]) input.oninput = render;
+for (const id of limits) byId(id).onclick = () => {mode = id; render();};
+for (const input of [frequency, node, position, radius, lag]) input.oninput = render;
 byId('f93').onclick = () => {frequency.value = 93; render();};
 byId('f996').onclick = () => {frequency.value = 99.6; render();};
 byId('reset').onclick = () => {
   scene = 'right';
   frequency.value = 93;
   node.value = 25;
+  mode = 'fixed';
+  radius.value = 20;
+  lag.value = 0;
   move(20);
 };
-new ResizeObserver(() => draw(position.valueAsNumber)).observe(plot);
+new ResizeObserver(() => draw(position.valueAsNumber, model())).observe(plot);
 render();
 </script>
 </body>

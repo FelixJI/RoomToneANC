@@ -10,7 +10,7 @@
 
 想知道嗡声是一个峰还是两个相邻峰，用浏览器打开本地 [tools/hum.html](tools/hum.html)。可以先试 93/94 Hz 与 99.6/100 Hz 两个例子，再选已有 WAV 的六秒片段，看[频谱和强弱起伏是否吻合](docs/hum.md)。也可切到“三段功率”，比较同一文件中目标带和 80–200 Hz 的变化方向。试试“段内起伏”，看平均降低时哪几秒反而变强，再从本机文件的一格跳到六秒频谱。全程不联网、不播放、不采音。
 
-想知道耳位变安静后旁边会不会更响，下载仓库后直接用浏览器打开 [tools/field.html](tools/field.html)。先看右移 20 cm 的读数，再切到“横向一致”。[声场演示](docs/resonance.md#移动虚拟测点)只用合成数值，不需要联网、播放或采音。
+想知道耳位变安静后旁边会不会更响，下载仓库后用浏览器打开 [tools/field.html](tools/field.html)。对比“固定幅值”“不增噪”和“最多增 3 dB”，再把测点从右侧 20 cm 移到 21 cm，看范围外的变化。[声场演示](docs/resonance.md#移动虚拟测点)只用合成数值，不需要联网、播放或采音。
 
 想先看懂频差，在仓库根目录运行 `python3 -m host.evaluate demo --peak-hz 93`。默认演练 ADV 独立版。Atom 在末尾加 `--variant atom`，Launcher 加 `--variant launcher`。同样的耳位降幅下，比较 93.050 Hz 和 93.051 Hz，再看邻点增噪时为什么先停测。全程[静默演练](docs/evaluate.md#按主频演练)，无需准备表格。
 
