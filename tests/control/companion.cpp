@@ -84,6 +84,14 @@ int main() {
     for (Scene scene : {Scene{93,1,6}, Scene{93,.85,12.5},
                         Scene{99.6,1,6}, Scene{99.6,.85,12.5},
                         Scene{100,1,3.5,615,.05,.0005},
+                        // Near a quiet beat crest the first five seconds can
+                        // pass even the single-peak checks. Cover unequal tones
+                        // and an off-band companion under 16-bit quantization.
+                        Scene{93,1,2.5,1,0,0},
+                        Scene{93,.6,3.25,2,0,0},
+                        Scene{99.6,1,3,3,0,0},
+                        Scene{100,.6,2.5,90212,0,.0002},
+                        Scene{94.137,.5,3.5,264381,.0025,.0002,140.125},
                         // A shallow downward bend at a beat maximum can
                         // hide in the scatter left by an off-band tone.
                         Scene{100,1,10,61,.025,.004,50},

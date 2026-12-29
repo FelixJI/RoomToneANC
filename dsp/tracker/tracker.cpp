@@ -62,9 +62,16 @@ bool Tracker::Envelope::steady_half_seconds(const Envelope& pairs) const {
     // Near a beat maximum the envelope bends down even when the slope
     // is zero. Also withhold clearance for this component alone above
     // twice the residual scale and the existing relative floor.
+    const double curve_variance = residual / (bins - 3);
     const bool steady = fit.power <= trend_margin * residual / (bins - 3) + 1e-8 * level &&
-                        fit.concave_power <= std::max(4 * residual / (bins - 3), 1e-8 * level);
+                        fit.concave_power <= std::max(4 * curve_variance, 1e-8 * level);
     if (!steady) return false;
+
+    // An equal 0.0025 Hz pair near its beat maximum bends by about
+    // 56 ppm RMS in five seconds. Below the original 100 ppm floor,
+    // require both 40 ppm and eight residual scales to keep a shallow
+    // gain change or PCM quantization from needlessly delaying a tone.
+    if (fit.concave_power > std::max(64 * curve_variance, 1.6e-9 * level)) return false;
 
     // A companion can alternate between bins and mask a slow downward
     // bend. Adjacent averages cancel that alternation but share a bin.

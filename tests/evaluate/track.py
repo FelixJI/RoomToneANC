@@ -185,6 +185,58 @@ class LocalFile(unittest.TestCase):
             self.assertRegex(last, r"末次 25\.0 秒.*待复核")
             self.assertNotIn("Hz", last)
 
+    def test_quiet_beat_crest_keeps_the_frequency_pending(self):
+        # Two tones with a 400 s beat period and a maximum at 3.25 s.
+        samples = []
+        for i in range(6*16000):
+            t = i/16000
+            carrier = math.tau*93*t + .35
+            difference = math.pi*.0025*(t-3.25)
+            value = (math.cos(carrier-difference) + .6*math.cos(carrier+difference))/1.6
+            samples.append(round(.12*32768*value))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "crest.wav"
+            write_mono(path, samples)
+            result = cli("--wav", path, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        clip, = json.loads(result.stdout)["clips"]
+        self.assertEqual(clip["first_valid_s"], 5)
+        self.assertEqual(clip["at_6s"], {"s": 6, "state": "pending"})
+        self.assertIsNone(clip["first_confirmed_s"])
+        self.assertTrue(all("hz" not in row for row in clip["reports"]))
+
+    def test_quantized_single_keeps_its_confirmation_time(self):
+        # Rounding alone can make the half-second envelope bend slightly.
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "single.wav"
+            for hz, level, seed, first in [(94.13, .001, 83035, 5), (99.974, .0003, 430058, 6)]:
+                with self.subTest(hz=hz):
+                    samples = [round(32768*level*math.cos(hz*(i*math.tau/16000) + .81*seed))
+                               for i in range(8*16000)]
+                    write_mono(path, samples)
+                    result = cli("--wav", path, "--json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    clip, = json.loads(result.stdout)["clips"]
+                    self.assertEqual(clip["first_confirmed_s"], first)
+                    self.assertAlmostEqual(clip["at_6s"]["hz"], hz, delta=.05)
+
+    def test_single_with_a_shallow_crest_then_constant_level(self):
+        # A small gain change can bend down without a competing tone.
+        samples = []
+        for i in range(12*16000):
+            t = i/16000
+            gain = 1 + .002*math.cos(math.tau*(min(t, 5)-2.5)/45)
+            samples.append(round(32768*.12*gain*math.cos(math.tau*93*t + .35)))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plateau.wav"
+            write_mono(path, samples)
+            result = cli("--wav", path, "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        clip, = json.loads(result.stdout)["clips"]
+        self.assertEqual(clip["first_confirmed_s"], 5)
+        self.assertTrue(all(row["state"] == "confirmed" for row in clip["reports"] if row["s"] >= 5))
+        self.assertAlmostEqual(clip["last"]["hz"], 93, delta=.05)
+
     def test_one_code_step_can_confirm_but_is_flagged(self):
         samples = [round(math.sin(math.tau * 100 * n / 16000)) for n in range(99200)]
         with TemporaryDirectory() as folder:
