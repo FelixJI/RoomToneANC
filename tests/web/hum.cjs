@@ -416,6 +416,7 @@ async function replay(browser,width) {
       changes:[...document.querySelectorAll('#bands strong')].map(e=>e.textContent),
       rows:[...document.querySelectorAll('#comparison tr')].slice(1).map(row=>
         [...row.querySelectorAll('td')].map(e=>e.textContent)),
+      positions:Array.from(document.querySelectorAll('#positions button'),el=>el.textContent),
       windows:document.querySelectorAll('#trace input').length,
       visible:!document.querySelector('#comparison').hidden,
       message:document.querySelector('#notice').textContent,
@@ -440,12 +441,24 @@ async function replay(browser,width) {
     assert.match(result.message,pattern);
     assert.deepEqual([result.rows,result.spoken],[[],'']);
     assert.equal(result.windows,0);
+    assert.deepEqual(result.positions,[]);
   }
   changes(await comparison(),'+6.02 dB','−4.22 dB');
   assert.equal(await page.textContent('#span4'),'中段 · 28–32 秒');
   assert.match(await page.innerText('#scan'),/九格均有/);
   await activate('[data-power="both"]');
-  changes(await comparison(),'+6.02 dB','+5.31 dB');
+  const stable = await comparison();
+  changes(stable,'+6.02 dB','+5.31 dB');
+  assert.deepEqual(stable.positions.map(p=>p.match(/[\d.]+ Hz/)?.[0]),Array(3).fill('93.00 Hz'));
+  assert.doesNotMatch(stable.warnings,/频移|换峰|目标带外/);
+  await activate('[data-power="shift"]');
+  const shiftExample = await comparison();
+  assert(Math.abs(parseFloat(shiftExample.changes[0])-30.47)<.02);
+  assert.equal(shiftExample.changes[1],'+0.04 dB');
+  assert.match(shiftExample.warnings,/中段.*目标带外/);
+  assert(shiftExample.spoken.includes(shiftExample.warnings));
+  assert.match(shiftExample.spoken,/前段.*93\.00 Hz.*中段.*95\.00 Hz.*后段.*93\.00 Hz/);
+  assert(await page.isHidden('#inspect'));
   await activate('[data-power="drift"]');
   const drift = await comparison();
   changes(drift,'+3.98 dB','+3.98 dB');
@@ -456,6 +469,7 @@ async function replay(browser,width) {
   const pick = i => mobile ? cells.nth(i).tap() : cells.nth(i).press('Space');
   async function cleared() {
     assert.equal(await cells.count(),0);
+    assert.equal(await page.textContent('#positions'),'');
     assert.equal(await page.textContent('#levels4'),'');
     assert.equal(await page.textContent('#span4'),'');
     assert.equal(await page.textContent('#scan'),'');
@@ -585,6 +599,36 @@ async function replay(browser,width) {
   assert.equal(await page.inputValue('#post'),'41');
   assert(await page.isHidden('#comparison'));
 
+  // A level drop and a shift look very different in the six-second view.
+  // Jump from the peak hints without reading another byte until inspection.
+  const moved = wave((t,ch)=>ch ? sine(t>=20&&t<40?95:93,t,.3)+.25*sine(140,t,.15)+
+    .03*sine(92.5,t,.08) : sine(100,t),{rate:16000,channels:2,seconds:60});
+  await choose(moved);
+  await page.locator('#powerForm:visible').waitFor();
+  await page.selectOption('#channel','1');
+  await page.fill('#center','93');
+  await page.evaluate(()=>{window.reads=[];});
+  const movedPower = await compare();
+  changes(movedPower,'+30.47 dB','+0.04 dB');
+  assert.match(movedPower.warnings,/中段.*目标带外/);
+  for (const [i,name] of [[1,'前段'],[3,'后段'],[2,'中段']]) {
+    await activate('#positions button:nth-child('+i+')');
+    assert.equal(await page.locator('#trace input:checked:focus').count(),1);
+    assert((await selected()).startsWith(name));
+  }
+  assert.match(await selected(),/峰位 95\.00 Hz/);
+  await activate('#focusBand');
+  assert.match(await page.textContent('#levels4'),/峰位 95\.00 Hz/);
+  assert.equal((await chunks()).length,3);
+  await activate('#inspect');
+  const inspected = await reading();
+  checkPeaks(inspected,95);
+  assert.match(inspected.spoken,/右声道/);
+  assert.equal((await chunks()).length,4);
+  assert.equal(await page.textContent('#positions'),'');
+  await activate('#powerMode');
+  await cleared();
+
   // Start in power mode so the six-second slider has no previous maximum.
   const fractions = wave((t,ch)=>sine(ch ? 93 : 100,t),{rate,channels:2,seconds:64.7});
   await choose(fractions);
@@ -652,6 +696,35 @@ async function replay(browser,width) {
     await activate('#toneMode');
     checkPeaks(await reading(),93);
     await activate('#powerMode');
+    const drifting = await actual(wave(t=>sine(93+.25*Math.floor(t/20),t),{rate,seconds:60}));
+    assert.match(drifting.warnings,/前后峰位.*0\.50 Hz/);
+    const excursion = hz => actual(wave(t=>sine(t>=20&&t<40?hz:93,t),{rate,seconds:60}));
+    assert.doesNotMatch((await excursion(93.2)).warnings,/频移|换峰/);
+    assert.match((await excursion(93.21)).warnings,/中段峰位.*频移或换峰/);
+    // Instantaneous frequency changes by 0.10, 0.11 and 0.09 Hz between
+    // the first and last window centres of the respective segments.
+    const ramp = await actual(wave(t=>{
+      const s = t%20, change = [.10,.11,.09][Math.floor(t/20)];
+      return sine(93+change*s/32,s,.215);
+    },{rate,bits:24,seconds:60}));
+    assert.match(ramp.positions[0],/93\.06 Hz/);
+    assert.match(ramp.positions[1],/段内变化/);
+    assert.match(ramp.positions[2],/93\.06 Hz/);
+    const limits = await actual(wave(t=>sine(t<20?90:t<40?110:89,t),{rate,seconds:60}));
+    assert.match(limits.positions[0],/90\.00 Hz/);
+    assert.match(limits.positions[1],/110\.00 Hz/);
+    assert.match(limits.positions[2],/带外/);
+    const changing = await actual(wave(t=>sine(92+.02*t,t),{rate,seconds:60}));
+    assert.match(changing.positions[0],/段内变化/);
+    // Two unresolved equal tones in quadrature can repeat one broad peak
+    // in all nine windows. The third segment challenges the scan boundary.
+    const mixed = await actual(wave(t=>t<20 ? sine(93,t)+sine(94,t) :
+      t<40 ? sine(93,t)+sine(93.25,t,Math.PI/2) : sine(86,t),{rate:44100,seconds:60}));
+    assert.match(mixed.positions[0],/多峰/);
+    assert.match(mixed.positions[1],/峰顶偏宽/);
+    assert(mixed.positions.every(p=>!p.includes('Hz')));
+    await activate('#positions button:nth-child(2)');
+    assert.match(await selected(),/中段.*峰顶偏宽/);
     const impulse = wave(t=>t%20===10 ? .5 : 0,{rate,bits:24,seconds:60});
     const flat = await actual(impulse,'93.051');
     assert.equal(flat.rows.length,4);
@@ -707,6 +780,7 @@ async function replay(browser,width) {
     const missing = await actual(transient(true));
     assert.match(missing.changes[0],/^\+/);
     assert.match(missing.warnings,/前段.*过弱/);
+    assert.doesNotMatch(missing.positions[0],/Hz/);
     assert.doesNotMatch(missing.warnings,/高 [0-9.]+ dB/);
     await pick(12);
     assert.match(await page.innerText('#scan'),/过弱，暂不比较/);
@@ -715,6 +789,7 @@ async function replay(browser,width) {
       {rate,seconds:60}));
     changes(floor,'暂不比较','−6.02 dB');
     assert.match(floor.spoken,/升高/);
+    assert(floor.positions.every(p=>p.includes('峰不明显')));
     const silence = await actual(wave(t=>t<40?0:.02,{rate,seconds:60}));
     changes(silence,'暂不比较','暂不比较');
     assert.doesNotMatch(JSON.stringify(silence),/NaN|Infinity/);

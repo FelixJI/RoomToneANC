@@ -109,6 +109,17 @@ details p {margin-bottom: .65rem; max-width: 75ch}
 #bands div[data-state=rise],#warnings {background: #fff0e5; color: var(--rust)}
 #bands div[data-state=flat] {color: var(--ink); background: #e9eeeb}
 #bands strong {display: block; font-size: clamp(1.4rem,3.3vw,2.75rem); letter-spacing: -.035em}
+.positionHeading {display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .8rem; margin: .9rem 0 .4rem}
+#positions {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.6rem}
+#positions button {display:flex; align-items:center; justify-content:center; gap:.6rem; color:var(--teal); padding:.5rem .2rem}
+#positions button[data-caution] {color:var(--rust); border-color:#d4aa8e}
+#positions small {font-size:.87rem; font-weight:500; color:var(--soft)}
+#positions b {font-size:1.13rem; overflow-wrap:anywhere}
+@media (max-width:600px) {
+  #positions {gap:.35rem}
+  #positions button {flex-direction:column; gap:.1rem}
+  #positions b {font-size:clamp(.81rem,3.8vw,1.05rem)}
+}
 #warnings {border-left: 4px solid var(--rust); margin-top: .8rem; padding: .6rem .9rem}
 table {text-align: right; width: 100%; border-collapse: collapse; margin: .85rem 0}
 caption {font-weight: 700; text-align: left; margin-bottom: .4rem}
@@ -173,7 +184,7 @@ tbody tr:last-child td {background: none}
   #comparison {padding: .9rem}
   #bands {gap: .45rem}
   #powerExamples {display: grid; grid-template-columns: repeat(2,minmax(0,1fr))}
-  #powerExamples span,#powerExamples button:last-child {grid-column: 1/-1}
+  #powerExamples span {grid-column: 1/-1}
   tbody small {display: block; font-size: inherit}
   #powerIntro h1 {text-wrap: balance}
   #bands div {padding: .7rem}
@@ -271,7 +282,7 @@ tbody tr:last-child td {background: none}
     </div>
     <div id="powerIntro" hidden>
       <h1>嗡声和低频都降了吗？</h1>
-      <p>同一声道各取 20 秒。比较平均功率，选一格看哪段频率突然变强。</p>
+      <p>同一声道各取 20 秒。先比功率和峰位，再选一格看哪些频率变强。</p>
     </div>
     <input type="file" id="file" accept=".wav,audio/wav" hidden>
     <button id="choose"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11ZM3 11h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>选择本机 WAV</button>
@@ -289,6 +300,7 @@ tbody tr:last-child td {background: none}
     <span>合成示例 · 93 Hz</span>
     <button data-power="rise">宽带升高</button>
     <button data-power="both">两带都降低</button>
+    <button data-power="shift">同幅移频</button>
     <button data-power="drift">前后不同</button>
     <button data-power="mix">段内起伏</button>
     <button data-power="side">伴音突增</button>
@@ -321,6 +333,8 @@ tbody tr:last-child td {background: none}
     <div class="tag" id="powerSource"></div>
     <h2>功率变化 Δ <span>正值表示中段低于前后均值</span></h2>
     <div id="bands"></div>
+    <h3 class="positionHeading" id="positionHeading">主峰估计 <span>90–110 Hz · 点选可查四秒格</span></h3>
+    <div id="positions" role="group" aria-labelledby="positionHeading"></div>
     <p id="warnings" hidden></p>
     <table>
       <caption>线性功率 · FS² <span>两列横条共用同一标尺</span></caption>
@@ -907,6 +921,54 @@ function integrate(bins,step,low,high) {
   return total;
 }
 
+// Use the existing four-second power bins, before the nine windows are
+// averaged. For a bin-centred tone the Hann peak holds (8*step/3) of
+// its mean-square power. The result is a position hint, not a level.
+function windowPeak(bins, step, floor) {
+  const first = Math.round(86/step), last = Math.round(114/step);
+  const sorted = bins.slice(first,last+1).sort();
+  let k = first;
+  for (let j=first+1; j<=last; ++j) if (bins[j]>bins[k]) k = j;
+  const peak = bins[k];
+  if (peak<=Math.max(8*step*floor/3,16*sorted[Math.floor(sorted.length/2)]))
+    return {label:'峰不明显'};
+  if (k===first || k===last) return {label:'扫描边缘'};
+  const bin = peakBin(bins,k), frequency = bin*step;
+  if (!inBand(frequency)) return {label:'带外更强'};
+  for (let j=first; j<=last; ++j) {
+    if (j!==k && bins[j]>=.25*peak &&
+        (j===first || bins[j]>bins[j-1]) && (j===last || bins[j]>=bins[j+1]))
+      return {label:'多峰'};
+  }
+
+  // At 1/T an isolated Hann line has a quarter of its peak power.
+  // Use the same physical offsets at every sample rate, even between bins.
+  function shoulder(at) {
+    const i = Math.floor(at);
+    return bins[i]+(bins[i+1]-bins[i])*(at-i);
+  }
+  if (Math.max(shoulder(bin-.25/step),shoulder(bin+.25/step))>=.34*peak)
+    return {label:'峰顶偏宽'};
+  const centiHz = Math.round(100*frequency);
+  return {label:hz(centiHz/100),centiHz};
+}
+
+// Compare at display precision. Never fill in a missing window with
+// the other eight. Keep an index so the user can inspect the evidence.
+function segmentPeak(slices) {
+  const peaks = slices.map(({peak},index)=>({...peak,index}));
+  const clear = peaks.filter(p=>p.centiHz!==undefined).sort((a,b)=>a.centiHz-b.centiHz);
+  const low = clear[0], high = clear[clear.length-1];
+  if (low && high.centiHz-low.centiHz>10) {
+    const mid = clear[Math.floor(clear.length/2)].centiHz;
+    const far = mid-low.centiHz>=high.centiHz-mid ? low : high;
+    return {label:'段内变化',index:far.index};
+  }
+  const unclear = peaks.find(p=>p.centiHz===undefined);
+  if (unclear) return unclear;
+  return clear[Math.floor(clear.length/2)];
+}
+
 async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
   const step = rate/real.length, bins = new Float64Array(Math.ceil(200.25/step)+1);
   const current = new Float64Array(bins.length);
@@ -937,9 +999,9 @@ async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
     }
     const local = limit(sum/taper.length);
     // The 119 overlapping bands share the original four-second spectrum.
-    // Store power only. The first centre is 81 Hz, the last is 199 Hz.
+    // Keep the peak hint and band powers, not the spectrum.
     slices.push({
-      floor:local,
+      peak:windowPeak(current,step,local), floor:local,
       values:Array.from({length:119},(_,i)=>integrate(current,step,80+i,82+i))
     });
     bands.forEach(([low,high],j)=>{
@@ -964,7 +1026,9 @@ function powerExample(name, index, rate) {
   const fan = drift ? 0 : (name==='rise' && middle ? .16 : .025);
   for (let i=0; i<samples.length; ++i) {
     const t = 2*Math.PI*i/rate;
-    if (name==='side') {
+    if (name==='shift') {
+      samples[i] = .1*Math.cos((middle ? 95 : 93)*t+.3)+.025*Math.cos(140*t+.15)+.003*Math.cos(92.5*t+.08);
+    } else if (name==='side') {
       const burst = middle && i/rate>=13.4 && i/rate<14.6;
       samples[i] = .1*Math.cos(93*t+.25)+(burst ? .08 : .008)*Math.cos(176*t+.57);
     } else if (name==='mix') {
@@ -1256,7 +1320,8 @@ function renderWindows(rows,times,choice,slices) {
       windows.forEach((value,k)=>{
         const index = 9*i+k;
         const at = segment[i]+' · '+timeSpan(times[i]+2*k,4)+' 秒';
-        const levels = ['目标 '+units(rows[i][0].windows[k]),'宽带 '+units(rows[i][1].windows[k])];
+        const levels = ['目标 '+units(rows[i][0].windows[k]),'宽带 '+units(rows[i][1].windows[k]),
+          '峰位 '+slices[index].peak.label];
         const cell = document.createElement('input');
         cell.type = 'radio';
         cell.name = 'window4';
@@ -1288,12 +1353,48 @@ function renderWindows(rows,times,choice,slices) {
   draw(choice?.band ?? 1);
 }
 
+function renderPositions(segments, times, center, warnings, summary) {
+  const peaks = segments.map(s=>segmentPeak(s.slices));
+  const unknown = [], outside = [];
+  const centerMilliHz = Math.round(1000*center);
+  peaks.forEach(({label,centiHz,index},i)=>{
+    const button = add(byId('positions'),'button','');
+    add(button,'small',segment[i]);
+    add(button,'b',label);
+    const detail = segment[i]+'峰位 '+label;
+    summary.push(detail);
+    button.setAttribute('aria-label',detail+'，定位至 '+timeSpan(times[i]+2*index,4)+' 秒');
+    button.onclick = ()=>{
+      // The graph is rebuilt when switching between the two bands.
+      const cell = byId('trace').querySelectorAll('input')[9*i+index];
+      cell.click();
+      cell.focus();
+      cell.scrollIntoView({block:'center'});
+    };
+    if (centiHz===undefined) unknown.push(segment[i]);
+    else if (Math.abs(10*centiHz-centerMilliHz)>1000) outside.push(segment[i]);
+    else return;
+    button.dataset.caution = '';
+  });
+  if (outside.length)
+    warnings.push(outside.join('、')+'主峰在目标带外。频移或换峰也会让带内功率降低。');
+  if (unknown.length)
+    warnings.push(unknown.join('、')+'无法给出稳定峰位，请查看对应的四秒格。');
+  const [pre,mid,post] = peaks.map(p=>p.centiHz);
+  if (pre===undefined || post===undefined) return;
+  if (Math.abs(pre-post)>20)
+    warnings.push('前后峰位相差 '+(Math.abs(pre-post)/100).toFixed(2)+' Hz，平均功率可能掩盖频移。');
+  else if (!outside.length && mid!==undefined && Math.min(Math.abs(mid-pre),Math.abs(mid-post))>20)
+    warnings.push('中段峰位与前后两段都不同，请核对是否发生频移或换峰。');
+}
+
 function renderPower(source, center, times, segments) {
   const rows = segments.map(({powers})=>powers);
   const labels = [center+' Hz ±1 Hz','80–200 Hz'];
   let choice;
   const warnings = [], summary = [], powers = [[],[],[],[]];
   byId('powerSource').textContent = source+' · 每段 20 秒';
+  renderPositions(segments,times,center,warnings,summary);
   labels.forEach((label,j)=>{
     const band = rows.map(row=>row[j]);
     const name = j ? '宽带' : '目标带';
@@ -1361,7 +1462,7 @@ let currentFile = null, opening = null, powerMode = false;
 function notice(message, failed=false) {
   displayed = null;
   byId('comparison').hidden = true;
-  for (const id of ['bands','powers','powerSource','warnings','scale4','trace','span4','levels4','scan'])
+  for (const id of ['bands','positions','powers','powerSource','warnings','scale4','trace','span4','levels4','scan'])
     byId(id).replaceChildren();
   byId('inspect').hidden = byId('rangeHint').hidden = true;
   for (const id of ['focusBand','fullBand','inspect']) byId(id).onclick = null;
