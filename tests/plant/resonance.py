@@ -324,7 +324,7 @@ class InvalidReply(unittest.TestCase):
         pause = ",1189,1202"
         for left, right in ((stopped(1614, 236), held), (stopped(1415, 237), held),
                             (stopped(1614, 249), held), (stopped(1614, 251), held),
-                            (stopped(1415, 238, ".13"), held),
+                            (stopped(1415, 238, ".13"), held), (stopped(1415, 238, ".120000000001"), held),
                             (stopped(1415, 225, changes=pause), stopped(1418, 241)),
                             (stopped(1415, 225, changes=pause), stopped(1418, 228, changes=",1214,1227"))):
             for a, b in ((left, right), (right, left)):
@@ -381,6 +381,128 @@ class InvalidReply(unittest.TestCase):
         self.pair_commands(a, a, decision="inconclusive 0")
         with self.assertRaises(ValueError):
             self.pair_commands(a, b, decision="inconclusive 0")
+
+    def test_report_slew_bounds_after_shared_history_and_gaps(self):
+        held = "held 3289 1177 2112 .12 26"
+        # The only update specific to the shorter side starts at 1427.
+        for peak in (".13", ".1300001", ".14"):
+            stopped = f"lost_lock 1439 1177 262 {peak} -"
+            for a, b in ((held, stopped), (stopped, held)):
+                if peak == ".13":
+                    self.pair_commands(a, b)
+                else:
+                    with self.subTest(left=a), self.assertRaises(ValueError):
+                        self.pair_commands(a, b)
+        # Four active intervals, three of them before a return to zero.
+        # Of the first three only the middle one can exceed a single step.
+        gap = "lost_lock 1439 1177,1214,1427 49 .02 -"
+        self.pair_commands(gap, gap)
+        with self.assertRaises(ValueError):
+            self.pair_commands(gap.replace(".02", ".021"), gap.replace(".02", ".021"))
+
+    def test_fault_clocks_and_last_unobserved_block(self):
+        held = "held 3289 1177 2112 .12 26"
+        with self.assertRaises(ValueError):
+            self.pair_commands("amplification 1415 1177 238 .09 -", held)
+        # Even at the next report, no independent proposal has yet
+        # reached either microphone. A unilateral energy trip is impossible.
+        with self.assertRaises(ValueError):
+            self.pair_commands("amplification 1427 1177 250 .09 -", held)
+        self.pair_commands("amplification 1439 1177 262 .12 -", held)
+        for failure in ("source_lost", "amplification", "lost_lock"):
+            stopped = failure + " 1165 0 0 0 -"
+            with self.subTest(reason=failure), self.assertRaises(ValueError):
+                self.pair_commands(stopped, stopped, decision="incomplete 0")
+        for end in range(1165, 1415):
+            row = f"amplification {end} 0 0 0 -"
+            raw = {1164 + (n*1600+127)//128 for n in range(2, 21)}
+            if end in raw:
+                self.pair_commands(row, row, decision="incomplete 0")
+            else:
+                with self.subTest(end=end), self.assertRaises(ValueError):
+                    self.pair_commands(row, row, decision="incomplete 0")
+        # Raw energy checked before ingest can preempt the final fit sample.
+        fit = " supported 150 -1 20 20"
+        for reason in ("amplification", "lost_lock"):
+            row = f" {reason} 1415 1177 238 .09 -" + fit
+
+            def check(decision):
+                plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+                return ramp._pair(("steady", plan, 16, 0), ("1 1165 inactive 0" + row).split(),
+                                  ("1 1165 " + decision + " 0" + row).split())
+
+            check("incomplete" if reason == "amplification" else "weak_drive")
+            with self.assertRaises(ValueError):
+                check("weak_drive" if reason == "amplification" else "incomplete")
+
+    def test_too_little_delayed_signal_cannot_support_a_fit(self):
+        left = "lost_lock 1614 1402 212 .09 -"
+        right = "held 3289 1402 1887 .12 26"
+        self.pair_commands(left, left, 1535, "weak_drive 0")
+        for decision in ("adjusted .002", "out_of_range 0", "inconclusive 0"):
+            with self.subTest(decision=decision), self.assertRaises(ValueError):
+                self.pair_commands(left, right if decision.startswith("adjusted") else left, 1535, decision)
+        self.pair_commands(left, right, 1408)
+        tiny = "held 3289 1177 2112 .000001 0"
+        with self.assertRaises(ValueError):
+            self.pair_commands(tiny, tiny, decision="inconclusive 0")
+
+    def test_event_cannot_rewrite_earlier_results(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        reference = ("steady", plan, 16, 0)
+        event = ("late", plan[:-1] + (1,), 16, 0)
+        before = "1 1164 inactive 0 lost_lock 1614 1177 437 .09 -"
+        held = "1 1164 adjusted .002 held 3289 1177 2112 .12 26"
+        after = "1 1164 adjusted .002 source_lost 2292 1177 1115 .12 -"
+        fit = " supported 150 -1 20 20"
+
+        def compare(left, right, reverse):
+            trials, records = [reference, event], [[before, held], [left, right]]
+            if reverse:
+                trials.reverse()
+                records.reverse()
+            replies = [(r + fit).split() for pair in records for r in pair]
+            with patch.object(ramp, "_trials", return_value=trials), \
+                    patch.object(resonance, "_run", return_value=iter(replies)):
+                return ramp.compare("93")["cases"][int(not reverse)]
+
+        for reverse in (True, False):
+            ok = compare(before, after, reverse)
+            self.assertEqual(ok["baseline"]["event_state"], "early")
+            self.assertEqual(ok["candidate"]["after_event_ms"], 24)
+            for left, right in ((after.replace("adjusted .002", "inactive 0"), after),
+                                (before.replace("1614 1177 437", "1615 1177 438"), after),
+                                (before.replace(".09", ".085"), after),
+                                (before, after.replace(".002", ".003")),
+                                (before.replace("1164", "1165"), after.replace("1164", "1165")),
+                                (before.replace("1177 437", "1189 425"), after.replace("1177 1115", "1189 1103"))):
+                with self.subTest(left=left, right=right), self.assertRaises(bench.Refused):
+                    compare(left, right, reverse)
+
+    def test_decay_reason_and_score_must_match_the_experiment(self):
+        trial = ("steady", (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0), 16, 0)
+        stopped = "0 1164 inactive 0 lost_lock 1614 1177 437 .09 - "
+
+        def no_fit(row):
+            return ramp._pair(trial, row.split(), row.split())
+
+        for valid in ("boundary 4 -1 20 20", "inconclusive 150 -1 20 6", "mismatch 150 -1 20 20"):
+            no_fit(stopped + valid)
+        for bad in ("boundary 150 -1 20 20", "inconclusive 150 -1 20 20", "mismatch 4 -1 20 20",
+                    "boundary 4 -1 20 5", "mismatch 150 -1 5 20", "weak 2 -1 20 20"):
+            with self.subTest(fit=bad), self.assertRaises(ValueError):
+                no_fit(stopped + bad)
+        rejected = "0 0 inactive 0 weak_path 110 0 0 0 - incomplete "
+        no_fit(rejected + "0 0 0 0")
+        with self.assertRaises(ValueError):
+            no_fit(rejected + "150 -1 20 20")
+        quiet = "held 3289 1177 2112 .001 70"
+        with self.assertRaises(ValueError):
+            self.pair_commands(quiet, quiet, decision="inconclusive 0")
+        for score in (-90, -23):
+            row = f"held 3289 1177 2112 .12 {score}"
+            with self.subTest(score=score), self.assertRaises(ValueError):
+                self.pair_commands(row, row, decision="inconclusive 0")
 
     def test_ramp_refuses_conflicting_pairs(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)

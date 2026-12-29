@@ -1,7 +1,8 @@
 """Single, bounded change to the frozen prediction in a host-only replay."""
 from collections import Counter
 
-from . import bench, probe, reconstruction as paired, resonance as replay
+from . import bench, probe, ramp_checks, reconstruction as paired, resonance as replay
+from .ramp_checks import BLOCK_SAMPLES, RAMP_BLOCKS
 
 
 EVENTS = paired.EVENTS + ("fade", "rise")
@@ -13,9 +14,6 @@ DECISIONS = {
     "incomplete": "渐入观察未完成", "weak_drive": "回声证据过弱", "out_of_range": "估计超限",
     "inconclusive": "改善证据不足", "adjusted": "已校正",
 }
-SETTLED = {"weak_drive", "out_of_range", "inconclusive", "adjusted"}
-RAMP_BLOCKS = 2 * replay.BLOCKS_PER_SECOND
-BLOCK_SAMPLES = 128
 
 
 def _trials(peak, matrix):
@@ -44,52 +42,7 @@ def _trials(peak, matrix):
                     yield "startup", p + (event,), 8, 0
 
 
-def _commands(side, changes):
-    # The host reports transitions between nonzero output and silence.
-    # Keep this private to the replay parser, with one byte per block.
-    first, end = side["first_control_block"], side["blocks"]
-    active = bytearray(end)
-    if first is None:
-        if changes:
-            raise ValueError
-        return active
-    edges = [first, *map(int, changes), end]
-    for i, (start, stop) in enumerate(zip(edges, edges[1:])):
-        if not start < stop <= end or not replay._control_report(start):
-            raise ValueError
-        if i % 2 == 0:
-            active[start:stop] = b"\x01" * (stop-start)
-    if sum(active) != side["control_blocks"]:
-        raise ValueError
-    return active
-
-
-def _check_commands(row, changes, finish, fraction):
-    base, candidate = row["baseline"], row["candidate"]
-    a, b = (_commands(side, edges) for side, edges in zip((base, candidate), changes))
-    delay = row["delay_samples"]
-    # Find the first applied block whose nonzero delayed samples can
-    # reach the correction. A partial block still counts.
-    start = a.find(b"\x01", finish - (delay + BLOCK_SAMPLES - 1)//BLOCK_SAMPLES)
-    effect = max(finish, start + delay//BLOCK_SAMPLES)
-    end = min(len(a), len(b))
-    if not fraction or start < 0 or effect >= end:
-        if a != b or base != candidate:
-            raise ValueError
-        return
-    # Identical commands until a report can react to that sample.
-    # A fault can still stop either replay during that interval.
-    last = max(len(a), len(b))
-    split = next((k for k in range(effect+1, last) if replay._control_report(k)), last)
-    common = min(split, end)
-    if a[:common] != b[:common]:
-        raise ValueError
-    if (base["peak_command"] > candidate["peak_command"] and not any(a[split:])
-            or candidate["peak_command"] > base["peak_command"] and not any(b[split:])):
-        raise ValueError
-
-
-def _pair(trial, before, after):
+def _pair(trial, before, after, records=None):
     group, plan, second, colored = trial
     block = replay.VERIFICATION_END + second * replay.BLOCKS_PER_SECOND
     # The first control block can be followed by stop/resume block numbers.
@@ -99,7 +52,6 @@ def _pair(trial, before, after):
         changes.append(edges)
         replies.append(reply[:1] + reply[4:6] + [first] + reply[7:])
     row = paired._pair(group, plan, *replies, frozen=True, event_block=block, events=EVENTS)
-    base, candidate = row["baseline"], row["candidate"]
     enabled = int(after[1])
     reason = after[2]
     fraction = replay._number(after[3], -.004, .004)
@@ -108,26 +60,12 @@ def _pair(trial, before, after):
         raise ValueError
     if row["installed"] != (reason != "inactive"):
         raise ValueError
-    # The sample completing the fit still uses the frozen path.
-    finish = enabled + RAMP_BLOCKS
-    if enabled:
-        first = base["first_control_block"]
-        end = min(base["blocks"], candidate["blocks"])
-        if (not replay.EARLIEST_ENABLE_END - 1 <= enabled < end or (first and enabled >= first)
-                or row["installed"] != (row["decay"]["reason"] == "supported")):
-            raise ValueError
-        # A complete observation can still contain zero delayed commands.
-        # The first arrival must be strictly inside the half-open window.
-        if reason in SETTLED and reason != "weak_drive":
-            if first is None or first * BLOCK_SAMPLES + row["delay_samples"] >= finish * BLOCK_SAMPLES:
-                raise ValueError
-        if reason in SETTLED and end < finish or reason == "incomplete" and end >= finish:
-            raise ValueError
-    elif row["installed"] or base["control_blocks"] or base["reason"] in replay.FAULTS:
-        raise ValueError
-    _check_commands(row, changes, finish, fraction)
-    return dict(row, enable_block=enabled or None, event_block=block if plan[-1] else None,
-                background="ar_095" if colored else "uniform", decision=reason, gain_step=fraction)
+    row.update(enable_block=enabled or None, event_block=block if plan[-1] else None,
+               background="ar_095" if colored else "uniform", decision=reason, gain_step=fraction)
+    active = ramp_checks.validate(row, changes)
+    if records is not None:
+        records.append((trial, row, active, after[-5:]))
+    return row
 
 
 def compare(peak_hz=None, matrix=False):
@@ -136,7 +74,9 @@ def compare(peak_hz=None, matrix=False):
     plans = [p + (method, second, colored) for _, p, second, colored in trials for method in (2, 3)]
     replies = replay._run("resonance", plans, reconstruct=True)
     try:
-        rows = [_pair(t, next(replies), next(replies)) for t in trials]
+        records = []
+        rows = [_pair(t, next(replies), next(replies), records) for t in trials]
+        ramp_checks.check_scenarios(records)
     except bench.Refused:
         raise
     except (ValueError, IndexError, StopIteration, OverflowError):

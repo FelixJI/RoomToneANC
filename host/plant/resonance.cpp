@@ -17,6 +17,11 @@ using namespace simulation;
 constexpr unsigned per_second = audio::rate / block;
 constexpr unsigned end = verification_end + 24 * per_second;
 constexpr unsigned score_start = verification_end + 16 * per_second;
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+// Corresponding limits used by the private host replay parser.
+static_assert(block == 128 && audio::rate == 16000);
+static_assert(roomtone::Control::slew == .01 && roomtone::Control::limit == .25);
+#endif
 
 double pcm16(double x) { return std::round(32768 * x) / 32768; }
 
