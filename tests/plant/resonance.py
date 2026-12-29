@@ -284,6 +284,28 @@ class Replay(unittest.TestCase):
 
 
 class InvalidReply(unittest.TestCase):
+    def test_ramp_needs_a_command_inside_the_observation_window(self):
+        # [1164, 1414) ends before the first command, or before the
+        # known path delay has carried even one commanded sample to the mic.
+        for first, delay in ((0, 37), (1414, 37), (1402, 1536), (1402, 1557)):
+            plan = (93000, delay, 150, 30, -1, 1, 1, 700, 6000, 0)
+            stopped = f"lost_lock 1614 {first} {1614-first} .09 - supported 150 -1 20 20"
+            held = f"held 3289 {first} {3289-first} .12 26 supported 150 -1 20 20"
+            if not first:
+                stopped = held = "lost_lock 1614 0 0 0 - supported 150 -1 20 20"
+            base = ("1 1164 inactive 0 " + stopped).split()
+
+            def check(decision, outcome):
+                replies = [base, ("1 1164 " + decision + " " + outcome).split()]
+                with patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
+                        patch.object(resonance, "_run", return_value=iter(replies)):
+                    return ramp.compare("93")
+
+            self.assertEqual(check("weak_drive 0", stopped)["cases"][0]["decision"], "weak_drive")
+            for decision in ("adjusted .002", "inconclusive 0", "out_of_range 0"):
+                with self.subTest(first=first, delay=delay, decision=decision), self.assertRaises(bench.Refused):
+                    check(decision, held if decision.startswith("adjusted") else stopped)
+
     def test_ramp_refuses_conflicting_pairs(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
         source = "lost_lock 1614 1177 437 .09 - supported 150 -1 20 20"

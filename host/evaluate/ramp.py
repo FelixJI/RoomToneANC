@@ -13,6 +13,7 @@ DECISIONS = {
 }
 SETTLED = {"weak_drive", "out_of_range", "inconclusive", "adjusted"}
 RAMP_BLOCKS = 2 * replay.BLOCKS_PER_SECOND
+BLOCK_SAMPLES = 128
 
 
 def _trials(peak, matrix):
@@ -63,6 +64,11 @@ def _pair(trial, before, after):
             raise ValueError
         # The sample completing the fit still uses the frozen path.
         finish = enabled + RAMP_BLOCKS
+        # A complete observation can still contain zero delayed commands.
+        # The first arrival must be strictly inside the half-open window.
+        if reason in SETTLED and reason != "weak_drive":
+            if first is None or first * BLOCK_SAMPLES + row["delay_samples"] >= finish * BLOCK_SAMPLES:
+                raise ValueError
         if (reason in SETTLED and end < finish or reason == "incomplete" and end >= finish
                 or end <= finish and base != candidate):
             raise ValueError
@@ -85,7 +91,7 @@ def compare(peak_hz=None, matrix=False):
         raise bench.Refused(replay.INVALID) from None
     return dict(mode=bench.SIMULATED, real="EVIDENCE_MISSING", experiment="ramp_check",
                 scope=probe.SCOPE + "仅比较冻结预测和渐入后一次校正，不改变设备、授权或控制参数。",
-                peak_hz=peak, rate_hz=16000, block_samples=128, ramp_blocks=RAMP_BLOCKS,
+                peak_hz=peak, rate_hz=16000, block_samples=BLOCK_SAMPLES, ramp_blocks=RAMP_BLOCKS,
                 scoring="仅无扰动且连续覆盖复核后第 16 至 24 秒的路径计模拟总功率衰减。",
                 cases=rows)
 
