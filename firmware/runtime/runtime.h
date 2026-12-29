@@ -181,6 +181,14 @@ struct Result {
 class Worker {
 public:
     Result process(const Ticket&, const Input&);
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+    // Only the isolated host comparison can replace the echo prediction.
+    // Return the accepted gain before Control rotates it to its carrier.
+    IQ study_echo(roomtone::Control::EchoStudy& experiment) {
+        control_.study = &experiment;
+        return model_.h;
+    }
+#endif
 private:
     Sample session_{}, origin_{}, next_sequence_{};
     roomtone::Control control_;

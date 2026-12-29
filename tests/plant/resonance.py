@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from host.evaluate import bench, resonance
+from host.evaluate import bench, reconstruction, resonance
 from host.plant.build import run_cpp
 
 
@@ -19,7 +19,7 @@ def cli(*args):
 
 class Replay(unittest.TestCase):
     def test_synthesis_and_fit(self):
-        for test in ("modal", "decay"):
+        for test in ("modal", "decay", "reconstruction"):
             with self.subTest(test=test):
                 print(run_cpp(f"tests/plant/{test}.cpp"), end="")
 
@@ -83,6 +83,86 @@ class Replay(unittest.TestCase):
                 self.assertIsNone(r["attenuation_db"])
             self.assertLessEqual(r["peak_command"], .25000001)
 
+        self.check_reconstruction(rows)
+
+    def test_reconstruct_command(self):
+        p = cli("--reconstruct", "--peak-hz", "93")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for message in ("仅限主机模拟", "93.000 Hz", "校准拒绝", "未启动", "运行中止", "保持至末尾",
+                        "事前已退出", "24 ms 后退出", "不能推断扬声器实际停声"):
+            self.assertIn(message, p.stdout)
+        self.assertEqual(cli("--reconstruct", "--reference").returncode, 2)
+        bad = cli("--reconstruct", "--peak-hz", "PRIVATE")
+        self.assertEqual(bad.returncode, 1)
+        self.assertNotIn("PRIVATE", bad.stderr)
+
+    def check_reconstruction(self, ordinary):
+        p = cli("--matrix", "--reconstruct", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertTrue(bench.assert_anonymous(report))
+        self.assertEqual((report["mode"], report["real"]), ("SIMULATED", "EVIDENCE_MISSING"))
+        cases = report["cases"]
+        steady = [r for r in cases if r["group"] == "steady"]
+        self.assertEqual(len(steady), len(ordinary))
+        gains = 0
+        for r, expected in zip(steady, ordinary):
+            # Compare every original result with a separate non-study build.
+            base, fit = r["baseline"], r["candidate"]
+            self.assertEqual({k: base[k] if k in base else r[k] for k in expected}, expected)
+            if r["installed"]:
+                self.assertEqual(r["decay"]["reason"], "supported")
+                self.assertTrue(base["control_blocks"])
+            else:
+                self.assertEqual(base, fit)
+            if base["stage"] == "held":
+                self.assertEqual(fit["stage"], "held")
+            if fit["stage"] == "held":
+                self.assertGreater(fit["attenuation_db"], 15)
+                gains += base["stage"] != "held"
+            else:
+                self.assertIsNone(fit["attenuation_db"])
+            self.assertLessEqual(fit["peak_command"], .25000001)
+        self.assertGreater(gains, 120)
+
+        worse = [r for r in cases if r["group"] == "counterexample"]
+        self.assertEqual({r["hz"] for r in worse}, {91.779, 98.349})
+        for r in worse:
+            self.assertEqual(r["baseline"]["stage"], "held")
+            self.assertEqual(r["candidate"]["reason"], "lost_lock")
+            self.assertIsNone(r["candidate"]["attenuation_db"])
+
+        expected = {"withdraw": ("source_lost", 24), "rival": ("lost_lock", 104),
+                    "split": ("lost_lock", 5000), "shift": ("frequency", 1000),
+                    "gain": ("lost_lock", 104), "disconnect": ("lost_lock", 104)}
+        for name, (reason, limit) in expected.items():
+            trials = [r for r in cases if r["event"] == name]
+            self.assertEqual(len(trials), 7)
+            joint = [r for r in trials if r["group"] == "matched"]
+            self.assertEqual({r["detune_hz"] for r in joint}, {-1, 0, 1})
+            for r in trials:
+                for side in reconstruction.METHODS:
+                    result = r[side]
+                    self.assertIsNone(result["attenuation_db"])
+                    if result["event_state"] == "early":
+                        self.assertEqual(r["group"], "disturbed")
+                        self.assertLessEqual(result["blocks"], report["event_block"])
+                        self.assertIsNone(result["after_event_ms"])
+                    else:
+                        self.assertEqual(result["event_state"], "stopped")
+                        self.assertEqual(result["reason"], reason)
+                        self.assertEqual(result["after_event_ms"], (result["blocks"]-2289)*8)
+                        if name == "split":
+                            self.assertTrue(0 < result["after_event_ms"] <= limit)
+                        else:
+                            self.assertEqual(result["after_event_ms"], limit)
+            if name == "split":
+                for r in joint:
+                    self.assertGreater(r["candidate"]["after_event_ms"], r["baseline"]["after_event_ms"])
+        text = reconstruction.render(report)
+        self.assertIn("独立反例", text)
+        self.assertIn("最多延后", text)
+
     def test_known_response(self):
         p = cli("--reference", "--json")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -124,6 +204,90 @@ class Replay(unittest.TestCase):
 
 
 class InvalidReply(unittest.TestCase):
+    def test_reconstruction_refuses_mixed_or_incomplete_pairs(self):
+        ok = "held 3289 1177 2112 .12 26 supported 15 0 20 20"
+        unsupported = ok.replace("supported", "inconclusive")
+        for bad, variant in [
+            (ok.replace("15 0", "16 0"), "1"),  # fit must not depend on the variant
+            (ok.replace("1177 2112", "1189 2100"), "1"),
+            (ok.replace("26", "-"), "1"),
+            (ok, "0"), (ok, "2"), (unsupported, "1"), ("", "1")
+        ]:
+            base = unsupported if bad == unsupported else ok
+            plan = (93000, 37, 15, 100, 0, 615, 1, 700, 6000, 0)
+            with self.subTest(bad=bad, variant=variant), self.assertRaises(bench.Refused), \
+                    patch.object(reconstruction, "_trials", return_value=[("steady", plan)]), \
+                    patch.object(resonance, "_run", return_value=iter([
+                        ("0 " + base).split(), (variant + " " + bad).split()])):
+                reconstruction.compare("93")
+
+    def test_pairs_cannot_bypass_warmup_and_confirmation(self):
+        plan = (93000, 37, 15, 100, 0, 615, 1, 700, 6000, 0)
+        for k, stop in ((289, 290), (915, 915), (1039, 1039)):
+            held = f"held 3289 {k} {3289-k} .12 26 supported 15 0 20 20"
+            idle = "not_started 3289 0 0 0 - supported 15 0 20 20"
+            for base, candidate in [(held, held), (idle, f"lost_lock {stop} 0 0 0 - supported 15 0 20 20")]:
+                with self.subTest(k=k, candidate=candidate), self.assertRaises(bench.Refused), \
+                        patch.object(reconstruction, "_trials", return_value=[("steady", plan)]), \
+                        patch.object(resonance, "_run", return_value=iter([
+                            ("0 " + base).split(), ("1 " + candidate).split()])):
+                    reconstruction.compare("93")
+
+        # A fault can still occur after enabling but before the first
+        # nonzero command. Supported predictions must already be installed.
+        stopped = "lost_lock 1177 0 0 0 - supported 15 0 20 20"
+        before = ("0 " + stopped).split()
+        with self.assertRaises(ValueError):
+            reconstruction._pair("steady", plan, before, before)
+        pair = reconstruction._pair("steady", plan, before, ("1 " + stopped).split())
+        self.assertTrue(pair["installed"])
+        self.assertIsNone(pair["candidate"]["attenuation_db"])
+
+    def test_first_command_follows_a_tracker_report(self):
+        plan = (93000, 37, 15, 100, 0, 615, 1, 700, 6000, 0)
+        # Step through report samples independently. After 1 s of warmup
+        # and 5 s of confirmation the next report can issue a proposal.
+        allowed = {289 + (sample+127)//128 for sample in range(6*16000+1600, 24*16000, 1600)}
+        accepted = set()
+        for k in range(289, 3289):
+            score = "26" if k <= 2289 else "-"
+            row = f"held 3289 {k} {3289-k} .12 {score} supported 15 0 20 20"
+            try:
+                pair = reconstruction._pair("steady", plan, ("0 " + row).split(), ("1 " + row).split())
+            except ValueError:
+                continue
+            accepted.add(pair["candidate"]["first_control_block"])
+        self.assertEqual(accepted, allowed)
+
+    def test_report_faults_cannot_claim_an_earlier_stop(self):
+        plan = (99600, 37, 15, 30, 0, 61, 1, 700, 6000, 4)
+        # The first post-event report ends in block count 2302, the tenth
+        # at 2414. A one-block error would turn 1000 ms into 992 ms.
+        for reason in ("frequency", "mismatch"):
+            accepted = {}
+            for end in range(2290, 3290):
+                reply = f"{reason} {end} 1177 {end-1177} .12 - supported 15 0 20 20"
+                try:
+                    pair = reconstruction._pair("matched", plan, ("0 " + reply).split(), ("1 " + reply).split())
+                except ValueError:
+                    continue
+                accepted[end] = pair["candidate"]["after_event_ms"]
+            offsets = [(n*1600+127)//128 for n in range(1, 81)]
+            self.assertEqual(accepted, {2289+offset: 8*offset for offset in offsets})
+
+    def test_intervention_timing_excludes_early_and_never_stopped(self):
+        row = dict(first_control_block=1177, reason="lost_lock", blocks=2289,
+                   stage="stopped", control_blocks=1112)
+        self.assertEqual(reconstruction._event(row), ("early", None))
+        row.update(blocks=2290, control_blocks=1113)
+        self.assertEqual(reconstruction._event(row), ("stopped", 8))
+        row.update(control_blocks=1111)
+        self.assertEqual(reconstruction._event(row), ("interrupted", None))
+        row.update(stage="held", reason="held", blocks=3289, control_blocks=2112)
+        self.assertEqual(reconstruction._event(row), ("still_active", None))
+        row.update(first_control_block=None, reason="not_started", stage="idle", control_blocks=0)
+        self.assertEqual(reconstruction._event(row), ("inactive", None))
+
     def test_worker_rejects_missing_or_contradictory_data(self):
         def run(tail):
             def answer(_, requests):
@@ -133,6 +297,8 @@ class InvalidReply(unittest.TestCase):
         for reply in ("held 3289 1177 2112 .12 - supported 15 0 20 20",
                       "lost_lock 1300 1177 123 .02 26 supported 15 0 20 20",
                       "unstable_probe 110 0 0 0 - supported 15 0 20 20",
+                      "unstable_probe 109 0 0 0 - incomplete 0 0 0 0",
+                      "background 220 0 0 0 - incomplete 0 0 0 0",
                       "held 3289 1177 2112 .12 26 supported nan 0 20 20",
                       "held 3289 1177 2112 .12 26 supported 15 0 20 1"):
             with self.assertRaises(bench.Refused):

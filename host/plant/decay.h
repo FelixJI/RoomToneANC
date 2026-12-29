@@ -7,6 +7,7 @@ struct DecayFit {
     const char* reason = "incomplete";
     double time_ms{}, detune_hz{};
     double train_db{}, check_db{};
+    roomtone::IQ gain{}, tail{};
 };
 
 namespace decay {
@@ -191,7 +192,7 @@ public:
                    peak < 4 * scale && std::abs(lag) < .25 * std::max(loss, count * floor_power)))
             reason = "mismatch";
         return {reason, best.ms, best.detune, improvement(plain.loss, best.loss),
-                improvement(baseline/count, loss/count)};
+                improvement(baseline/count, loss/count), best.gain, best.tail};
     }
 };
 } // namespace decay

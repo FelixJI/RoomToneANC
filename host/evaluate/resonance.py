@@ -15,7 +15,14 @@ FAULTS = {"lost_lock", "source_lost", "frequency", "mismatch", "amplification"}
 REASONS = {**probe.REASONS, "lost_lock": "失去单峰锁定", "frequency": "频差超限",
            "source_lost": "目标信号消失", "mismatch": "响应失配", "amplification": "检测到增噪",
            "not_started": "未产生控制命令", "interrupted": "控制命令不连续"}
-END = 289 + 24 * 125
+VERIFICATION_END = 289
+BLOCKS_PER_SECOND = 125
+# The fresh tracker needs a full second for its first qualified report.
+# Then 625 more blocks and the enable ticket. A fault can end the
+# replay before the first nonzero command.
+EARLIEST_ENABLE_END = VERIFICATION_END + BLOCKS_PER_SECOND + 5*BLOCKS_PER_SECOND + 1
+SCORE_START = VERIFICATION_END + 16*BLOCKS_PER_SECOND
+END = VERIFICATION_END + 24*BLOCKS_PER_SECOND
 EVENT = 30 * 16000
 REFERENCE = {
     "direct": "纯延迟，参数匹配", "gain_low": "增益低估 2%", "gain_high": "增益高估 2%",
@@ -61,10 +68,11 @@ def _number(field, lo, hi):
     return value
 
 
-def _run(main, plans):
+def _run(main, plans, *, reconstruct=False):
     requests = [" ".join(map(str, plan)) for plan in plans]
     try:
-        lines = run_cpp(f"host/plant/{main}.cpp", "\n".join(requests) + "\n").splitlines()
+        options = {"reconstruct": True} if reconstruct else {}
+        lines = run_cpp(f"host/plant/{main}.cpp", "\n".join(requests) + "\n", **options).splitlines()
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise bench.Refused("无法编译或执行回放，请核对 C++17 工具链和临时目录权限") from None
     if len(lines) != len(requests):
@@ -75,17 +83,37 @@ def _run(main, plans):
         yield line[len(request):].split()
 
 
-def _worker(plan, data):
+def _control_report(blocks):
+    # Count from the start of listening. A 100 ms report boundary is in
+    # the last processed block only if the count advanced in that block.
+    elapsed = blocks - VERIFICATION_END
+    return (blocks >= EARLIEST_ENABLE_END and
+            10*elapsed // BLOCKS_PER_SECOND > 10*(elapsed-1) // BLOCKS_PER_SECOND)
+
+
+def _worker(plan, data, *, disturbed=False):
     hz, delay, ms, mix, offset, seed, returns = plan
     reason, blocks, first, count, peak, score, fit, time, detune, train, check = data
     blocks, first, count = map(int, (blocks, first, count))
     peak = _number(peak, 0, .25000001)
     if not 0 < blocks <= END or not 0 <= count <= blocks or not 0 <= first < blocks:
         raise ValueError
-    if not (bool(count) == bool(first) == bool(peak)) or first and (first < 289 or first+count > blocks):
+    if not (bool(count) == bool(first) == bool(peak)) or first+count > blocks:
         raise ValueError
-    if blocks <= 289:
-        if reason not in {"weak_path", "unstable_probe", "background"} or fit != "incomplete":
+    # The command generated at a report first applies in the next block.
+    if first and not _control_report(first):
+        raise ValueError
+    # These faults require a valid report. In contrast, Worker can detect
+    # disappearance or amplification independently, and an invalid tracker
+    # sample can revoke a lock without waiting for the periodic report.
+    if reason in {"frequency", "mismatch"} and not _control_report(blocks):
+        raise ValueError
+    if blocks <= VERIFICATION_END:
+        # Response checks run at the end of each probe pair. Background is
+        # checked at the final quiet block, before the host response read.
+        allowed = {110: ("weak_path", "unstable_probe"), 220: ("weak_path", "unstable_probe"),
+                   VERIFICATION_END: ("weak_path", "background")}
+        if reason not in allowed.get(blocks, ()) or fit != "incomplete":
             raise ValueError
         stage = "rejected"
     else:
@@ -93,7 +121,7 @@ def _worker(plan, data):
             raise ValueError
         if reason == "interrupted" and blocks == END and first and count < END - first:
             stage = "stopped"
-        elif reason in FAULTS:
+        elif reason in FAULTS and blocks >= EARLIEST_ENABLE_END:
             stage = "stopped" if first else "idle"
         elif blocks == END and reason == ("held" if first else "not_started"):
             stage = "held" if first else "idle"
@@ -101,7 +129,7 @@ def _worker(plan, data):
             raise ValueError
     if stage == "held" and count != END - first:
         raise ValueError
-    full = stage == "held" and first <= END - 1000
+    full = not disturbed and stage == "held" and first <= SCORE_START
     if full != (score != "-"):
         raise ValueError
     train, check = (_number(x, -300, 300) for x in (train, check))

@@ -1,5 +1,9 @@
 #include "decay.h"
 #include "modal.h"
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+#include "reconstruction.h"
+#endif
+#include <stdexcept>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -18,6 +22,22 @@ struct Trial {
     unsigned mhz;
     int delay, ms, percent, detune;
     unsigned seed, returns;
+    int phase_mrad = 700, noise_ppm = 6000;
+    unsigned event{}, fitted{};
+
+    // One abrupt change at the start of the usual scoring window.
+    // No attenuation is scored in a disturbed run.
+    void disturb(Sample n, IQ primary, double& source, IQ& echo) const {
+        const auto t = n - score_start * block;
+        switch (event) {
+        case 1: source = 0; break;
+        case 2: source += .12 * std::real(primary * carrier(.4, t)); break;
+        case 3: source *= carrier(.0025, t).real(); break;
+        case 4: source = .12 * std::real(primary * carrier(.08, t)); break;
+        case 5: echo *= .98; break;
+        case 6: echo = {}; break;
+        }
+    }
 };
 
 struct Outcome {
@@ -25,6 +45,7 @@ struct Outcome {
     unsigned blocks = end, first{}, commands{};
     double peak{}, off{}, on{};
     DecayFit fit;
+    bool installed{};
 };
 
 Outcome run(Trial trial) {
@@ -33,23 +54,29 @@ Outcome run(Trial trial) {
     ModalPath path(hz, trial.delay, trial.ms, trial.percent / 100., trial.detune);
     std::mt19937 random(trial.seed);
     Outcome out;
-    const IQ phase = std::polar(1., .7);
+    const IQ phase = std::polar(1., trial.phase_mrad / 1000.);
     auto render = [&](const Ticket& ticket, audio::Block& mic) {
         const bool returned = trial.returns && ticket.first >= verification_end * block;
         for (unsigned j = 0; j < block; ++j) {
             const Sample n = ticket.first + j;
             const IQ c = carrier(hz, n);
             const IQ u = ticket.applied * carrier(ticket.hz - hz, n);
-            const double x = (returned ? .12 : .003) * std::real(phase * c) +
-                             .012 * (double(random()) / 4294967296. - .5);
-            mic[j] = float(pcm16(x + std::real(path.step(u) * c)));
-            if (n >= score_start * block) {
+            double x = (returned ? .12 : .003) * std::real(phase * c);
+            IQ echo = path.step(u);
+            if (trial.event && n >= score_start * block) trial.disturb(n, phase*c, x, echo);
+            // Keep the calibration background fixed even in the quiet counterexample.
+            x += (returned ? trial.noise_ppm / 500000. : .012) * (double(random()) / 4294967296. - .5);
+            mic[j] = float(pcm16(x + std::real(echo * c)));
+            if (!trial.event && n >= score_start * block) {
                 out.off += pcm16(x) * pcm16(x);
                 out.on += double(mic[j]) * mic[j];
             }
         }
     };
 
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+    FittedEcho predictor;
+#endif
     Worker worker{};
     decay::Samples adc;
     const auto measurement = calibrate_worker(worker, config, hz, [&](const Ticket& t, audio::Block& mic) {
@@ -62,7 +89,8 @@ Outcome run(Trial trial) {
         out.blocks = measurement.blocks;
         return out;
     }
-    out.fit = analyze_decay(adc, hz, config.delay); // observation only, never a control input
+    // Freeze before any control samples. The ordinary build only reports the fit.
+    out.fit = analyze_decay(adc, hz, config.delay);
 
     // Simplified, synthetic operator. Wait for continuous confirmation,
     // enable once, apply the actual proposal on the next block, stop on
@@ -87,7 +115,10 @@ Outcome run(Trial trial) {
         in.applied_blocks = probes + out.commands;
         render(ticket, in.mic);
         const auto result = worker.process(ticket, in);
+        if (!(std::abs(result.proposal) <= roomtone::Control::limit + 1.e-10))
+            throw std::runtime_error("command limit");
         if (result.fault || result.halt) {
+            if (result.proposal != IQ{}) throw std::runtime_error("nonzero stop proposal");
             out.reason = result.fault ? result.fault : result.halt;
             out.blocks = k + 1;
             return out;
@@ -101,6 +132,13 @@ Outcome run(Trial trial) {
             if (stable > steady_blocks && e.confirmed()) {
                 drive = enable = true;
                 drive_hz = e.hz;
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+                if (trial.fitted && FittedEcho::supported(out.fit)) {
+                    const IQ measured = worker.study_echo(predictor);
+                    predictor.start(out.fit, measured, hz, drive_hz, config.delay, first + block);
+                    out.installed = true;
+                }
+#endif
             }
         }
         applied = result.proposal;
@@ -118,11 +156,20 @@ int main() {
         if (!roomtone::in_band(t.mhz / 1000.) || t.delay < 0 || t.delay > roomtone::Control::max_delay ||
             t.ms < 0 || t.ms > 500 || t.percent < 0 || t.percent > 100 ||
             t.detune < -4 || t.detune > 4 || t.returns > 1) return 1;
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+        if (!(std::cin >> t.phase_mrad >> t.noise_ppm >> t.event >> t.fitted) ||
+            t.phase_mrad < -6284 || t.phase_mrad > 6284 || t.noise_ppm < 0 || t.noise_ppm > 50000 ||
+            t.event > 6 || (t.event && !t.returns) || t.fitted > 1) return 1;
+#endif
         const auto r = run(t);
         std::cout << t.mhz << ' ' << t.delay << ' ' << t.ms << ' ' << t.percent << ' ' << t.detune
-                  << ' ' << t.seed << ' ' << t.returns << ' ' << r.reason << ' ' << r.blocks << ' '
-                  << r.first << ' ' << r.commands << ' ' << r.peak << ' ';
-        if (std::string_view(r.reason) == "held" && r.first <= score_start)
+                  << ' ' << t.seed << ' ' << t.returns << ' ';
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+        std::cout << t.phase_mrad << ' ' << t.noise_ppm << ' ' << t.event << ' ' << t.fitted
+                  << ' ' << r.installed << ' ';
+#endif
+        std::cout << r.reason << ' ' << r.blocks << ' ' << r.first << ' ' << r.commands << ' ' << r.peak << ' ';
+        if (!t.event && std::string_view(r.reason) == "held" && r.first <= score_start)
             std::cout << 10 * std::log10(r.off / r.on);
         else std::cout << '-';
         std::cout << ' ' << r.fit.reason << ' ' << r.fit.time_ms << ' ' << r.fit.detune_hz
