@@ -306,6 +306,34 @@ class InvalidReply(unittest.TestCase):
                 with self.subTest(first=first, delay=delay, decision=decision), self.assertRaises(bench.Refused):
                     check(decision, held if decision.startswith("adjusted") else stopped)
 
+    def test_ramp_command_history_before_the_split(self):
+        trial = ("steady", (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0), 16, 0)
+        held = "held 3289 1177 2112 .12 26"
+
+        def stopped(end, count, peak=".09"):
+            return f"lost_lock {end} 1177 {count} {peak} -"
+
+        def pair(a, b):
+            fit = " supported 150 -1 20 20"
+            return ramp._pair(trial, ("1 1164 inactive 0 " + a + fit).split(),
+                              ("1 1164 adjusted .002 " + b + fit).split())
+
+        # Fitting ends at 1414. The next command can first differ at
+        # 1427, 250 blocks after the initial proposal took effect.
+        for left, right in ((stopped(1614, 236), held), (stopped(1415, 237), held),
+                            (stopped(1614, 249), held), (stopped(1614, 251), held),
+                            (stopped(1415, 238, ".13"), held),
+                            (stopped(1415, 225), stopped(1418, 241))):
+            for a, b in ((left, right), (right, left)):
+                with self.subTest(a=a, b=b), self.assertRaises(ValueError):
+                    pair(a, b)
+        # Exit during the shared interval, or go silent after a valid
+        # report. One shared 13-block pause is also possible on both sides.
+        for a, b in ((stopped(1415, 238), held), (stopped(1614, 250), held),
+                     (stopped(1614, 262), held), (stopped(1415, 225), stopped(1418, 228))):
+            pair(a, b)
+            pair(b, a)
+
     def test_ramp_refuses_conflicting_pairs(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
         source = "lost_lock 1614 1177 437 .09 - supported 150 -1 20 20"

@@ -44,6 +44,36 @@ def _trials(peak, matrix):
                     yield "startup", p + (event,), 8, 0
 
 
+def _check_commands(base, candidate, finish):
+    # Commands are held from one tracker report to the next. The first
+    # nonzero interval is mandatory. A later interval can be silent.
+    first = base["first_control_block"]
+    sides = (base, candidate)
+    end = max(side["blocks"] for side in sides)
+    edges = [first] + [k for k in range(first+1, end) if replay._control_report(k)] + [end]
+    shared = {(0, 0)}
+    separate = ({0}, {0})
+    for start, stop in zip(edges, edges[1:]):
+        lengths = [max(0, min(side["blocks"], stop) - start) for side in sides]
+        if start <= finish:
+            # The command applied in block finish was proposed before
+            # the correction. Either side may exit partway through it.
+            on = {(a+lengths[0], b+lengths[1]) for a, b in shared}
+            shared = on if start == first else shared | on
+        else:
+            for counts, length in zip(separate, lengths):
+                if length:
+                    counts.update({n+length for n in counts})
+
+    for i, side in enumerate(sides):
+        if side["peak_command"] > sides[1-i]["peak_command"]:
+            # A strictly higher maximum cannot come from identical commands.
+            separate[i].discard(0)
+        shared = {c for c in shared if side["control_blocks"]-c[i] in separate[i]}
+    if not shared:
+        raise ValueError
+
+
 def _pair(trial, before, after):
     group, plan, second, colored = trial
     block = replay.VERIFICATION_END + second * replay.BLOCKS_PER_SECOND
@@ -74,6 +104,8 @@ def _pair(trial, before, after):
         if (reason in SETTLED and end < finish or reason == "incomplete" and end >= finish
                 or end <= finish and base != candidate):
             raise ValueError
+        if first and (fraction or base["control_blocks"] < base["blocks"]-first):
+            _check_commands(base, candidate, finish)
     elif row["installed"] or base["control_blocks"] or base["reason"] in replay.FAULTS:
         raise ValueError
     return dict(row, enable_block=enabled or None, event_block=block if plan[-1] else None,
