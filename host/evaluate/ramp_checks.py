@@ -62,11 +62,14 @@ def _bounds(sides, active, split, enabled):
 
 
 def _drive_bound(updates, enabled, delay):
-    # Bound the in-phase projection in each 80 ms window. Calibration
-    # gain is at most 4. The negative-frequency image is bounded by
-    # 1/sin(2*pi*90/16000) < 29 over the entire carrier band.
+    # One fixed complex command per report. On n contiguous samples
+    # the real carrier's Gram eigenvalues lie in (n +/- image)/2,
+    # with image <= min(n, 1/sin(2*pi*f/16000)) <= min(n, 29).
+    # Project each delayed segment into its 80 ms fit window. Bound
+    # both its contribution to the normal equations and its energy.
     window = 10*BLOCK_SAMPLES
     sums = [0.] * (RAMP_BLOCKS//10)
+    energy = [0.] * len(sums)
     finish = RAMP_BLOCKS*BLOCK_SAMPLES
     for i, (k, level) in enumerate(updates):
         start = (k-enabled)*BLOCK_SAMPLES + delay
@@ -75,12 +78,17 @@ def _drive_bound(updates, enabled, delay):
         stop = finish
         if i+1 < len(updates):
             stop = min(stop, (updates[i+1][0]-enabled)*BLOCK_SAMPLES + delay)
+        peak = 4*level  # maximum calibration gain
         while start < stop:
             index = start//window
-            boundary = min(stop, (index+1)*window)
-            sums[index] += level*(boundary-start)
-            start = boundary
-    return sum((2*4*s/(window-29))**2 for s in sums)
+            length = min(stop, (index+1)*window) - start
+            weight = (length + min(length, 29)) / (window-29)
+            sums[index] += weight*peak
+            energy[index] += weight*peak**2
+            start += length
+    # A short fragment can have appreciable energy but little effect
+    # on the fit. A long, quiet drive is also bounded by its total energy.
+    return sum(min(s*s, e) for s, e in zip(sums, energy))
 
 
 def _stop(side, enabled):

@@ -470,6 +470,16 @@ class InvalidReply(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pair_commands(tiny, tiny, decision="inconclusive 0")
 
+    def test_quiet_commands_throughout_the_ramp_cannot_support_a_fit(self):
+        # Even a full window at 4 times the reported peak cannot
+        # sustain the required projection energy across 25 windows.
+        for peak in (".00003", ".000045"):
+            row = f"lost_lock 1614 1177 437 {peak} -"
+            self.pair_commands(row, row, decision="weak_drive 0")
+            for decision in ("trend 0", "adjusted .002", "out_of_range 0", "inconclusive 0"):
+                with self.subTest(peak=peak, decision=decision), self.assertRaises(ValueError):
+                    self.pair_commands(row, row, decision=decision)
+
     def test_mismatch_requires_an_earlier_reference(self):
         # Alternating 13/12-block reports, including a partial first window.
         for enabled, end in ((1164, 1177), (1176, 1177), (1177, 1189), (1188, 1189)):
