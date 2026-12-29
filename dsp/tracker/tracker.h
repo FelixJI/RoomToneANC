@@ -52,7 +52,7 @@ private:
         };
         Trend trend() const;
         bool moving(double jitter) const;
-        bool steady_half_seconds() const;
+        bool steady_half_seconds(const Envelope& pairs) const;
         bool flat() const;
     };
 
@@ -70,7 +70,8 @@ private:
     } roughness{};
 
     struct PeakCheck {
-        Envelope span{};
+        Envelope span{}, pairs{};
+        double previous_bin{};
         double noise{}, relative_ceiling{}, residual{}, rough_base{};
         unsigned reports{};
         bool resolved{};
@@ -92,8 +93,8 @@ private:
         bool allows_change(const std::array<double, 10>& envelope,
                            const std::array<double, capacity>& amplitudes,
                            double spread, double jitter, double shift, bool needs_hold);
-        bool competing(const Envelope& window, double newest, double jitter, double sustained,
-                       bool short_trend);
+        bool competing(const Envelope& window, const std::array<double, 10>& envelope,
+                       double jitter, double sustained, bool short_trend);
     } peaks{};
 
     void clear();
