@@ -6,8 +6,10 @@ from . import bench, probe, reconstruction as paired, resonance as replay
 
 EVENTS = paired.EVENTS + ("fade", "rise")
 LABELS = paired.LABELS + ("主音缓降 0.5%", "主音缓升 0.5%")
+# The replay listens for at least 750 blocks before enabling. Only the
+# standalone estimator can lack the required 500 blocks ("short_history").
 DECISIONS = {
-    "inactive": "未使用拟合回声", "short_history": "监听不足", "unstable": "监听幅值波动偏大",
+    "inactive": "未使用拟合回声", "unstable": "监听幅值波动偏大",
     "incomplete": "渐入观察未完成", "weak_drive": "回声证据过弱", "out_of_range": "估计超限",
     "inconclusive": "改善证据不足", "adjusted": "已校正",
 }

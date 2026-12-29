@@ -317,6 +317,7 @@ class InvalidReply(unittest.TestCase):
                     improved.replace(".002", "0"), improved.replace("1164", "1165"),
                     improved.replace("adjusted", "unknown"), improved.replace("1 1164", "0 1164"),
                     "1 1164 unstable 0 " + held, "1 1164 incomplete 0 " + source,
+                    "1 1164 short_history 0 " + source,
                     "1 1164 adjusted .002 " + early, improved[:-3]):
             with self.subTest(bad=bad), self.assertRaises(bench.Refused), \
                     patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
