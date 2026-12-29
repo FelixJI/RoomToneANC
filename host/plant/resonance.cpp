@@ -3,6 +3,7 @@
 #ifdef ROOMTONE_HOST_ECHO_STUDY
 #include "reconstruction.h"
 #include "ramp.h"
+#include <vector>
 #endif
 #include <stdexcept>
 #include <iomanip>
@@ -56,6 +57,7 @@ struct Outcome {
 #ifdef ROOMTONE_HOST_ECHO_STUDY
     unsigned enabled_at{};
     RampDecision ramp;
+    std::vector<unsigned> changes;
 #endif
 };
 
@@ -120,6 +122,14 @@ Outcome run(Trial trial) {
         const auto first = Sample(k) * block;
         const Ticket ticket{1, first, drive ? Mode::Controlling : Mode::Listening,
                             config, probes, enable, drive_hz, applied};
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+        // The first block is already recorded. For ramp comparisons
+        // also report every later transition to or from silence.
+        if (trial.fitted >= 2 && out.commands) {
+            const bool was_active = out.changes.size() % 2 == 0;
+            if (was_active != (applied != IQ{})) out.changes.push_back(k);
+        }
+#endif
         if (applied != IQ{}) {
             if (!out.commands) out.first = k;
             ++out.commands;
@@ -202,7 +212,11 @@ int main() {
         if (t.fitted >= 2)
             std::cout << r.enabled_at << ' ' << r.ramp.reason << ' ' << r.ramp.fraction << ' ';
 #endif
-        std::cout << r.reason << ' ' << r.blocks << ' ' << r.first << ' ' << r.commands << ' ' << r.peak << ' ';
+        std::cout << r.reason << ' ' << r.blocks << ' ' << r.first;
+#ifdef ROOMTONE_HOST_ECHO_STUDY
+        for (auto k : r.changes) std::cout << ',' << k;
+#endif
+        std::cout << ' ' << r.commands << ' ' << r.peak << ' ';
         if (!t.event && std::string_view(r.reason) == "held" && r.first <= score_start)
             std::cout << 10 * std::log10(r.off / r.on);
         else std::cout << '-';

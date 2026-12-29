@@ -306,33 +306,81 @@ class InvalidReply(unittest.TestCase):
                 with self.subTest(first=first, delay=delay, decision=decision), self.assertRaises(bench.Refused):
                     check(decision, held if decision.startswith("adjusted") else stopped)
 
+    @staticmethod
+    def pair_commands(left, right, delay=37, decision="adjusted .002"):
+        plan = (93000, delay, 150, 30, -1, 1, 1, 700, 6000, 0)
+        fit = " supported 150 -1 20 20"
+        return ramp._pair(("steady", plan, 16, 0), ("1 1164 inactive 0 " + left + fit).split(),
+                          ("1 1164 " + decision + " " + right + fit).split())
+
     def test_ramp_command_history_before_the_split(self):
-        trial = ("steady", (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0), 16, 0)
         held = "held 3289 1177 2112 .12 26"
 
-        def stopped(end, count, peak=".09"):
-            return f"lost_lock {end} 1177 {count} {peak} -"
-
-        def pair(a, b):
-            fit = " supported 150 -1 20 20"
-            return ramp._pair(trial, ("1 1164 inactive 0 " + a + fit).split(),
-                              ("1 1164 adjusted .002 " + b + fit).split())
+        def stopped(end, count, peak=".09", changes=""):
+            return f"lost_lock {end} 1177{changes} {count} {peak} -"
 
         # Fitting ends at 1414. The next command can first differ at
         # 1427, 250 blocks after the initial proposal took effect.
+        pause = ",1189,1202"
         for left, right in ((stopped(1614, 236), held), (stopped(1415, 237), held),
                             (stopped(1614, 249), held), (stopped(1614, 251), held),
                             (stopped(1415, 238, ".13"), held),
-                            (stopped(1415, 225), stopped(1418, 241))):
+                            (stopped(1415, 225, changes=pause), stopped(1418, 241)),
+                            (stopped(1415, 225, changes=pause), stopped(1418, 228, changes=",1214,1227"))):
             for a, b in ((left, right), (right, left)):
                 with self.subTest(a=a, b=b), self.assertRaises(ValueError):
-                    pair(a, b)
+                    self.pair_commands(a, b)
         # Exit during the shared interval, or go silent after a valid
         # report. One shared 13-block pause is also possible on both sides.
-        for a, b in ((stopped(1415, 238), held), (stopped(1614, 250), held),
-                     (stopped(1614, 262), held), (stopped(1415, 225), stopped(1418, 228))):
-            pair(a, b)
-            pair(b, a)
+        for a, b in ((stopped(1415, 238), held), (stopped(1614, 250, changes=",1427"), held),
+                     (stopped(1614, 262, changes=",1439"), held),
+                     (stopped(1415, 225, changes=pause), stopped(1418, 228, changes=pause))):
+            self.pair_commands(a, b)
+            self.pair_commands(b, a)
+
+    def test_only_arriving_commands_can_change_a_ramp_outcome(self):
+        def stopped(end, changes, count):
+            return f"lost_lock {end} 1177{changes} {count} .008 -"
+
+        # Just 12 nonzero blocks, before the fit. Missing or explicitly
+        # stopped history cannot explain either change in exit time.
+        for changes in ("", ",1189"):
+            a, b = (stopped(k, changes, 12) for k in (1614, 1464))
+            for left, right in ((a, b), (b, a)):
+                with self.subTest(left=left), self.assertRaises(ValueError):
+                    self.pair_commands(left, right)
+        same = stopped(1614, ",1189", 12)
+        self.pair_commands(same, same)
+        # After a stop at 1402, a delay of 12 blocks ends exactly at
+        # 1414. One extra sample overlaps the correction.
+        a, b = (stopped(k, ",1402", 225) for k in (1614, 1464))
+        with self.assertRaises(ValueError):
+            self.pair_commands(a, b, 1536)
+        self.pair_commands(a, b, 1537)
+        # Resume at 1427. The delayed signal first arrives in block
+        # 1439, too late to affect the command starting in that block.
+        resumed = ",1189,1427"
+        a = stopped(1452, resumed, 37)
+        for bad in (stopped(1439, resumed, 24), stopped(1452, resumed+",1439", 24)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.pair_commands(a, bad, 1537)
+        self.pair_commands(a, stopped(1440, resumed, 25), 1537)
+        self.pair_commands(a, stopped(1452, resumed+",1439", 24), 37)
+
+    def test_ramp_requires_valid_stop_and_resume_blocks(self):
+        row = "lost_lock 1614 1177,1189 12 .008 -"
+        for change in ("1177,", "1177,1177", "1177,1188", "1177,1189,1614",
+                       "1177,1189,1177", "1177,1189,1639", "1177,1189,1202", "1177,3289"):
+            bad = row.replace("1177,1189", change)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.pair_commands(bad, bad)
+        # The same count with different interruption times cannot
+        # appear with a rejected correction.
+        a = "lost_lock 1614 1177,1439,1452 424 .09 -"
+        b = a.replace("1439,1452", "1464,1477")
+        self.pair_commands(a, a, decision="inconclusive 0")
+        with self.assertRaises(ValueError):
+            self.pair_commands(a, b, decision="inconclusive 0")
 
     def test_ramp_refuses_conflicting_pairs(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
