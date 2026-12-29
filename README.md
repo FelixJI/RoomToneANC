@@ -12,6 +12,8 @@
 
 六秒都有峰，跟踪器会一直确认吗？运行 `python3 -m host.evaluate track`，看 93 Hz 候选要等多久，以及转速改变后何时撤回。需要 C++17。用 `--wav input.wav` [复核本机片段](docs/tracker.md#复核本机片段)。只看第 31–37 秒可加 `--start 31 --duration 6`。16 kHz 可直接读取，44.1 或 48 kHz 另加 `--resample`。
 
+想知道同样的 100 Hz 换个位置为什么会变弱，在本地打开 [tools/room.html](tools/room.html)。选“两个 100 Hz”，保持测点不动，切换沿长、沿宽两个方向。再选“换个高度”，移动离地滑块。[房间模态演示](docs/resonance.md#尺寸与房间模态)只计算假想空房中的相对强弱，不能据此确定声源或降噪频率。
+
 想知道耳位变安静后旁边会不会更响，下载仓库后用浏览器打开 [tools/field.html](tools/field.html)。对比“固定幅值”“不增噪”和“最多增 3 dB”，再把测点从右侧 20 cm 移到 21 cm，看范围外的变化。[声场演示](docs/resonance.md#移动虚拟测点)只用合成数值，不需要联网、播放或采音。
 
 想先看懂频差，在仓库根目录运行 `python3 -m host.evaluate demo --peak-hz 93`。默认演练 ADV 独立版。Atom 在末尾加 `--variant atom`，Launcher 加 `--variant launcher`。同样的耳位降幅下，比较 93.050 Hz 和 93.051 Hz，再看邻点增噪时为什么先停测。全程[静默演练](docs/evaluate.md#按主频演练)，无需准备表格。
