@@ -18,9 +18,9 @@ REASONS = {**probe.REASONS, "lost_lock": "失去单峰锁定", "frequency": "频
 VERIFICATION_END = 289
 BLOCKS_PER_SECOND = 125
 # The fresh tracker needs a full second for its first qualified report.
-# Then 625 more blocks, the enable ticket, and only then a nonzero block.
-# The same bound as a count includes the first possible enable fault.
-FIRST_APPLIED = VERIFICATION_END + BLOCKS_PER_SECOND + 5*BLOCKS_PER_SECOND + 1
+# Then 625 more blocks and the enable ticket. A fault can end the
+# replay before the first nonzero command.
+EARLIEST_ENABLE_END = VERIFICATION_END + BLOCKS_PER_SECOND + 5*BLOCKS_PER_SECOND + 1
 SCORE_START = VERIFICATION_END + 16*BLOCKS_PER_SECOND
 END = VERIFICATION_END + 24*BLOCKS_PER_SECOND
 EVENT = 30 * 16000
@@ -90,8 +90,16 @@ def _worker(plan, data, *, disturbed=False):
     peak = _number(peak, 0, .25000001)
     if not 0 < blocks <= END or not 0 <= count <= blocks or not 0 <= first < blocks:
         raise ValueError
-    if not (bool(count) == bool(first) == bool(peak)) or first and (first < FIRST_APPLIED or first+count > blocks):
+    if not (bool(count) == bool(first) == bool(peak)) or first+count > blocks:
         raise ValueError
+    if first:
+        # Control can only issue the first command in a block that crosses
+        # a 100 ms report. It is applied in the next block. The tracker
+        # clock starts after verification, alternating 13 and 12 blocks.
+        elapsed = first - VERIFICATION_END
+        reports = 10*elapsed // BLOCKS_PER_SECOND
+        if first < EARLIEST_ENABLE_END or reports == 10*(elapsed-1) // BLOCKS_PER_SECOND:
+            raise ValueError
     if blocks <= VERIFICATION_END:
         # Response checks run at the end of each probe pair. Background is
         # checked at the final quiet block, before the host response read.
@@ -105,7 +113,7 @@ def _worker(plan, data, *, disturbed=False):
             raise ValueError
         if reason == "interrupted" and blocks == END and first and count < END - first:
             stage = "stopped"
-        elif reason in FAULTS and blocks >= FIRST_APPLIED:
+        elif reason in FAULTS and blocks >= EARLIEST_ENABLE_END:
             stage = "stopped" if first else "idle"
         elif blocks == END and reason == ("held" if first else "not_started"):
             stage = "held" if first else "idle"

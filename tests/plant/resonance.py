@@ -206,7 +206,7 @@ class InvalidReply(unittest.TestCase):
         unsupported = ok.replace("supported", "inconclusive")
         for bad, variant in [
             (ok.replace("15 0", "16 0"), "1"),  # fit must not depend on the variant
-            (ok.replace("1177 2112", "1200 2089"), "1"),
+            (ok.replace("1177 2112", "1189 2100"), "1"),
             (ok.replace("26", "-"), "1"),
             (ok, "0"), (ok, "2"), (unsupported, "1"), ("", "1")
         ]:
@@ -239,6 +239,22 @@ class InvalidReply(unittest.TestCase):
         pair = reconstruction._pair("steady", plan, before, ("1 " + stopped).split())
         self.assertTrue(pair["installed"])
         self.assertIsNone(pair["candidate"]["attenuation_db"])
+
+    def test_first_command_follows_a_tracker_report(self):
+        plan = (93000, 37, 15, 100, 0, 615, 1, 700, 6000, 0)
+        # Step through report samples independently. After 1 s of warmup
+        # and 5 s of confirmation the next report can issue a proposal.
+        allowed = {289 + (sample+127)//128 for sample in range(6*16000+1600, 24*16000, 1600)}
+        accepted = set()
+        for k in range(289, 3289):
+            score = "26" if k <= 2289 else "-"
+            row = f"held 3289 {k} {3289-k} .12 {score} supported 15 0 20 20"
+            try:
+                pair = reconstruction._pair("steady", plan, ("0 " + row).split(), ("1 " + row).split())
+            except ValueError:
+                continue
+            accepted.add(pair["candidate"]["first_control_block"])
+        self.assertEqual(accepted, allowed)
 
     def test_intervention_timing_excludes_early_and_never_stopped(self):
         row = dict(first_control_block=1177, reason="lost_lock", blocks=2289,
