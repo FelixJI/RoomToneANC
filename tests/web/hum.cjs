@@ -96,6 +96,8 @@ async function replay(browser,width) {
         kind:get('#result').dataset.kind, metric:get('#metric').textContent,
         detail:get('#detail').textContent, message:get('#notice').textContent,
         span:get('#span').textContent, source:get('#source').textContent,
+        spoken:get('#spoken').textContent, caption:get('#spectrum').getAttribute('aria-label'),
+        labels:[...document.querySelectorAll('#spectrum text')].map(e=>e.textContent),
         parts:[...document.querySelectorAll('#parts dd')].map(e=>e.textContent),
         dots:[...document.querySelectorAll('#spectrum circle')].map(e=>e.cx.baseVal.value),
         overflow:document.documentElement.scrollWidth>innerWidth,
@@ -113,6 +115,10 @@ async function replay(browser,width) {
     assert.equal(observed.length,expected.length);
     expected.forEach((hz,i) => assert(Math.abs(observed[i]-hz)<=.05,r.metric));
     if (second) {
+      assert.equal(r.detail.split(' · ')[0],'相差 '+(observed[1]-observed[0]).toFixed(2)+' Hz');
+      assert(r.caption.endsWith(r.metric));
+      assert(r.spoken.includes(r.metric) && r.spoken.includes(r.detail));
+      for (const peak of observed) assert(r.labels.includes(peak.toFixed(2)));
       const period = Number(r.detail.match(/([\d.]+) 秒一轮/)[1]);
       assert(Math.abs(period*(second-first)-1)<=.05,r.detail);
       assert(r.dots[1]-r.dots[0]>=10,JSON.stringify(r.dots));
@@ -179,7 +185,29 @@ async function replay(browser,width) {
   assert.equal(await page.textContent('#metric'),'');
   checkPeaks(await demo('fan'),93,94);
 
+  // The last window starts off the 100 ms grid. Preserve the file phase.
+  await choose(wave((t,ch)=>ch || t<6.13 ? 0 : sine(99.6,t,.95)+sine(100,t,2.5),
+    {rate:32000,bits:24,channels:2,seconds:12.13}));
+  assert.equal((await reading()).kind,'none');
+  await page.press('#position','End');
+  r = await reading();
+  assert.equal(r.span,'6.130 – 12.130 秒');
+  assert.equal(r.metric,'99.60 / 100.00 Hz');
+  assert.equal(r.detail,'相差 0.40 Hz · 约 2.50 秒一轮');
+  checkPeaks(r,99.6,100);
+  await page.selectOption('#channel','1');
+  assert.equal((await reading()).kind,'none');
+  await activate('#clear');
+
   if (!mobile) {
+    // Rounded endpoints differ by 0.39 Hz. Power varies at about 0.397 Hz.
+    await choose(wave(t=>.098*Math.cos(2*Math.PI*90.037*t+1.137)+
+                        .069*Math.cos(2*Math.PI*90.434*t+2.4),{rate:12000}));
+    r = await reading();
+    assert.equal(r.metric,'90.04 / 90.43 Hz');
+    assert.equal(r.detail,'相差 0.39 Hz · 约 2.53 秒一轮');
+    checkPeaks(r,90.037,90.434);
+
     await choose(wave(t=>sine(99.6,t),{rate:48000,seconds:6.25}));
     checkPeaks(await reading(),99.6);
     assert(await page.isHidden('#channel'));
@@ -201,6 +229,14 @@ async function replay(browser,width) {
       checkPeaks(await reading(),hz);
       assert(await page.isHidden('#position'));
     }
+    // The raw interpolation pulls both outer peaks into the target band.
+    for (const lo of [89.989,90,109.6,109.611]) {
+      await choose(wave(t=>.1*(Math.cos(2*Math.PI*lo*t)+Math.cos(2*Math.PI*(lo+.4)*t+5.2)),
+        {rate:8000}));
+      r = await reading();
+      if (lo<90 || lo>109.6) assert.equal(r.kind,'unsure');
+      else checkPeaks(r,lo,lo+.4);
+    }
     let seed=621;
     const noise = () => ((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**31-1)*.03;
     for (const [lo,hi,rate,bits] of [[93,94,16000,16],[99.6,100,48000,24]]) {
@@ -214,6 +250,8 @@ async function replay(browser,width) {
       ['alias',t=>sine(1907,t)],['alias 48k',t=>sine(15907,t),48000],
       ['AM',t=>sine(99.6,t)*(1+.8*Math.sin(2*Math.PI*.4*t))],
       ['overlap',t=>sine(93,t)+sine(93.3,t)],
+      // Raw peaks 0.382 Hz apart and 0.37 Hz power pass. Refined gap is below 0.37.
+      ['edge',t=>.1*(Math.cos(2*Math.PI*91.15*t+.35)+Math.cos(2*Math.PI*91.518*t+2)),8000],
       ['third peak',t=>sine(93,t)+sine(94,t)+sine(95,t)],
       ['drift',t=>sine(93+t/30,t)],['gap',t=>t<2?0:sine(93,t)],
       ['sequential',t=>sine(t<3?93:94,t)]

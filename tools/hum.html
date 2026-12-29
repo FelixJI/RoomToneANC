@@ -180,7 +180,7 @@ details p {margin-bottom: .65rem; max-width: 75ch}
     <summary>支持哪些文件？如何判断读数？</summary>
     <p>请选有权使用的本地 RIFF/WAVE 文件，至少 6 秒，16 或 24 位整数 PCM，单声道或立体声。支持 8、12、16、22.05、24、32、44.1 和 48 kHz。立体声默认只看左声道，切换后可单独看右声道。</p>
     <p>频谱浅色底纹标出 90–110 Hz。时间从所选片段开头算起。图的高度按本段信号归一化，不能比较不同文件的音量。录音的采样时钟、自动增益和削波都可能影响结果，读数不是声压级。</p>
-    <p>六秒频谱用 Hann 窗，格点间距 0.1 Hz。峰位是插值估计，显示的小数位不代表精度。仅在两峰间隔约 0.37–2.1 Hz 且功率起伏也吻合时给出周期。更近的双峰可能无法分开。</p>
+    <p>六秒频谱用 Hann 窗，格点间距 0.1 Hz。两峰通过初筛后会一起估计，显示的小数位不代表精度。频差用屏幕上的两数相减。周期由功率起伏单独估算，仅在与约 0.37–2.1 Hz 的双峰间隔吻合时给出。更近的双峰可能无法分开。</p>
     <p>例如 93 和 94 Hz 相差 1 Hz，约每秒增强一次。99.6 和 100 Hz 相差 0.4 Hz，约每 2.5 秒增强一次。单一信号的调幅也能产生多条谱线。保持静音，不要据此启用输出或调整校准。</p>
   </details>
 </footer>
@@ -281,14 +281,19 @@ function example(name, rate) {
 }
 
 // Evaluate the raw samples directly. A 0.1 Hz grid is not a resolution guarantee.
-function tonePower(windowed, rate, hz) {
-  const factor = 2*Math.cos(2*Math.PI*hz/rate);
+function goertzel(windowed, rate, hz) {
+  const w = 2*Math.PI*hz/rate, factor = 2*Math.cos(w);
   let a = 0, b = 0;
   for (let i=0; i<windowed.length; ++i) {
     const next = windowed[i] + factor*a - b;
     b = a;
     a = next;
   }
+  return {a,b,w,factor};
+}
+
+function tonePower(windowed, rate, hz) {
+  const {a,b,factor} = goertzel(windowed,rate,hz);
   return Math.max(0, (a*a + b*b - factor*a*b)*16/(windowed.length**2));
 }
 
@@ -299,10 +304,15 @@ function hann(samples) {
   return w;
 }
 
-async function spectrum(samples, rate, bits, step, ticket) {
+function inBand(hz) {
+  const label = Math.round(hz*100);
+  return label>=9000 && label<=11000;
+}
+
+async function spectrum(samples, rate, bits, step, ticket, weighted=hann(samples)) {
   let energy = 0;
   for (const x of samples) energy += x*x;
-  const weighted = hann(samples), power = [];
+  const power = [];
   let last = performance.now();
   for (let i=0; i<=Math.round(28/step); ++i) {
     if (performance.now() - last > 28) {
@@ -327,8 +337,7 @@ async function spectrum(samples, rate, bits, step, ticket) {
     const l = Math.log(power[k-1]+1e-28), m = Math.log(power[k]), r = Math.log(power[k+1]+1e-28);
     const d = .5*(l-r)/(l+r-2*m);
     const hz = 86+(k+d)*step;
-    const label = Math.round(hz*100);
-    peaks.push({hz, power:power[k], hit:label>=9000 && label<=11000 && power[k]>floor});
+    peaks.push({hz, power:power[k], hit:inBand(hz) && power[k]>floor});
   }
   peaks.sort((a,b) => b.power-a.power);
   const [first,second] = peaks;
@@ -362,8 +371,44 @@ function cycle(power) {
   return best;
 }
 
+// Refine an already detected pair. Project onto both tones at once so
+// the neighbouring peak's Hann sidelobe is not counted as part of this one.
+function refinePair(weighted, rate, peaks) {
+  const seconds = weighted.length/rate;
+  function project(hz) {
+    const {a,b,w,factor} = goertzel(weighted,rate,hz);
+    // The recurrence ends at sample N. Refer both phases to the Hann centre N/2.
+    const re = factor*a/2-b, im = Math.sin(w)*a;
+    const angle = w*weighted.length/2, c = Math.cos(angle), s = Math.sin(angle);
+    return {hz, x:re*c+im*s, y:im*c-re*s, power:re*re+im*im};
+  }
+  function score(a,b) {
+    // Invert the two-column Gram matrix using the continuous Hann response.
+    // Even a trial step leaves |u| >= 6 * (0.37 - 2*0.035 - 0.003) > 1.
+    const u = (a.hz-b.hz)*seconds;
+    const overlap = Math.sin(Math.PI*u)/(Math.PI*u*(1-u*u));
+    return (a.power+b.power-2*overlap*(a.x*b.x+a.y*b.y))/(1-overlap*overlap);
+  }
+  const tones = peaks.map(p=>project(p.hz));
+  const step = .003;
+  for (let pass=0; pass<2; ++pass) {
+    for (let i=0; i<2; ++i) {
+      const a = tones[i], b = tones[1-i];
+      const left = score(project(a.hz-step),b), right = score(project(a.hz+step),b);
+      const mid = score(a,b), curvature = left+right-2*mid;
+      if (curvature>=0) continue;
+      const hz = a.hz + .5*step*(left-right)/curvature;
+      if (!(Math.abs(hz-peaks[i].hz)<=.035)) continue;
+      const trial = project(hz);
+      if (score(trial,b)>mid) tones[i] = trial;
+    }
+  }
+  return tones.map(({hz})=>({hz})).sort((a,b)=>a.hz-b.hz);
+}
+
 async function inspect(samples, rate, bits, ticket) {
-  const full = await spectrum(samples,rate,bits,.1,ticket);
+  const weighted = hann(samples);
+  const full = await spectrum(samples,rate,bits,.1,ticket,weighted);
   const parts = [];
   for (let part=0; part<3; ++part) {
     const chunk = samples.subarray(part*2*rate,(part+1)*2*rate);
@@ -380,11 +425,13 @@ async function inspect(samples, rate, bits, ticket) {
   const fit = cycle(result.power);
   result.kind = 'unsure';
   if (b?.hit && b.power>=a.power*.25 && (!c || c.power<a.power*.08)) {
-    const gap = Math.abs(a.hz-b.hz);
-    if (gap>=.37 && gap<=2.1 && fit.hz>=.37 && fit.hz<=2.1 && Math.abs(fit.hz-gap)<=.055 &&
+    const matches = gap => gap>=.37 && gap<=2.1 && Math.abs(fit.hz-gap)<=.055;
+    if (matches(Math.abs(a.hz-b.hz)) && fit.hz>=.37 && fit.hz<=2.1 &&
         fit.explained>=.75 && fit.depth>=.4 && fit.depth<=1.15) {
+      const pair = refinePair(weighted,rate,[a,b]);
+      if (!pair.every(p=>inBand(p.hz)) || !matches(pair[1].hz-pair[0].hz)) return result;
       result.kind = 'pair';
-      result.marks = [a,b].sort((x,y) => x.hz-y.hz);
+      result.marks = pair;
       result.period = 1/fit.hz;
     }
   } else if ((!b || b.power<a.power*.08) && fit.variation<.30 &&
@@ -452,7 +499,9 @@ function plot(svg, values, marks, frequency) {
   add('path',{d:trace+' V'+bottom+' H'+points[0][0]+' Z',fill:ink,opacity:.12});
   add('path',{d:trace,fill:'none',stroke:ink,'stroke-width':2,'stroke-linejoin':'round'});
   for (const [i,mark] of marks.entries()) {
-    const u=x(mark.hz), v=y(level(mark.power));
+    // Place the dot on the plotted grid trace at the estimated frequency.
+    const u=x(mark.hz), bin=(mark.hz-low)*10, k=Math.floor(bin);
+    const v=points[k][1]+(bin-k)*(points[k+1][1]-points[k][1]);
     const label = marks.length===1 ? u : u+(i===0?-34:34);
     const center = Math.max(39,Math.min(width-40,label));
     add('path',{d:'M'+u+' '+v+' V'+(top-4)+' L'+center+' 19',stroke:ink,fill:'none'});
@@ -478,8 +527,9 @@ function render(result, source) {
   if (kind === 'pair') {
     const [low,high] = marks;
     title = '双峰与起伏吻合';
-    metric = low.hz.toFixed(2)+' / '+hz(high.hz);
-    detail = '相差 '+hz(high.hz-low.hz)+' · 约 '+result.period.toFixed(2)+' 秒一轮';
+    const lo = low.hz.toFixed(2), hi = high.hz.toFixed(2);
+    metric = lo+' / '+hi+' Hz';
+    detail = '相差 '+hz(Number(hi)-Number(lo))+' · 约 '+result.period.toFixed(2)+' 秒一轮';
     guide = '两处谱峰的间隔与功率起伏一致。一个调制信号也能产生多条谱线，不能据此判断设备数量。';
   } else if (kind === 'repeat') {
     title = '三段主峰重复';
