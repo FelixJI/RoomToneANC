@@ -14,6 +14,7 @@ python3 tests/tracker/test_evidence.py -v
 python3 tests/control/run.py
 python3 tests/control/test_matrix.py -v
 python3 tests/evaluate/run.py -v
+python3 tests/evaluate/track.py -v
 python3 tests/integration/run.py
 ```
 
