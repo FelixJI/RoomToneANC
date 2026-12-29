@@ -4,6 +4,7 @@
     (ROOMTONE_a166 && ROOMTONE_LAUNCHER)
 #error "Select exactly one supported board and delivery mode"
 #endif
+#include <algorithm>
 #include "rig.h"
 #include "../../firmware/main/startup.h"
 #include "../../firmware/main/local_proof.h"
@@ -953,6 +954,60 @@ void dark_exit() {
 }
 #endif
 
+// A verified tone ramps for two seconds, then stays level or splits into
+// equal sidebands. Track both the output boundary and the visible fault.
+void settled_control() {
+    struct Case { double hz, ramp, start; unsigned split_at; };
+    for (auto p : {Case{93.,.0048,37.84,41}, Case{99.6,-.005,37.88,45}})
+    for (bool split : {false,true}) {
+        scenario=split?"split after ramp":"settled ramp";
+        at=0;
+        System s;
+        s.continuous=true;
+        s.frequency=p.hz;
+        s.noise_level=0;
+        s.quiet_pcm=true;
+        s.plant.transfer=std::polar(1.,.8);
+        require(s.scheduler.start(),"boot");
+        bool locked=false, visible=false;
+        for (;at*block<52*audio::rate;++at) {
+            if (at==80) s.connect();
+            const double now=double(at*block)/audio::rate;
+            s.scale=1+p.ramp*std::clamp((now-p.start)/2.,0.,1.);
+            if (split && now>=p.split_at)
+                s.scale*=std::cos(simulation::tau*.0025*(now-p.split_at));
+            s.step();
+            const auto state=s.guard.snapshot();
+            if (at==enable) require(state.grants==1 && !state.single,"repeat not confirmed");
+            if (now<35) continue;
+            const bool tx=s.sink.applied!=audio::Block{};
+            require(state.grants==1,"unexpected grant");
+            if (!split || now<p.split_at) {
+                require(tx && state.mode==Mode::Controlling,"settled tone dropped");
+                continue;
+            }
+            if (!locked) {
+                require(now<p.split_at+1,"late split lockout");
+                locked=state.mode==Mode::Locked;
+            }
+            if (!locked) {
+                require(tx && state.mode==Mode::Controlling,"unverified split");
+                continue;
+            }
+            require(state.mode==Mode::Locked && !state.calibrated && !tx && !s.out.ticket.enable &&
+                    s.output_port.status().digital_clear && std::string_view(state.reason)=="lost_lock",
+                    "split did not stay muted");
+            if (s.out.draw) {
+                const auto text=ui::render(s.out.frame);
+                if (std::strstr(text.lines,"lost_lock") && std::strstr(text.lines,"Check hum stability"))
+                    visible=true;
+            }
+        }
+        require(!split || (locked && visible),"missing split lockout or visible reason");
+        s.stop();
+    }
+}
+
 // With repeat explicitly granted, a coherent residue must cause a
 // lockout, not a quiet pause followed by automatic resumption.
 void coherent_withdrawal(double hz, double phase, double residue) {
@@ -1405,6 +1460,7 @@ int main(int argc,char** argv) try {
     calibration_limits();
     stop_reports();
     withdrawal_exit();
+    settled_control();
     coherent_withdrawal(93.,1.,.001035);
     // Balanced residue plus two millionths of the original source amplitude.
     coherent_withdrawal(99.6,.87,.001035395873125);

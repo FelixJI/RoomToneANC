@@ -78,6 +78,8 @@ private:
         Phasor prediction{}, rotation{};
         double amplitude{};
         unsigned ticks{};
+        unsigned plateau_reports{};
+        double plateau{};  // Positive once the one-time hold has been used.
         void sample(double x);
         void update(Phasor fit, int cycles, double offset, double correction);
         bool changed(double unmatched, double short_jitter, const Roughness& recent, double level);
@@ -85,7 +87,7 @@ private:
                              double anchor, double jitter);
         bool allows_change(const std::array<double, 10>& envelope,
                            const std::array<double, capacity>& amplitudes,
-                           double spread, double jitter, double shift) const;
+                           double spread, double jitter, double shift, bool needs_hold);
         bool competing(const Envelope& window, double newest, double jitter, double sustained,
                        bool short_trend);
     } peaks{};
