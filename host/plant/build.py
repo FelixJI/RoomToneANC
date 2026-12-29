@@ -14,7 +14,7 @@ def run_cpp(main, requests="", *, reconstruct=False):
     reference = main == "host/plant/reference.cpp"
     if reconstruct and main != "host/plant/resonance.cpp":
         raise ValueError("reconstruction requires the resonance replay")
-    if reference or reconstruct or main == "tests/plant/reconstruction.cpp":
+    if reference or reconstruct or main in ("tests/plant/reconstruction.cpp", "tests/plant/ramp.cpp"):
         sources.append(("/D" if os.name == "nt" else "-D") + "ROOMTONE_HOST_ECHO_STUDY")
     if not reference:
         sources.append(ROOT / "firmware/runtime/runtime.cpp")

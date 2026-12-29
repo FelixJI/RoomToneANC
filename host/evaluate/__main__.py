@@ -320,7 +320,9 @@ def main(argv=None):
     group.add_argument("--peak-hz", action=Once, metavar="HZ", help="90–110 Hz，最多三位小数，默认 93")
     group.add_argument("--matrix", action="store_true", help="固定的 444 条校准至控制路径")
     group.add_argument("--reference", action="store_true", help="已知模型对照，跳过校准，复核停机和余响")
-    cmd.add_argument("--reconstruct", action="store_true", help="配对比较已有校准片段的回声预测，可与 --peak-hz 或 --matrix 同用")
+    study = cmd.add_mutually_exclusive_group()
+    study.add_argument("--reconstruct", action="store_true", help="配对比较已有校准片段的回声预测，可与 --peak-hz 或 --matrix 同用")
+    study.add_argument("--ramp-check", action="store_true", help="比较冻结预测与渐入后一次校正，可与 --peak-hz 或 --matrix 同用")
     cmd = sub.add_parser("recompute", parents=[common], help="按表头复算关-开-关功率并按 V3/V4 汇总")
     cmd.add_argument("source", help="CSV 路径或 - (stdin)")
     cmd.add_argument("--unit", choices=("linear", "db"), default="linear")
@@ -353,10 +355,13 @@ def main(argv=None):
             text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else probe.render(report)
             return emit(args, text, report["scope"])
         if args.command == "resonance":
-            if args.reconstruct:
+            if args.reconstruct or args.ramp_check:
                 if args.reference:
                     parser.error("不能同时选择拟合和已知模型")
-                from . import reconstruction as experiment
+                if args.ramp_check:
+                    from . import ramp as experiment
+                else:
+                    from . import reconstruction as experiment
                 report = experiment.compare(args.peak_hz, args.matrix)
             else:
                 from . import resonance as experiment

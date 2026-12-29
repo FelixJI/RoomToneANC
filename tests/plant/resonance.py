@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from host.evaluate import bench, reconstruction, resonance
+from host.evaluate import bench, ramp, reconstruction, resonance
 from host.plant.build import run_cpp
 
 
@@ -19,7 +19,7 @@ def cli(*args):
 
 class Replay(unittest.TestCase):
     def test_synthesis_and_fit(self):
-        for test in ("modal", "decay", "reconstruction"):
+        for test in ("modal", "decay", "reconstruction", "ramp"):
             with self.subTest(test=test):
                 print(run_cpp(f"tests/plant/{test}.cpp"), end="")
 
@@ -163,6 +163,86 @@ class Replay(unittest.TestCase):
         self.assertIn("独立反例", text)
         self.assertIn("最多延后", text)
 
+        self.check_ramp(steady)
+
+    def test_ramp_command(self):
+        p = cli("--ramp-check", "--peak-hz", "93")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for message in ("仅限主机模拟", "冻结预测 → 渐入校正", "事前已退出 → 24 ms 后退出",
+                        "改善证据不足", "±0.4%", "延后", "不能推断实际停声", "--ramp-check --matrix"):
+            self.assertIn(message, p.stdout)
+        for bad in ("--reference", "--reconstruct"):
+            self.assertEqual(cli("--ramp-check", bad).returncode, 2)
+        bad = cli("--ramp-check", "--peak-hz", "PRIVATE")
+        self.assertEqual(bad.returncode, 1)
+        self.assertNotIn("PRIVATE", bad.stderr)
+
+    def check_ramp(self, previous):
+        p = cli("--ramp-check", "--matrix", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertTrue(bench.assert_anonymous(report))
+        self.assertEqual((report["experiment"], report["mode"], report["real"]),
+                         ("ramp_check", "SIMULATED", "EVIDENCE_MISSING"))
+        cases = report["cases"]
+        steady = [r for r in cases if r["group"] == "steady"]
+        self.assertEqual(len(steady), 444)
+        added = 0
+        for row, frozen in zip(steady, previous):
+            self.assertEqual(row["baseline"], frozen["candidate"])
+            for key in ("decay", "hz", "delay_samples", "time_ms", "mix_percent", "detune_hz", "seed", "installed"):
+                self.assertEqual(row[key], frozen[key])
+            if row["baseline"]["stage"] == "held":
+                self.assertEqual(row["candidate"]["stage"], "held")
+            elif row["candidate"]["stage"] == "held":
+                added += 1
+                self.assertGreater(row["candidate"]["attenuation_db"], 15)
+        self.assertGreaterEqual(added, 15)
+
+        for r in cases:
+            before, after = r["baseline"], r["candidate"]
+            self.assertEqual(before["first_control_block"], after["first_control_block"])
+            self.assertLessEqual(abs(r["gain_step"]), .004)
+            if r["decision"] == "adjusted":
+                self.assertTrue(r["installed"] and r["gain_step"])
+                self.assertGreaterEqual(min(before["blocks"], after["blocks"]), r["enable_block"] + 250)
+            else:
+                self.assertEqual(r["gain_step"], 0)
+                self.assertEqual(before, after)
+            if r["event_block"] is not None:
+                for side in (before, after):
+                    self.assertIsNone(side["attenuation_db"])
+                    if side["event_state"] == "stopped":
+                        self.assertEqual(side["after_event_ms"], (side["blocks"] - r["event_block"])*8)
+                    else:
+                        self.assertIsNone(side["after_event_ms"])
+        worse = [r for r in cases if r["group"] == "regression"]
+        self.assertEqual({r["hz"] for r in worse}, {91.779, 92.217, 98.524})
+        for r in worse:
+            self.assertEqual((r["baseline"]["stage"], r["candidate"]["reason"]), ("held", "lost_lock"))
+        colored, = [r for r in cases if r["group"] == "colored"]
+        self.assertEqual((colored["decision"], colored["candidate"]["stage"]), ("unstable", "held"))
+        # Same path, same noise. A real, slow change of source amplitude
+        # during the fit can invert the apparent benefit of the correction.
+        ambiguity, = [r for r in cases if r["group"] == "ambiguity"]
+        recovery, = [r for r in cases if r["group"] == "previous" and r["hz"] == ambiguity["hz"]]
+        self.assertEqual(recovery["candidate"]["stage"], "held")
+        self.assertEqual((ambiguity["baseline"]["event_state"], ambiguity["candidate"]["event_state"]),
+                         ("still_active", "stopped"))
+        self.assertEqual(ambiguity["event_block"] - ambiguity["enable_block"], 125)
+        withdraw = [r for r in cases if r["event"] == "withdraw"]
+        self.assertEqual(len(withdraw), 6)
+        self.assertTrue(any(r["baseline"]["event_state"] == "early" for r in withdraw))
+        for r in withdraw:
+            self.assertEqual((r["candidate"]["reason"], r["candidate"]["after_event_ms"]), ("source_lost", 24))
+            if r["group"] == "startup":
+                self.assertEqual(r["decision"], "incomplete")
+        slow, = [r for r in cases if r["group"] == "startup" and r["event"] == "split" and r["hz"] == 93]
+        self.assertGreater(slow["candidate"]["after_event_ms"], slow["baseline"]["after_event_ms"])
+        summary = ramp.render(report)
+        for message in ("校正导致提前失锁", "相关背景", "17 秒后仍控制", "延后"):
+            self.assertIn(message, summary)
+
     def test_known_response(self):
         p = cli("--reference", "--json")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -204,6 +284,23 @@ class Replay(unittest.TestCase):
 
 
 class InvalidReply(unittest.TestCase):
+    def test_ramp_refuses_conflicting_pairs(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        source = "lost_lock 1614 1177 437 .09 - supported 150 -1 20 20"
+        ref = "1 1164 inactive 0 " + source
+        held = "held 3289 1177 2112 .12 26 supported 150 -1 20 20"
+        improved = "1 1164 adjusted .002 " + held
+        early = source.replace("1614 1177 437", "1302 1177 125")
+        for bad in (improved.replace(".002", ".00401"), improved.replace(".002", "nan"),
+                    improved.replace(".002", "0"), improved.replace("1164", "1165"),
+                    improved.replace("adjusted", "unknown"), improved.replace("1 1164", "0 1164"),
+                    "1 1164 unstable 0 " + held, "1 1164 incomplete 0 " + source,
+                    "1 1164 adjusted .002 " + early, improved[:-3]):
+            with self.subTest(bad=bad), self.assertRaises(bench.Refused), \
+                    patch.object(ramp, "_trials", return_value=[("steady", plan, 16, 0)]), \
+                    patch.object(resonance, "_run", return_value=iter([ref.split(), bad.split()])):
+                ramp.compare("93")
+
     def test_reconstruction_refuses_mixed_or_incomplete_pairs(self):
         ok = "held 3289 1177 2112 .12 26 supported 15 0 20 20"
         unsupported = ok.replace("supported", "inconclusive")

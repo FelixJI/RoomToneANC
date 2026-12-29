@@ -9,6 +9,10 @@ EVENTS = ("none", "withdraw", "rival", "split", "shift", "gain", "disconnect")
 LABELS = ("无", "撤走声源", "加入相差 0.4 Hz 的邻音", "分裂 ±0.0025 Hz", "主音突升 0.08 Hz",
           "声路增益降低 2%", "断开回声路径")
 METHODS = ("baseline", "candidate")
+COUNTEREXAMPLES = (
+    (98349, 104, 9, 55, -2, 79, 1, 1730, 6000, 0),
+    (91779, 149, 40, 41, -3, 195, 1, 170, 1500, 0),
+)
 
 
 def _trials(peak, matrix):
@@ -16,8 +20,8 @@ def _trials(peak, matrix):
         yield "steady", p + (700, 6000, 0)
     if matrix:
         # Independent cases where a supported prediction can lose lock.
-        yield "counterexample", (98349, 104, 9, 55, -2, 79, 1, 1730, 6000, 0)
-        yield "counterexample", (91779, 149, 40, 41, -3, 195, 1, 170, 1500, 0)
+        for plan in COUNTEREXAMPLES:
+            yield "counterexample", plan
         # The standard 15 ms pure-tail baseline exits before the event.
         # Also challenge all three mixed-tail cases that both methods held.
         for offset in (-1, 0, 1):
@@ -29,23 +33,23 @@ def _trials(peak, matrix):
                 yield "disturbed", (mhz, delay, 15, 100, 0, 615, 1, 700, 6000, event)
 
 
-def _event(row):
+def _event(row, block=EVENT_BLOCK):
     first = row["first_control_block"]
-    if first is None or first > EVENT_BLOCK:
+    if first is None or first > block:
         return "inactive", None
-    if row["blocks"] <= EVENT_BLOCK:
+    if row["blocks"] <= block:
         return "early", None
     if row["stage"] == "held":
         return "still_active", None
     if row["reason"] in resonance.FAULTS and row["control_blocks"] == row["blocks"] - first:
-        return "stopped", (row["blocks"] - EVENT_BLOCK)*8
+        return "stopped", (row["blocks"] - block)*8
     return "interrupted", None
 
 
-def _pair(group, plan, before, after):
+def _pair(group, plan, before, after, *, frozen=False, event_block=EVENT_BLOCK, events=EVENTS):
     # The C++ runner echoes every parameter, including the variant (checked
     # by _run). The fit and the pre-enable decision must be the same.
-    if before[0] != "0" or after[0] not in ("0", "1") or before[-5:] != after[-5:]:
+    if before[0] != (after[0] if frozen else "0") or after[0] not in ("0", "1") or before[-5:] != after[-5:]:
         raise ValueError
     installed = after[0] == "1"
     event = plan[-1]
@@ -59,14 +63,14 @@ def _pair(group, plan, before, after):
         raise ValueError
     if base["first_control_block"] != candidate["first_control_block"]:
         raise ValueError
-    result = dict(group=group, phase_mrad=plan[7], background_ppm=plan[8], event=EVENTS[event],
+    result = dict(group=group, phase_mrad=plan[7], background_ppm=plan[8], event=events[event],
                   installed=installed)
     for key in ("hz", "delay_samples", "time_ms", "mix_percent", "detune_hz", "seed", "source_returns", "decay"):
         result[key] = base.pop(key)
         candidate.pop(key)
     for key, row in zip(METHODS, rows):
         if event:
-            row["event_state"], row["after_event_ms"] = _event(row)
+            row["event_state"], row["after_event_ms"] = _event(row, event_block)
         result[key] = row
     return result
 
