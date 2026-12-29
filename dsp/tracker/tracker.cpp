@@ -194,11 +194,51 @@ bool Tracker::PeakCheck::has_step(const std::array<double, capacity>& amplitudes
     return false;
 }
 
+// Keep the two 50 ms halves independent of the overlapping 300 ms differences.
+static double half_report(const double* levels) {
+    double total = 0;
+    for (int i = 0; i < 5; ++i) total += levels[i] / 5;
+    return total;
+}
+
+// A quiet two-second 0.5% ramp changes by 0.075% in 300 ms, right at the
+// ordinary change threshold. Look for one contiguous run of small slopes
+// followed by a level tail. A step can only tilt one disjoint report.
+static bool settled_ramp(const double* levels, double anchor, double leading, double trailing,
+                         double slack) {
+    const double direction = std::copysign(1., trailing - leading);
+    int first = -1, last = -1;
+    double previous = 0;
+    for (int j = 0; j < 50; ++j) {
+        const double front = half_report(levels + 10*j);
+        const double back = half_report(levels + 10*j + 5);
+        const double step = (back - front) * direction;
+        const double level = (front + back) * .5;
+        const double delta = (level - previous) * direction;
+        previous = level;
+        if (j && (delta < -slack || delta > .00035 * anchor)) return false;
+        if (step < -slack || step > .00020 * anchor) return false;
+        if (step > .000075 * anchor) {
+            if (first < 0) first = j;
+            else if (last != j - 1) return false;
+            last = j;
+        } else if (last >= 0 && j > last + 1) {
+            // Leave one possibly partial report between the ramp and the plateau.
+            if (std::abs(front - trailing) > slack || std::abs(back - trailing) > slack)
+                return false;
+        }
+    }
+    // Require a full second of motion, or two independent slopes cut
+    // off at the old edge. Always keep 200 ms apart for the final level.
+    return first >= 0 && last <= 46 && last - first + 1 >= (first == 0 ? 2 : 10) &&
+           std::abs(previous - trailing) <= slack / 2;
+}
+
 // Check the shape, not just the size, of a level change after confirmation.
 // All samples still refer to the first confirmed peak throughout the event.
 bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
                                        const std::array<double, capacity>& amplitudes,
-                                       double spread, double jitter, double shift) const {
+                                       double spread, double jitter, double shift, bool needs_hold) {
     const double anchor = span.mean();
     double prior = envelope.front();
     for (double level : envelope) {
@@ -226,11 +266,8 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
     double last_rise = 0;
     int first_up = -1, first_down = -1, last_ramp = -1;
     for (int j = 0; j < 50; ++j) {
-        double front = 0, back = 0;
-        for (int i = 0; i < 5; ++i) {
-            front += amplitudes[10*j + i] / 5;
-            back += amplitudes[10*j + i + 5] / 5;
-        }
+        const double front = half_report(amplitudes.data() + 10*j);
+        const double back = half_report(amplitudes.data() + 10*j + 5);
         const double level = (front + back) * .5;
         if (std::abs(level - anchor) > .06 * anchor ||
             std::abs(level - envelope[j/5]) > .018 * anchor) return false;
@@ -252,6 +289,27 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
         last_rise = rise;
         earlier[j%3] = level;
     }
+    // The old ramp may still affect the five-second trend. Keep every
+    // hard veto above and verify each NEW half-report against the same
+    // plateau. Never roll the reference or extend the deadline.
+    const double slack = .00004 * anchor;
+    if (plateau_reports) {
+        for (int i : {490, 495})
+            if (std::abs(half_report(amplitudes.data() + i) - plateau) > slack)
+                return false;
+        --plateau_reports;
+        return true;
+    }
+    // After a fallback, motion alone cannot excuse uninterrupted
+    // change across the whole window. A three-second ramp can touch
+    // seven half-second intervals, hence at most eight differences.
+    if (plateau > 0) {
+        const double direction = std::copysign(1., envelope.back() - envelope.front());
+        bool sustained = true;
+        for (int i = 1; i < 10; ++i)
+            if ((envelope[i] - envelope[i-1]) * direction <= 2 * slack) sustained = false;
+        if (sustained) return false;
+    }
     if (std::abs(shift) >= .002 && spread < 1e-6 * anchor * anchor) return true;
     // A ramp can enter or leave the window with less than 300 ms
     // visible. Compare the edge 200 ms with a separate half second.
@@ -262,7 +320,13 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
     }
     const double edge_change = std::max(.00075 * anchor, rms_jitter);
     if (std::abs(trailing - envelope[8]) > edge_change) return true;
-    if (last_ramp < 0 && std::abs(leading - envelope[1]) <= edge_change) return false;
+    if (last_ramp < 0 && std::abs(leading - envelope[1]) <= edge_change) {
+        if (plateau > 0 || !needs_hold || rms_jitter > slack ||
+            !settled_ramp(amplitudes.data(), anchor, leading, trailing, slack)) return false;
+        plateau = trailing;
+        plateau_reports = 50;
+        return true;
+    }
     if (last_ramp >= 12) return true;
 
     // Exclude the ramp itself, including any partially covered bin.
@@ -561,10 +625,14 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
             persistent = trend.moving(noise / (50 * 451));
         }
         // Only a controller already driving a confirmed tone may hold.
-        const bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= .97 &&
-                          peaks.allows_change(envelope, amplitudes, spread, jitter, out.hz - carrier_hz);
         const bool varying = spread > differences / (8 * 499) + 1e-8 * mean * mean;
-        beating = peaks.changed(unmatched, short_jitter, roughness, mean) ||
+        const bool hold = carrier_hz > 0 && peaks.resolved && out.confidence >= .97 &&
+                          peaks.allows_change(envelope, amplitudes, spread, jitter,
+                                              out.hz - carrier_hz, short_trend || varying);
+        // On a provisional plateau a fresh departure revokes clearance
+        // even if the long window has already dropped the old ramp.
+        beating = (peaks.plateau_reports && !hold) ||
+                  peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   (!hold && (varying || persistent)) ||
                   peaks.competing(trend, envelope.back(), jitter, (differences - reversal) / (2 * 499),
                                   short_trend && !hold);

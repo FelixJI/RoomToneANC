@@ -19,6 +19,7 @@ enum class Change {
 };
 
 enum class Background { uniform, gaussian, correlated };
+enum class FollowUp { none, step, silence, split, flat_split, tilted_split, rising_split, second_ramp };
 
 struct Variation {
     unsigned seed = 615;
@@ -39,6 +40,7 @@ struct Variation {
     int before_event = 14;  // Seconds between start and withdrawal.
     unsigned pcm_bits = 0;
     double modulation_hz = 0;
+    FollowUp follow_up = FollowUp::none;
 };
 
 void require(bool ok, const char* message) {
@@ -83,7 +85,7 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if (first_tx < 0) first_tx = first;
             last_tx = first + 127;
         }
-        if (first >= start && first < event)
+        if (first >= start && (first < event || v.follow_up == FollowUp::second_ramp))
             require(u != IQ{} && control.estimate().confirmed(), "uncontrolled scoring block");
         Tracker::Block mic;
         for (int i = 0; i < 128; ++i) {
@@ -111,10 +113,26 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
             if (change == Change::ramp_step && first_tx >= 0 && n >= first_tx + ramp_after)
                 source *= 1 + v.level;
             if (change == Change::step && n >= event) source *= 1.05;
-            if (change == Change::quiet_control && v.level) {
+            if (change == Change::quiet_control) {
                 if (v.prior)
                     source *= 1 + v.prior*std::clamp((double(n)/rate-v.ramp_start)/2, 0., 1.);
-                source *= 1 + v.level*std::sin(tau*t*v.modulation_hz);
+                if (v.level) source *= 1 + v.level*std::sin(tau*t*v.modulation_hz);
+                if (n >= event && v.follow_up != FollowUp::none) {
+                    const double elapsed = double(n-event)/rate;
+                    // Two symmetric tones start at the same total pressure.
+                    // Add a quadrature term to start away from the beat maximum.
+                    const double slope = tau*.000397887*elapsed;
+                    switch (v.follow_up) {
+                    case FollowUp::step: source *= 1.01; break;
+                    case FollowUp::silence: source = 0; break;
+                    case FollowUp::split: source *= std::cos(tau*.0025*elapsed); break;
+                    case FollowUp::flat_split: source *= std::cos(tau*.00065*elapsed); break;
+                    case FollowUp::tilted_split: source *= std::cos(slope) - std::sin(slope); break;
+                    case FollowUp::rising_split: source *= std::cos(slope) + std::sin(slope); break;
+                    case FollowUp::second_ramp: source *= 1 + .02*std::min(1., elapsed/3); break;
+                    case FollowUp::none: break;
+                    }
+                }
             }
             if (change == Change::modulated) source *= 1 + .001*std::sin(tau*t*2);
             if (change == Change::slow_level) source *= 1 + .001*std::sin(tau*t/8);
@@ -197,7 +215,8 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
               << " neighbour_level=" << (v.neighbour || coherent ? v.neighbour_level : 0)
               << " prior=" << v.prior << " ramp_start=" << v.ramp_start << " armed=" << armed << " tx=[" << first_tx << "," << last_tx << "]"
               << " end=" << double(stop)/rate << "s " << (control.fault()?control.fault():"active");
-    if (change == Change::quiet_control) std::cout << " peak_change=" << peak_change;
+    if (change == Change::quiet_control)
+        std::cout << " peak_change=" << peak_change << " follow_up=" << int(v.follow_up);
     if (stop >= event) std::cout << " residual=" << on/(event-scoring)
                                  << " paired=" << 10*std::log10(off/on) << " dB";
     std::cout << '\n';
@@ -235,6 +254,15 @@ bool trial(double hz, double shift, int delay, Change change, const char* name, 
                !std::strcmp(control.fault(), "mismatch");
     if (change == Change::coherent_echo) return stop > event && stop < event+3*rate && control.fault();
     if (change == Change::quiet_control) {
+        if (v.follow_up == FollowUp::second_ramp)
+            return control.enabled() && !control.fault() && stop == end;
+        if (v.follow_up != FollowUp::none) {
+            const bool slow = v.follow_up == FollowUp::flat_split || v.follow_up == FollowUp::rising_split;
+            const int deadline = slow ? 43*rate/10 :
+                                 v.follow_up == FollowUp::split ? rate : rate/4;
+            return stop > event && stop <= event+deadline && control.fault() &&
+                   !std::strcmp(control.fault(), "lost_lock");
+        }
         if (control.enabled() && !control.fault() && off > 2400*on &&
             peak_change < (v.noise ? .00008 : .00001)) return true;
         std::cerr << "FAILED " << name << " " << hz << " Hz seed=" << v.seed
@@ -681,6 +709,40 @@ int main() {
         v.before_event = m.seconds;
         v.modulation_hz = m.rate_hz;
         if (!trial(m.hz, 0, m.delay, Change::quiet_control, "slight_modulation", v)) ok = false;
+    }
+    // The same quiet plateau can lose clearance either just after the
+    // ramp stops or four seconds later when its start has left the window.
+    struct Plateau {
+        double hz, amount, onset;
+        int delay, follow_up_s;
+        unsigned bits;
+    };
+    for (auto p : {Plateau{93., .0048, 37.84, 37, 5, 16},
+                   Plateau{99.6, .005, 37.88, 1557, 9, 20}}) {
+        for (double ramp : {-p.amount, p.amount}) {
+            Variation v{615, 1e-6, 0., 36000};
+            v.prior = ramp;
+            v.ramp_start = p.onset;
+            v.pcm_bits = p.bits;
+            v.noise = 0;
+            v.modulation_hz = .08;
+            v.before_event = 18;
+            if (!trial(p.hz, 0, p.delay, Change::quiet_control, "settled_ramp", v)) ok = false;
+            // Keep the entire prefix identical, then perturb the plateau.
+            v.before_event = p.follow_up_s;
+            for (auto after : {FollowUp::step, FollowUp::silence, FollowUp::split,
+                               FollowUp::flat_split, FollowUp::tilted_split}) {
+                v.follow_up = after;
+                if (!trial(p.hz, 0, p.delay, Change::quiet_control, "after_plateau", v)) ok = false;
+            }
+            // Once the frozen level has expired, contrast an ongoing beat
+            // flank with a fresh three-second change.
+            v.before_event = 15;
+            for (auto after : {FollowUp::rising_split, FollowUp::second_ramp}) {
+                v.follow_up = after;
+                if (!trial(p.hz, 0, p.delay, Change::quiet_control, "late_plateau", v)) ok = false;
+            }
+        }
     }
     // A normal 0.5% ramp can start during a suspected plateau. Without
     // the ramp, rounding alone must not introduce a command dip.
