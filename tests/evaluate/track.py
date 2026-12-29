@@ -199,6 +199,154 @@ class LocalFile(unittest.TestCase):
             self.assertNotIn(path.name, text.stdout + text.stderr)
 
 
+class Conversion(unittest.TestCase):
+    def test_high_tone_does_not_fold_to_93_or_hide_a_real_peak(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-hum.wav"
+            rate = 48000
+
+            # At 16 kHz direct decimation maps 15907 to 93 Hz and 15900 to 100 Hz.
+            def sample(i):
+                angle = math.tau*i/rate
+                left = .75*math.sin(15907*angle)
+                right = .12*math.sin(93*angle+.5) + .65*math.sin(15900*angle)
+                return struct.pack("<hh", round(32768*left), round(32768*right))
+
+            with wave.open(str(path), "wb") as out:
+                out.setparams((2, 2, rate, 0, "NONE", ""))
+                out.writeframes(b"".join(sample(i) for i in range(8*rate + rate//5)))
+            args = ("--wav", path, "--resample", "--json")
+            high = cli(*args)
+            self.assertEqual(high.returncode, 0, high.stderr)
+            self.assertNotIn(path.name, high.stdout + high.stderr)
+            report = json.loads(high.stdout)
+            clip, = report["clips"]
+            self.assertEqual(len(clip["reports"]), 80)
+            self.assertIsNone(clip["first_valid_s"])
+            self.assertEqual(clip["events"], [])
+            self.assertTrue(all("hz" not in row for row in clip["reports"]))
+            mixed = cli(*args, "--channel", "right")
+            self.assertEqual(mixed.returncode, 0, mixed.stderr)
+            clip, = json.loads(mixed.stdout)["clips"]
+            self.assertEqual(clip["events"], [{"s": 5, "state": "confirmed", "hz": 93}])
+            self.assertIsNone(clip["warning"])
+
+    def test_right_channel_44100_reports_only_real_context_and_unused_tail(self):
+        # Both margins are needed. Every other sample outside them is at a rail.
+        rate = 44100
+        fmt = struct.pack("<HHIIHHHHI", 0xfffe, 2, rate, 6*rate, 6, 24, 22, 24, 3) + EXT[-16:]
+        rail = (-8388608).to_bytes(3, "little", signed=True)
+        tone = b"".join(rail + round(1e6*math.sin(math.tau*i/441)).to_bytes(3, "little", signed=True)
+                        for i in range(441))
+        before, after = 132, 130
+        first, count, tail = 3*4410, 62*4410, 441
+        pcm = (rail*2*(first-before) + tone[-6*before:] + tone*620 + tone[:6*after] + rail*2*tail)
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-select.wav"
+
+            def write(data):
+                path.write_bytes(riff(chunk(b"fmt ", fmt), chunk(b"data", data)))
+
+            write(pcm)
+            args = ("--wav", path, "--channel", "right", "--start", "0.3", "--resample")
+            response = cli(*args, "--json")
+            self.assertEqual(response.returncode, 0, response.stderr)
+            report = json.loads(response.stdout)
+            source = report["selection"]
+            self.assertEqual((source["start_s"], source["stop_s"], source["duration_s"]), (.3, 6.5, 6.2))
+            self.assertEqual((source["source_rate_hz"], source["tracker_rate_hz"]), (44100, 16000))
+            self.assertEqual((source["context_before_frames"], source["context_after_frames"]), (132, 130))
+            self.assertEqual((source["tail_frames"], source["bits"], source["channel"]), (441, 24, "right"))
+            self.assertIn("确认", source["conversion_note"])
+            clip, = report["clips"]
+            self.assertEqual(len(clip["reports"]), 62)
+            self.assertEqual(clip["events"], [{"s": 5, "state": "confirmed", "hz": 100}])
+            text = cli(*args)
+            self.assertEqual(text.returncode, 0, text.stderr)
+            for token in ("文件 0.3–6.5 秒", "右声道", "44.1 kHz", "16 kHz", "132 帧",
+                          "130 帧", "441 帧未分析（0.01 秒）", "文件 5.3 秒", source["conversion_note"]):
+                self.assertIn(token, text.stdout)
+            self.assertNotIn(path.name, text.stdout + response.stdout)
+            for index in (first-before, first+count+after-1):
+                bad = bytearray(pcm)
+                bad[index*6+3:index*6+6] = rail
+                write(bad)
+                result = cli(*args, "--json")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("削波", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_loud_high_frequency_must_not_hide_a_tiny_converted_signal(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-weak.wav"
+            rate = 48000
+
+            def sample(i):
+                angle = math.tau*i/rate
+                return round(2*math.sin(100*angle) + 16384*math.sin(15907*angle+.29))
+
+            write_mono(path, [sample(i) for i in range(-4800, 12*rate+4800)], rate)
+            result = cli("--wav", path, "--resample", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            clip, = json.loads(result.stdout)["clips"]
+            self.assertIsNotNone(clip["first_confirmed_s"])
+            self.assertEqual(clip["events"][0]["hz"], 100)
+            self.assertIsNotNone(clip["warning"])
+            for word in ("转换后", "均方根", "量化步长", "响度"):
+                self.assertIn(word, clip["warning"])
+
+    def test_switch_and_complete_margins_are_required_before_any_output(self):
+        self.assertEqual(cli("--resample").returncode, 2)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-input.wav"
+            out = Path(folder) / "private-result.json"
+            # One frame less than the first full 6 s selection with both margins.
+            rate = 48000
+            write_mono(path, [0]*(6*rate + 4800 + 141), rate)
+            for args, message in [
+                    ((), "--resample"),
+                    (("--resample", "--start", "0"), "--start 0.1"),
+                    (("--resample",), "142 帧")]:
+                result = cli("--wav", path, *args, "--json", "--output", out)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("private", result.stderr)
+                self.assertFalse(out.exists())
+            write_mono(path, [0]*(7*32000), 32000)
+            self.assertEqual(cli("--wav", path, "--resample").returncode, 1)
+
+    def test_filter_overshoot_refuses_whole_clip_with_no_gain_adjustment(self):
+        rate = 48000
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-step.wav"
+            samples = [0]*(3*rate + 4800) + [32276]*(rate//2) + [0]*(3*rate)
+            write_mono(path, samples, rate)
+            result = cli("--wav", path, "--resample", "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("低通转换后", result.stderr)
+            self.assertNotIn(path.name, result.stderr)
+
+    def test_converted_samples_follow_analytic_time_and_remove_out_of_band_components(self):
+        from host.evaluate.resample import convert
+        for rate, before, after in ((44100, 132, 130), (48000, 144, 142)):
+            def wanted(t):
+                return (.035 + .12*math.cos(math.tau*90*t+.5) + .1*math.sin(math.tau*110*t)
+                        + .15*math.cos(math.tau*6000*t+.7))
+
+            def source(t):
+                return (wanted(t) + .12*math.sin(math.tau*8000*t+.33)
+                        + .18*math.cos(math.tau*16093*t) + .20*math.cos(math.tau*21000*t))
+
+            pcm = array("f", (source(i/rate) for i in range(-before, rate//5 + after)))
+            y = convert(pcm, rate)
+            self.assertEqual(len(y), 3200)
+            error = max(abs(x-wanted(i/16000)) for i, x in enumerate(y))
+            self.assertLess(error, 1e-7)
+
+
 class Reading(unittest.TestCase):
     def test_plain_report_keeps_revocation_and_latest_status(self):
         result = cli()

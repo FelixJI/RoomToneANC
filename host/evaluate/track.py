@@ -69,7 +69,23 @@ def _decision(line, index, end):
     return dict(s=end / RATE, state=state)
 
 
-def _clip(name, title, rows, weak_s):
+def _weak_warning(selection, signal, end):
+    samples = signal[end-STEP:end]
+    threshold = 2 / (1 << (selection["bits"] - 1))
+    if "source_rate_hz" in selection:
+        # Ringing can take isolated samples above the original two-code limit.
+        if sum(x*x for x in samples) > STEP * threshold**2:
+            return None
+        detail = "转换后的均方根不超过原文件的 2 个量化步长"
+    else:
+        if any(abs(x) > threshold for x in samples):
+            return None
+        detail = "所有样点都在零点 ±2 个量化步长以内"
+    return (f"极弱输入　片段第 {end / RATE:.1f} 秒的已确认报告，末 0.1 秒{detail}。"
+            "频率确认不能说明实际响度。")
+
+
+def _clip(name, title, rows, warning):
     valid = next((r["s"] for r in rows if r["state"] in ("pending", "confirmed")), None)
     events = []
     checked = False
@@ -81,21 +97,17 @@ def _clip(name, title, rows, weak_s):
             checked = state == "confirmed"
         if state in REJECTIONS:
             last_rejection = row
-    warning = None
-    if weak_s is not None:
-        warning = (f"极弱输入　片段第 {weak_s:.1f} 秒的已确认报告，末 0.1 秒所有样点都在零点 ±2 个量化步长以内。"
-                   "频率确认不能说明实际响度。")
     return dict(name=name, title=title, first_valid_s=valid, warning=warning,
                 first_confirmed_s=events[0]["s"] if events else None, events=events,
                 at_6s=rows[59], last=rows[-1], last_rejection=last_rejection, reports=rows)
 
 
-def replay(filename=None, channel=None, start=None):
+def replay(filename=None, channel=None, start=None, resample=False):
     selection = None
     if filename is None:
         inputs = list(_examples())
     else:
-        selection, signal = read_clip(filename, channel, start)
+        selection, signal = read_clip(filename, channel, start, resample)
         inputs = [("local", "本机片段", signal)]
     payload = bytearray()
     for _, _, signal in inputs:
@@ -108,15 +120,13 @@ def replay(filename=None, channel=None, start=None):
     clips = []
     for index, (name, title, signal) in enumerate(inputs):
         rows = []
-        weak_s = None
-        threshold = 2 / (1 << (selection["bits"] - 1)) if selection else None
+        warning = None
         for end in range(STEP, len(signal) + 1, STEP):
             row = _decision(next(lines, ""), index, end)
-            if (threshold and weak_s is None and row["state"] == "confirmed"
-                    and all(abs(x) <= threshold for x in signal[end-STEP:end])):
-                weak_s = row["s"]
+            if selection and warning is None and row["state"] == "confirmed":
+                warning = _weak_warning(selection, signal, end)
             rows.append(row)
-        clips.append(_clip(name, title, rows, weak_s))
+        clips.append(_clip(name, title, rows, warning))
     if next(lines, None) is not None:
         raise Refused(INVALID)
     return dict(scope=SCOPE, timing="每段从空历史开始，报告时刻相对片段起点，以秒为单位。",
@@ -137,9 +147,14 @@ def render(report):
         side = {"left": "左声道", "right": "右声道", "mono": "单声道"}[selected["channel"]]
         start = selected["start_s"]
         stop = start + selected["duration_s"]
-        lines.append(f'文件 {start:.1f}–{stop:.1f} 秒　{side} · 16 kHz · {selected["bits"]} 位')
+        rate = selected.get("source_rate_hz", RATE)
+        lines.append(f'文件 {start:.1f}–{stop:.1f} 秒　{side} · {rate/1000:g} kHz · {selected["bits"]} 位')
+        if rate != RATE:
+            lines.append(selected["conversion_note"])
+            lines.append(f'滤波另用起点前 {selected["context_before_frames"]} 帧、'
+                         f'从终点起 {selected["context_after_frames"]} 帧，帧数按原文件计。')
         if tail := selected["tail_frames"]:
-            lines.append(f"末尾 {tail} 帧未分析（{tail / RATE:.6g} 秒）")
+            lines.append(f"末尾 {tail} 帧未分析（{tail / rate:.6g} 秒）")
 
     def stamp(t):
         return f"{t:.1f} 秒" + (f"（文件 {start+t:.1f} 秒）" if start else "")

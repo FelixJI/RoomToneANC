@@ -6,9 +6,10 @@ import struct
 
 from host.fixtures.tones import RATE
 from .bench import Refused
+from .resample import SOURCE_RATES, context_frames, convert
 
 INCOMPLETE = "WAV 结构不完整或不一致，请核对本机文件"
-UNSUPPORTED = "请使用 16 kHz、16 或 24 位、单声道或双声道的整数 PCM WAV"
+UNSUPPORTED = "请使用 16 或 24 位、单声道或双声道的整数 PCM WAV"
 
 
 def _read(stream, size):
@@ -20,8 +21,8 @@ def _read(stream, size):
 
 def _format(data):
     tag, channels, rate, speed, align, bits = struct.unpack_from("<HHIIHH", data)
-    if rate != RATE:
-        raise Refused("跟踪器只接受 16 kHz。其他采样率可在 tools/hum.html 核对频谱和支持的格式")
+    if rate != RATE and rate not in SOURCE_RATES:
+        raise Refused("支持 16 kHz，或加 --resample 转换 44.1 和 48 kHz。其他格式可查看 tools/hum.html")
     if channels not in (1, 2) or bits not in (16, 24):
         raise Refused(UNSUPPORTED)
     # Match the browser's full-width mono or stereo integer PCM profiles.
@@ -35,7 +36,7 @@ def _format(data):
         raise Refused(UNSUPPORTED)
     if align != channels * (bits // 8) or speed != rate * align:
         raise Refused(INCOMPLETE)
-    return channels, bits, align
+    return channels, bits, align, rate
 
 
 def _header(stream):
@@ -59,7 +60,7 @@ def _header(stream):
         if name == b"fmt ":
             if channels is not None or length not in (16, 18, 40):
                 raise Refused(UNSUPPORTED)
-            channels, bits, align = _format(_read(stream, length))
+            channels, bits, align, rate = _format(_read(stream, length))
         elif name == b"data":
             if not channels or offset is not None or length % align:
                 raise Refused(INCOMPLETE)
@@ -67,38 +68,61 @@ def _header(stream):
         stream.seek(end)
     if offset is None:
         raise Refused(INCOMPLETE)
-    return offset, frames, channels, bits
+    return offset, frames, channels, bits, rate
 
 
-def read_clip(filename, channel, start):
-    stamp = re.fullmatch(r"([0-9]{1,6})(?:\.([0-9]))?", "0" if start is None else start)
-    if not stamp:
-        raise Refused("起点用非负秒数，最多一位小数")
-    first = int(stamp[1])*RATE + int(stamp[2] or 0)*(RATE//10)
+def _selection(rate, frames, tenths):
+    before, after = context_frames(rate)
+    if tenths is None:
+        tenths = 1 if before else 0
+    first = tenths * (rate // 10)
+    if first < before:
+        raise Refused("转换需起点前的真实样本，请改用 --start 0.1 或更晚的起点")
+    # 0.2 s fits both whole 128-frame blocks and complete 100 ms reports.
+    unit = rate // 5
+    count = min(frames - first - after, 60*rate) // unit * unit
+    if count < 6*rate:
+        if after:
+            raise Refused(f"转换需要从起点起至少 6 秒，另加 {after} 帧。最早可从 0.1 秒开始，请选用足够长的文件")
+        raise Refused("从所选起点起至少需要 6 秒")
+    return first, count, before, after
+
+
+def read_clip(filename, channel, start, resample=False):
+    tenths = None
+    if start is not None:
+        stamp = re.fullmatch(r"([0-9]{1,6})(?:\.([0-9]))?", start)
+        if not stamp:
+            raise Refused("起点用非负秒数，最多一位小数")
+        tenths = int(stamp[1])*10 + int(stamp[2] or 0)
     path = Path(filename)
     if path.drive.startswith("\\\\") or not path.is_file():
         raise Refused("请选择本地 WAV 文件")
     with path.open("rb", buffering=0) as stream:
-        offset, frames, channels, bits = _header(stream)
+        offset, frames, channels, bits, rate = _header(stream)
+        if rate != RATE and not resample:
+            raise Refused("默认只接受 16 kHz。此文件可加 --resample 低通转换，或在 tools/hum.html 按原速查看")
         if channels == 1 and channel:
             raise Refused("单声道文件请省略 --channel")
         channel = "mono" if channels == 1 else channel or "left"
-        # 0.2 s fits both whole 128-frame blocks and complete 100 ms reports.
-        unit = RATE // 5
-        count = min(frames - first, 60*RATE) // unit * unit
-        if count < 6*RATE:
-            raise Refused("从所选起点起至少需要 6 秒")
+        first, count, before, after = _selection(rate, frames, tenths)
         width = bits // 8
         stride = channels * width
-        stream.seek(offset + first * stride)
-        data = _read(stream, count * stride)
+        stream.seek(offset + (first - before) * stride)
+        data = _read(stream, (before + count + after) * stride)
     scale = 1 << (bits-1)
     signal = array("f")
     for i in range(width if channel == "right" else 0, len(data), stride):
         code = int.from_bytes(data[i:i+width], "little", signed=True)
         if code == -scale or code == scale - 1:
-            raise Refused("所选声道与时段有满量程样点，可能削波，整段不作判断")
+            area = "所选声道的片段或滤波所需的相邻部分" if before else "所选声道与时段"
+            raise Refused(f"{area}有满量程样点，可能削波，整段不作判断")
         signal.append(code / scale)
-    selection = dict(channel=channel, bits=bits, start_s=first / RATE,
-                     duration_s=count / RATE, tail_frames=frames-first-count)
+    selection = dict(channel=channel, bits=bits, start_s=first / rate,
+                     duration_s=count / rate, tail_frames=frames-first-count-after)
+    if rate != RATE:
+        signal = convert(signal, rate)
+        selection.update(source_rate_hz=rate, tracker_rate_hz=RATE, stop_s=(first+count) / rate,
+                         context_before_frames=before, context_after_frames=after,
+                         conversion_note="先低通再转换至 16 kHz。背景与启停波形可能改变，影响确认和撤回时刻。")
     return selection, signal
