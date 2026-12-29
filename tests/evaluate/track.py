@@ -80,6 +80,58 @@ EXT = stereo_fmt(0xfffe) + struct.pack("<HHI", 22, 16, 3) + bytes.fromhex("01000
 
 
 class LocalFile(unittest.TestCase):
+    def test_exact_interval_ends_before_clipping_without_trimming_the_file(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-event.wav"
+            samples = [round(3932.16*math.sin(math.tau*93*n/16000)) for n in range(12*16000)]
+            write_mono(path, samples + [32767] + [0]*31999)
+            args = ("--wav", path, "--json")
+            default = cli(*args)
+            self.assertEqual(default.returncode, 1)
+            self.assertIn("削波", default.stderr)
+            self.assertEqual(default.stdout, "")
+
+            exact = cli(*args, "--duration", "12")
+            self.assertEqual(exact.returncode, 0, exact.stderr)
+            self.assertNotIn(path.name, exact.stdout + exact.stderr)
+            report = json.loads(exact.stdout)
+            self.assertEqual(report["selection"], dict(start_s=0, duration_s=12, tail_frames=32000,
+                                                       channel="mono", bits=16))
+            self.assertEqual(len(report["clips"][0]["reports"]), 120)
+            write_mono(path, samples)
+            reference = cli(*args)
+            self.assertEqual(reference.returncode, 0, reference.stderr)
+            self.assertEqual(report["clips"], json.loads(reference.stdout)["clips"])
+
+    def test_exact_six_seconds_read_no_pcm_on_either_side(self):
+        from host.evaluate.pcm import read_clip
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "window.wav"
+            write_mono(path, [32767]*1600 + [1]*96000 + [-32768])
+            data = path.read_bytes()
+            offset = len(data) - 2*97601
+            reads = []
+
+            class ObservedFile(io.BytesIO):
+                def read(self, size=-1):
+                    pos = self.tell()
+                    value = super().read(size)
+                    if value and self.tell() > offset:
+                        reads.append((max(pos, offset), self.tell()))
+                    return value
+
+            with patch.object(Path, "open", return_value=ObservedFile(data)):
+                selected, samples = read_clip(path, None, "0.1", duration="6.0")
+            self.assertEqual((selected["tail_frames"], len(samples)), (1, 96000))
+            self.assertEqual(min(a for a, _ in reads), offset + 2*1600)
+            self.assertEqual(max(b for _, b in reads), offset + 2*97600)
+            write_mono(path, [1]*97599)
+            result = cli("--wav", path, "--start", "0.1", "--duration", "6.0")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("指定时长", result.stderr)
+
     def test_desktop_pcm_headers_left_by_default_limit_to_one_minute(self):
         cycle = b"".join(struct.pack("<hh", round(3000*math.sin(math.tau*n/160)), -32768)
                          for n in range(160))
@@ -97,6 +149,11 @@ class LocalFile(unittest.TestCase):
                 clip, = report["clips"]
                 self.assertEqual(clip["last"], {"s": seconds, "state": "confirmed", "hz": 100})
                 self.assertIsNone(clip["warning"])
+                exact = cli("--wav", path, "--duration", str(seconds), "--json")
+                self.assertEqual(exact.returncode, 0, exact.stderr)
+                selected = json.loads(exact.stdout)
+                self.assertEqual(selected["selection"], report["selection"])
+                self.assertEqual(selected["clips"], report["clips"])
 
     def test_selected_clip_rejects_both_rails_instead_of_returning_partial_results(self):
         with TemporaryDirectory() as folder:
@@ -191,6 +248,13 @@ class LocalFile(unittest.TestCase):
                 expected.append(row)
             self.assertEqual(len(expected), 310)
             self.assertEqual(clip["reports"], expected)
+
+            short = cli("--wav", path, "--start", "0.1", "--channel", "right", "--duration", "25", "--json")
+            self.assertEqual(short.returncode, 0, short.stderr)
+            excerpt, = json.loads(short.stdout)["clips"]
+            self.assertEqual(excerpt["reports"], expected[:250])
+            self.assertEqual(excerpt["events"], clip["events"][:2])
+            self.assertEqual(excerpt["last"], {"s": 25, "state": "pending"})
             text = cli("--wav", path, "--start", "0.1", "--channel", "right")
             self.assertEqual(text.returncode, 0, text.stderr)
             self.assertIn("右声道", text.stdout)
@@ -200,6 +264,41 @@ class LocalFile(unittest.TestCase):
 
 
 class Conversion(unittest.TestCase):
+    def test_exact_48k_requires_the_last_filter_frame_even_if_six_seconds_fit(self):
+        rate = 48000
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-range.wav"
+            out = Path(folder) / "private-result.json"
+            args = ("--wav", path, "--duration", "6.2")
+            samples = [0]*302542  # 0.1 s + 6.2 s + 142 frames
+            write_mono(path, samples, rate)
+            self.assertEqual(cli(*args).returncode, 1)
+            result = cli(*args, "--resample")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("文件 0.1–6.3 秒", result.stdout)
+            self.assertIn("只判断指定时段", result.stdout)
+            self.assertIn("末次 6.2 秒（文件 6.3 秒）", result.stdout)
+            self.assertNotIn("帧未分析", result.stdout)
+            for frame in (4656, 4800, 302399, 302541):
+                samples[frame] = 32767
+                write_mono(path, samples, rate)
+                samples[frame] = 0
+                bad = cli(*args, "--resample", "--json")
+                self.assertEqual(bad.returncode, 1)
+                self.assertIn("削波", bad.stderr)
+                self.assertEqual(bad.stdout, "")
+
+            write_mono(path, samples[:-1], rate)
+            short = cli(*args, "--resample", "--json", "--output", out)
+            self.assertEqual(short.returncode, 1)
+            self.assertEqual(short.stdout, "")
+            self.assertIn("142 帧", short.stderr)
+            self.assertNotIn("private", short.stderr)
+            self.assertFalse(out.exists())
+            default = cli("--wav", path, "--resample", "--json")
+            self.assertEqual(default.returncode, 0, default.stderr)
+            self.assertEqual(json.loads(default.stdout)["selection"]["duration_s"], 6)
+
     def test_high_tone_does_not_fold_to_93_or_hide_a_real_peak(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "private-hum.wav"
@@ -268,14 +367,25 @@ class Conversion(unittest.TestCase):
                           "130 帧", "441 帧未分析（0.01 秒）", "文件 5.3 秒", source["conversion_note"]):
                 self.assertIn(token, text.stdout)
             self.assertNotIn(path.name, text.stdout + response.stdout)
+
+            # One unused frame after the right margin, or a long clipped tail.
+            bounded = (*args, "--duration", "6.2", "--json")
+            for unused in (1, rate):
+                write(pcm[:-tail*6] + rail*2*unused)
+                exact = cli(*bounded)
+                self.assertEqual(exact.returncode, 0, exact.stderr)
+                segment = json.loads(exact.stdout)
+                self.assertEqual(segment["selection"], dict(source, tail_frames=unused))
+                self.assertEqual(segment["clips"], report["clips"])
             for index in (first-before, first+count+after-1):
                 bad = bytearray(pcm)
                 bad[index*6+3:index*6+6] = rail
                 write(bad)
-                result = cli(*args, "--json")
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("削波", result.stderr)
-                self.assertEqual(result.stdout, "")
+                for options in ((*args, "--json"), bounded):
+                    result = cli(*options)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("削波", result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_loud_high_frequency_must_not_hide_a_tiny_converted_signal(self):
         with TemporaryDirectory() as folder:
@@ -359,6 +469,25 @@ class Reading(unittest.TestCase):
 
 
 class Refusals(unittest.TestCase):
+    def test_duration_is_unambiguous_and_never_rounded(self):
+        self.assertEqual(cli("--duration", "6").returncode, 2)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-name.wav"
+            out = Path(folder) / "private-result.json"
+            write_mono(path, [0]*112000)
+            flags = ("--wav", path, "--json", "--output", out, "--duration")
+            duplicate = cli(*flags, "6", "--duration", "6")
+            self.assertEqual(duplicate.returncode, 2)
+            self.assertFalse(out.exists())
+            for value in ("5.8", "60.2", "6.1", "6.00", "6.", "-6", "6e0", "private"):
+                with self.subTest(duration=value):
+                    result = cli(*flags, value)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("0.2 秒", result.stderr)
+                    self.assertNotIn("private", result.stderr)
+                    self.assertFalse(out.exists())
+
     def test_worker_failure_cannot_publish_a_partial_report(self):
         # Simulate only the external process boundary. A full set of rows with
         # one malformed decision must be rejected just like a truncated stream.

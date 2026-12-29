@@ -315,13 +315,15 @@ def main(argv=None):
                          description="默认用合成示例。可选本地整数 PCM WAV，按 16 kHz 跟踪 6–60 秒。\n"
                                      "需要 C++17，可加 --json 或 --output。不采集、不播放，请保持静音。\n"
                                      "仅限主机诊断，不能代替台架或现场验收。",
-                         epilog="转换时先留足前后滤波所需的原始帧。分析时长按 0.2 秒向下取整。\n"
+                         epilog="转换时先留足前后滤波所需的原始帧。省略 --duration 时，分析时长按 0.2 秒向下取整。\n"
                                 "报告注明原采样率、声道和实际分析起止，分列滤波所用的前后帧和未用尾帧。")
     cmd.add_argument("--wav", action=Once, metavar="FILE", help="16 或 24 位，单声道或双声道")
     cmd.add_argument("--resample", action="store_true", help="允许将 44.1 或 48 kHz 低通转换到 16 kHz。"
                      "转换需起止两侧各约 3 毫秒的原始帧，可能影响确认和撤回。")
     cmd.add_argument("--channel", action=Once, choices=("left", "right"), help="双声道默认取左声道")
     cmd.add_argument("--start", action=Once, metavar="S", help="文件内秒数，最多一位小数。默认 0，转换时最早和默认均为 0.1")
+    cmd.add_argument("--duration", action=Once, metavar="S", help="指定 WAV 分析时长 6–60 秒，按 0.2 秒递增，最多一位小数。"
+                     "帧数不足时拒绝，不缩短片段。")
     cmd = sub.add_parser("probe", parents=[common], help="静默对照真实校准逻辑与三次复核",
                          description="主机模拟声路与拍频，不接设备。需 C++17 工具链，可加 --json 或 --output。")
     cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
@@ -363,9 +365,10 @@ def main(argv=None):
             return emit(args, text, demo["scope"])
         if args.command == "track":
             from . import track
-            if args.wav is None and (args.resample or args.channel is not None or args.start is not None):
+            if args.wav is None and (args.resample or args.channel is not None
+                                     or args.start is not None or args.duration is not None):
                 parser.error("文件选项需要 --wav")
-            report = track.replay(args.wav, args.channel, args.start, args.resample)
+            report = track.replay(args.wav, args.channel, args.start, args.resample, args.duration)
             text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else track.render(report)
             return emit(args, text, report["scope"])
         if args.command == "probe":

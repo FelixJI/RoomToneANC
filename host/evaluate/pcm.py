@@ -71,16 +71,23 @@ def _header(stream):
     return offset, frames, channels, bits, rate
 
 
-def _selection(rate, frames, tenths):
+def _selection(rate, frames, start_tenths, duration_tenths):
     before, after = context_frames(rate)
-    if tenths is None:
-        tenths = 1 if before else 0
-    first = tenths * (rate // 10)
+    if start_tenths is None:
+        start_tenths = 1 if before else 0
+    first = start_tenths * (rate // 10)
     if first < before:
         raise Refused("转换需起点前的真实样本，请改用 --start 0.1 或更晚的起点")
     # 0.2 s fits both whole 128-frame blocks and complete 100 ms reports.
+    available = frames - first - after
+    if duration_tenths is not None:
+        count = duration_tenths * (rate // 10)
+        if count > available:
+            margin = f"，转换还需要从终点起 {after} 帧" if after else ""
+            raise Refused(f"文件不足以覆盖指定时长{margin}，请核对起点和时长")
+        return first, count, before, after
     unit = rate // 5
-    count = min(frames - first - after, 60*rate) // unit * unit
+    count = min(available, 60*rate) // unit * unit
     if count < 6*rate:
         if after:
             raise Refused(f"转换需要从起点起至少 6 秒，另加 {after} 帧。最早可从 0.1 秒开始，请选用足够长的文件")
@@ -88,13 +95,21 @@ def _selection(rate, frames, tenths):
     return first, count, before, after
 
 
-def read_clip(filename, channel, start, resample=False):
-    tenths = None
-    if start is not None:
-        stamp = re.fullmatch(r"([0-9]{1,6})(?:\.([0-9]))?", start)
-        if not stamp:
-            raise Refused("起点用非负秒数，最多一位小数")
-        tenths = int(stamp[1])*10 + int(stamp[2] or 0)
+def _tenths(text, message):
+    if text is None:
+        return None
+    stamp = re.fullmatch(r"([0-9]{1,6})(?:\.([0-9]))?", text)
+    if not stamp:
+        raise Refused(message)
+    return int(stamp[1])*10 + int(stamp[2] or 0)
+
+
+def read_clip(filename, channel, start, resample=False, duration=None):
+    start_tenths = _tenths(start, "起点用非负秒数，最多一位小数")
+    message = "时长须为 6–60 秒，按 0.2 秒递增，最多一位小数"
+    duration_tenths = _tenths(duration, message)
+    if duration_tenths is not None and (not 60 <= duration_tenths <= 600 or duration_tenths % 2):
+        raise Refused(message)
     path = Path(filename)
     if path.drive.startswith("\\\\") or not path.is_file():
         raise Refused("请选择本地 WAV 文件")
@@ -105,7 +120,7 @@ def read_clip(filename, channel, start, resample=False):
         if channels == 1 and channel:
             raise Refused("单声道文件请省略 --channel")
         channel = "mono" if channels == 1 else channel or "left"
-        first, count, before, after = _selection(rate, frames, tenths)
+        first, count, before, after = _selection(rate, frames, start_tenths, duration_tenths)
         width = bits // 8
         stride = channels * width
         stream.seek(offset + (first - before) * stride)

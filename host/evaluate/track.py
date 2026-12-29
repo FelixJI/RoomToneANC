@@ -102,12 +102,12 @@ def _clip(name, title, rows, warning):
                 at_6s=rows[59], last=rows[-1], last_rejection=last_rejection, reports=rows)
 
 
-def replay(filename=None, channel=None, start=None, resample=False):
+def replay(filename=None, channel=None, start=None, resample=False, duration=None):
     selection = None
     if filename is None:
         inputs = list(_examples())
     else:
-        selection, signal = read_clip(filename, channel, start, resample)
+        selection, signal = read_clip(filename, channel, start, resample, duration)
         inputs = [("local", "本机片段", signal)]
     payload = bytearray()
     for _, _, signal in inputs:
@@ -129,8 +129,10 @@ def replay(filename=None, channel=None, start=None, resample=False):
         clips.append(_clip(name, title, rows, warning))
     if next(lines, None) is not None:
         raise Refused(INVALID)
-    return dict(scope=SCOPE, timing="每段从空历史开始，报告时刻相对片段起点，以秒为单位。",
-                selection=selection, clips=clips)
+    timing = "每段从空历史开始，报告时刻相对片段起点，以秒为单位。"
+    if selection and duration is not None:
+        timing += "只判断指定时段，短片段未确认时，后续仍可能确认。"
+    return dict(scope=SCOPE, timing=timing, selection=selection, clips=clips)
 
 
 def _state(row):
