@@ -65,6 +65,8 @@ jobs:
         run: |
           python3 tests/tracker/run.py
           python3 tests/tracker/test_evidence.py -v
+      - name: 用跟踪器原始逐窗结果核对本机片段的确认、撤回与重新确认
+        run: python3 tests/evaluate/track.py -v
       - name: 验证虚拟通道辨识、闭环衰减与失配退出
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/control/drift.cpp dsp/control/control.cpp dsp/tracker/tracker.cpp -o /tmp/test-drift

@@ -1,4 +1,4 @@
-"""Command line: python3 -m host.evaluate demo | probe | resonance | recompute records.csv | bench --board B --issue N
+"""Command line: python3 -m host.evaluate demo | track | probe | resonance | recompute records.csv | bench --board B --issue N
 
 Output goes to stdout, or with --output to a new file created exclusively inside the
 system temporary directory. Existing files, docs/ and measurements.csv are never written.
@@ -310,6 +310,13 @@ def main(argv=None):
                      help="演练 90–110 Hz 目标与容差边界，最多三位小数。例如 demo --peak-hz 93")
     cmd.add_argument("--variant", choices=sorted(VARIANTS), action=Once,
                      help="配合 --peak-hz 选择形态，默认为 adv 独立版")
+    cmd = sub.add_parser("track", parents=[common], help="静默复核单峰确认、撤回和重获",
+                         description="默认用合成示例。也可选本地 16 kHz 整数 PCM WAV，片段 6–60 秒。"
+                                     "需要 C++17，可加 --json 或 --output。仅限主机诊断，不能代替台架或现场验收。"
+                                     "不采集、不播放，请保持静音。")
+    cmd.add_argument("--wav", action=Once, metavar="FILE", help="16 或 24 位，单声道或双声道")
+    cmd.add_argument("--channel", action=Once, choices=("left", "right"), help="双声道默认取左声道")
+    cmd.add_argument("--start", action=Once, metavar="S", help="从文件内指定秒数开始，最多一位小数")
     cmd = sub.add_parser("probe", parents=[common], help="静默对照真实校准逻辑与三次复核",
                          description="主机模拟声路与拍频，不接设备。需 C++17 工具链，可加 --json 或 --output。")
     cmd.add_argument("--peak-hz", action=Once, metavar="HZ",
@@ -349,6 +356,13 @@ def main(argv=None):
             demo = rehearsal(peak_hz=args.peak_hz, variant=args.variant)
             text = json.dumps(demo, ensure_ascii=False, indent=2) if args.json else render_demo(demo)
             return emit(args, text, demo["scope"])
+        if args.command == "track":
+            from . import track
+            if args.wav is None and (args.channel is not None or args.start is not None):
+                parser.error("文件选项需要 --wav")
+            report = track.replay(args.wav, args.channel, args.start)
+            text = json.dumps(report, ensure_ascii=False, indent=2) if args.json else track.render(report)
+            return emit(args, text, report["scope"])
         if args.command == "probe":
             from . import probe
             report = probe.rehearse(args.peak_hz)

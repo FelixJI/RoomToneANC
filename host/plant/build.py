@@ -18,6 +18,14 @@ def run_cpp(main, requests="", *, reconstruct=False):
         sources.append(("/D" if os.name == "nt" else "-D") + "ROOMTONE_HOST_ECHO_STUDY")
     if not reference:
         sources.append(ROOT / "firmware/runtime/runtime.cpp")
+    return _run(sources, requests.encode("ascii"))
+
+
+def run_tracker(payload):
+    return _run([ROOT / "host/plant/track.cpp", ROOT / "dsp/tracker/tracker.cpp"], payload)
+
+
+def _run(sources, payload):
     with TemporaryDirectory() as folder:
         if os.name == "nt":
             exe = Path(folder) / "plant.exe"
@@ -27,6 +35,6 @@ def run_cpp(main, requests="", *, reconstruct=False):
             cmd = [os.getenv("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra",
                    "-Werror", "-pedantic", *sources, "-o", exe]
         subprocess.run(cmd, check=True, cwd=folder, capture_output=True, timeout=120)
-        result = subprocess.run([exe], input=requests.encode("ascii"), check=True, cwd=folder,
+        result = subprocess.run([exe], input=payload, check=True, cwd=folder,
                                 capture_output=True, timeout=120)
         return result.stdout.decode("ascii")
