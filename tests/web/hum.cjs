@@ -225,10 +225,15 @@ async function replay(browser,width) {
       assert(await page.isHidden('#zoom'));
     }
 
-    await choose(wave(t=>2*sine(88,t)+sine(93,t)));
-    assert.equal((await reading()).kind,'none');
-    assert(await page.isVisible('#spectrum path'));
-    assert.equal(await page.locator('#trend path').count(),0);
+    // At 20 Hz separation, the 100 ms power check alone misses the rival.
+    for (const [outside,inside] of [[88,93],[86,106],[114,94],[86.01,106],[113.99,94]]) {
+      await choose(wave(t=>2*sine(outside,t)+sine(inside,t)));
+      const refused = await reading();
+      assert.equal(refused.kind,'none',JSON.stringify(refused));
+      assert.deepEqual(refused.parts,Array(3).fill('无明确候选'));
+      assert(await page.isVisible('#spectrum path'));
+      assert.equal(await page.locator('#trend path').count(),0);
+    }
 
     const ok = wave(t=>sine(93,t));
     function corrupt(offset,value) {

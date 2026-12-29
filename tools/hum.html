@@ -315,6 +315,13 @@ async function spectrum(samples, rate, bits, step, ticket) {
   const floor = Math.max(4*(2**(1-bits))**2, .0002*energy/samples.length,
     16*power.slice().sort((a,b) => a-b)[Math.floor(power.length/2)]);
   const peaks = [];
+  // A one-sided maximum at the scan boundary competes for rank, but
+  // cannot be interpolated or become a target. Match the tie rule below.
+  const lastBin = power.length-1;
+  if (power[0]>1e-16 && power[0]>=power[1])
+    peaks.push({hz:86,power:power[0],hit:false});
+  if (power[lastBin]>1e-16 && power[lastBin]>power[lastBin-1])
+    peaks.push({hz:114,power:power[lastBin],hit:false});
   for (let k=1; k+1<power.length; ++k) {
     if (power[k] <= 1e-16 || power[k] <= power[k-1] || power[k] < power[k+1]) continue;
     const l = Math.log(power[k-1]+1e-28), m = Math.log(power[k]), r = Math.log(power[k+1]+1e-28);
