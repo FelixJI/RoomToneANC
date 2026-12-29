@@ -321,10 +321,11 @@ async function replay(browser,width) {
   async function comparison() {
     await page.locator('#comparison:not([hidden]), #notice[data-error=true]:not([hidden])').waitFor();
     const result = await page.evaluate(() => ({
-      labels:[...document.querySelectorAll('#comparison h3')].map(e=>e.textContent),
-      changes:[...document.querySelectorAll('#comparison strong')].map(e=>e.textContent),
+      labels:[...document.querySelectorAll('#bands h3')].map(e=>e.textContent),
+      changes:[...document.querySelectorAll('#bands strong')].map(e=>e.textContent),
       rows:[...document.querySelectorAll('#comparison tr')].slice(1).map(row=>
         [...row.querySelectorAll('td')].map(e=>e.textContent)),
+      windows:document.querySelectorAll('#trace input').length,
       visible:!document.querySelector('#comparison').hidden,
       message:document.querySelector('#notice').textContent,
       spoken:document.querySelector('#spoken').textContent,
@@ -347,6 +348,7 @@ async function replay(browser,width) {
     assert(!result.visible);
     assert.match(result.message,pattern);
     assert.deepEqual([result.rows,result.spoken],[[],'']);
+    assert.equal(result.windows,0);
   }
   changes(await comparison(),'+6.02 dB','−4.22 dB');
   await activate('[data-power="both"]');
@@ -356,6 +358,40 @@ async function replay(browser,width) {
   changes(drift,'+3.98 dB','+3.98 dB');
   assert.match(drift.warnings,/前后.*6\.02 dB/);
   assert(drift.spoken.includes(drift.warnings));
+  const cells = page.locator('#trace input');
+  const selected = () => page.locator('#trace input:checked').getAttribute('aria-label');
+  const pick = i => mobile ? cells.nth(i).tap() : cells.nth(i).press('Space');
+  async function cleared() {
+    assert.equal(await cells.count(),0);
+    assert.equal(await page.textContent('#levels4'),'');
+    assert.equal(await page.textContent('#span4'),'');
+    assert(await page.isHidden('#inspect'));
+  }
+  await activate('[data-power="mix"]');
+  const mix = await comparison();
+  changes(mix,'+6.61 dB','+2.23 dB');
+  assert.match(mix.warnings,/目标带.*中段.*5.*过弱/);
+  assert.match(mix.warnings,/宽带.*26–30 秒.*前后.*高 4\.91 dB/);
+  assert(mix.spoken.includes(mix.warnings));
+  assert.equal(await cells.count(),27);
+  assert.equal(await page.getAttribute('#fullBand','aria-pressed'),'true');
+  assert.match(await selected(),/中段.*26–30 秒.*目标.*过弱.*宽带.*FS²/);
+  assert(await page.isHidden('#inspect'));
+  const sizes = await cells.evaluateAll(inputs=>inputs.map(el=>el.getBoundingClientRect().width));
+  assert(Math.min(...sizes)>=24);
+  await activate('#focusBand');
+  assert.equal(await page.getAttribute('#focusBand','aria-pressed'),'true');
+  assert.equal(await page.locator('#trace [data-weak]').count(),5);
+  assert.equal(await page.textContent('#span4'),'中段 · 26–30 秒');
+  assert.match(await page.textContent('#levels4'),/目标.*过弱/);
+  await pick(0);
+  assert.match(await selected(),/前段.*0–4 秒.*0\.004999.*FS²/);
+  if (!mobile) {
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.textContent('#span4'),'前段 · 2–6 秒');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#trace :focus').count(),0);
+  }
   // Left has a full-scale frame only in the gap. Right clips at the very end.
   const rate = 8000, frames = rate*20;
   const long = wave((t,ch) => {
@@ -396,6 +432,7 @@ async function replay(browser,width) {
   // Move just the analysis band away. The same wide-band increase must remain.
   await page.fill('#center','93');
   assert(await page.isHidden('#comparison'));
+  await cleared();
   changes(await compare(),'暂不比较','−4.22 dB');
   await page.selectOption('#channel','1');
   assert(await page.isHidden('#comparison'));
@@ -407,6 +444,61 @@ async function replay(browser,width) {
   await activate('#powerMode');
   assert.equal(await page.inputValue('#post'),'41');
   assert(await page.isHidden('#comparison'));
+
+  // Start in power mode so the six-second slider has no previous maximum.
+  const fractions = wave((t,ch)=>sine(ch ? 93 : 100,t),{rate,channels:2,seconds:64.7});
+  await choose(fractions);
+  await page.locator('#powerForm:visible').waitFor();
+  await page.selectOption('#channel','1');
+  const times = ['0.1','21.2','44.7'];
+  const fields = ['#pre','#mid','#post','#center'];
+  for (const [i,s] of fields.entries()) await page.fill(s,[...times,'93.051'][i]);
+  const offset = fractions.indexOf('data')+8;
+  for (const [i,from,to] of [[0,.1,.1],[13,29.2,28.2],[26,60.7,58.7]]) {
+    await page.evaluate(()=>{window.reads=[];});
+    changes(await compare(),'0.00 dB','0.00 dB');
+    await pick(i);
+    assert((await selected()).includes(from+'–'+(from+4)+' 秒'));
+    await activate('#fullBand');
+    assert((await selected()).includes(from+'–'+(from+4)+' 秒'));
+    assert.equal((await chunks()).length,3);
+    await activate('#inspect');
+    if (!mobile) assert(await page.locator('#position').evaluate(el=>document.activeElement===el));
+    const viewed = await reading();
+    checkPeaks(viewed,93);
+    assert.match(viewed.spoken,/右声道/);
+    const startByte = offset+Math.round(to*rate)*4;
+    assert.deepEqual((await chunks()).slice(3),[[startByte,startByte+6*rate*4]]);
+    assert.equal(await page.textContent('#span'),to.toFixed(3)+' – '+(to+6).toFixed(3)+' 秒');
+    await activate('#powerMode');
+    await cleared();
+    for (const [j,s] of fields.entries())
+      assert.equal(await page.inputValue(s),[...times,'93.051'][j]);
+  }
+  await compare();
+  await page.evaluate(()=>{window.reads=[];});
+  await activate('[data-power="mix"]');
+  await comparison();
+  assert(await page.isHidden('#inspect') && await page.isHidden('#filebar'));
+  assert.deepEqual(await chunks(),[]);
+
+  // Leave the six-second read in flight, then return to the power form.
+  await choose(fractions);
+  await page.locator('#powerForm:visible').waitFor();
+  await page.fill('#center','100');
+  changes(await compare(),'0.00 dB','0.00 dB');
+  await page.evaluate(()=>{window.pauseRead=true;});
+  await activate('#inspect');
+  await page.locator('html[data-pending]').waitFor();
+  await activate('#powerMode');
+  await page.evaluate(async fail=>{
+    window.finishRead(fail);
+    await new Promise(requestAnimationFrame);
+  },mobile);
+  await cleared();
+  assert(await page.isHidden('#result'));
+  assert.equal(await page.textContent('#spoken'),'');
+  assert.equal(await page.getAttribute('#notice','data-error'),'false');
 
   if (!mobile) {
     const actual = async (buffer,center='93') => {
@@ -427,6 +519,39 @@ async function replay(browser,width) {
       for (const [j,bandwidth] of [2,120].entries())
         assert(Math.abs(Number(row[j])*27*rate*rate/bandwidth-1)<.0001);
     }
+    // A half-scale impulse at 5 s sees Hann weights 1/2 twice. The one at
+    // 14 s hits a single window at its peak. Check absolute units, not ratios.
+    for (const bits of [16,24]) {
+      const pulses = await actual(wave(t=>t%20===5 ? .5 : t%20===14 ? -.5 : 0,
+        {rate,bits,seconds:60}),'93.051');
+      const labels = await cells.evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')));
+      assert.equal(labels.length,27);
+      for (const [j,bw] of [2,120].entries()) {
+        const unit = bw/(3*rate*rate);
+        for (const [i,label] of labels.entries()) {
+          const k = i%9, weight = k===6 ? 1 : k===1||k===2 ? .25 : 0;
+          const match = label.match(/目标 (过弱|[.e+\d-]+).*宽带 (过弱|[.e+\d-]+)/);
+          assert(match,label);
+          if (weight) assert(Math.abs(Number(match[1+j])/(weight*unit)-1)<.0001,label);
+          else assert.equal(match[1+j],'过弱');
+        }
+        for (const row of pulses.rows.slice(0,3)) {
+          if (bits===16 && !j) assert.equal(row[j],'过弱');
+          else assert(Math.abs(Number(row[j])*6/unit-1)<.0001);
+        }
+      }
+    }
+    const transient = weak => wave(t=>{
+      if (weak && t<5) return 0;
+      if (t<20 || t>=40) return sine(93,t);
+      return sine(93,t)*(t>=28&&t<29 ? 2.6 : .5);
+    },{rate,bits:24,seconds:60});
+    const jump = await actual(transient(false));
+    assert.match(jump.warnings,/目标带.*26–30 秒/);
+    const missing = await actual(transient(true));
+    assert.match(missing.changes[0],/^\+/);
+    assert.match(missing.warnings,/前段.*过弱/);
+    assert.doesNotMatch(missing.warnings,/高 [0-9.]+ dB/);
     const floor = await actual(wave(t=>sine(140,t)*(t>=20&&t<40?2:1),
       {rate,seconds:60}));
     changes(floor,'暂不比较','−6.02 dB');
@@ -451,6 +576,7 @@ async function replay(browser,width) {
         await new Promise(requestAnimationFrame);
       },selector==='#pre');
       assert(await page.isHidden('#comparison'));
+      await cleared();
       assert.equal(await page.textContent('#spoken'),'');
       assert.equal(await page.getAttribute('#notice','data-error'),'false');
     }
