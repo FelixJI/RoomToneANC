@@ -351,6 +351,8 @@ async function replay(browser,width) {
     assert.equal(result.windows,0);
   }
   changes(await comparison(),'+6.02 dB','−4.22 dB');
+  assert.equal(await page.textContent('#span4'),'中段 · 28–32 秒');
+  assert.match(await page.innerText('#scan'),/九格均有/);
   await activate('[data-power="both"]');
   changes(await comparison(),'+6.02 dB','+5.31 dB');
   await activate('[data-power="drift"]');
@@ -365,14 +367,55 @@ async function replay(browser,width) {
     assert.equal(await cells.count(),0);
     assert.equal(await page.textContent('#levels4'),'');
     assert.equal(await page.textContent('#span4'),'');
+    assert.equal(await page.textContent('#scan'),'');
     assert(await page.isHidden('#inspect'));
   }
+  const range = page.locator('#scan input[type=range]');
+  const hold = page.locator('#scan input[type=checkbox]');
+  const scan = () => page.locator('#scan [role=status]').innerText();
+  const suggestions = page.locator('#scan button:visible');
+  const unlock = () => mobile ? hold.tap() : hold.press('Space');
+  // The steady 93 Hz line is still stronger than the short 176 Hz increase.
+  await activate('[data-power="side"]');
+  assert.equal((await comparison()).windows,27);
+  assert.equal(await page.textContent('#span4'),'中段 · 32–36 秒');
+  assert.equal(await suggestions.count(),2);
+  assert.match(await scan(),/175–177 Hz.*29\.2%.*0\.0021084.*参考线 3\.1999\de-5/s);
+  assert(!(await hold.isChecked()));
+  await activate('#scan button:first-child');
+  assert.match(await scan(),/92–94 Hz.*69\.1%/s);
+  assert(await hold.isChecked());
+  await activate('#focusBand');
+  assert.equal(await range.inputValue(),'93');
+  await activate('#scan button:nth-child(2)');
+  await pick(0);
+  assert.match(await scan(),/175–177 Hz.*0\.6%/s);
+  assert.doesNotMatch(await scan(),/参考/);
+  await unlock();
+  assert.match(await scan(),/92–94 Hz.*99\.4%/s);
+  await pick(15);
+  assert.equal(await range.inputValue(),'176');
+  if (mobile) {
+    await page.tap('#scan svg');
+    assert.match(await scan(),/139–141 Hz.*本格过弱.*参考线取底限/s);
+    assert.doesNotMatch(await scan(),/%/);
+  } else {
+    for (const [key,band] of [['Home','80–82'],['End','198–200'],['ArrowLeft','197–199']]) {
+      await range.press(key);
+      assert.equal(await range.getAttribute('aria-valuetext'),band+' Hz');
+      assert((await scan()).includes(band));
+    }
+  }
+  assert(await hold.isChecked());
   await activate('[data-power="mix"]');
   const mix = await comparison();
   changes(mix,'+6.61 dB','+2.23 dB');
   assert.match(mix.warnings,/目标带.*中段.*5.*过弱/);
   assert.match(mix.warnings,/宽带.*26–30 秒.*前后.*高 4\.91 dB/);
   assert(mix.spoken.includes(mix.warnings));
+  assert.equal(await suggestions.count(),1);
+  assert(!(await hold.isChecked()));
+  assert.match(await scan(),/175–177 Hz.*92\.0%/s);
   assert.equal(await cells.count(),27);
   assert.equal(await page.getAttribute('#fullBand','aria-pressed'),'true');
   assert.match(await selected(),/中段.*26–30 秒.*目标.*过弱.*宽带.*FS²/);
@@ -421,6 +464,12 @@ async function replay(browser,width) {
   changes(local,'+6.02 dB','−4.22 dB');
   assert.match(local.spoken,/左声道.*99\.6 Hz.*升高/);
   assert.match(local.spoken,/不能据此判断降噪/);
+  assert.match(await scan(),/139–141 Hz.*91\.1%/s);
+  await range.press('ArrowLeft');
+  await pick(23);
+  assert.equal(await range.inputValue(),'139');
+  await unlock();
+  assert.match(await scan(),/99–101 Hz/);
   assert.deepEqual(await chunks(),[0,21,41].map(t=>[start+t*rate*6,start+(t*rate+frames)*6]));
   assert.equal(local.rows.length,4);
   const expected = [[.005,.0053125],[.00125,.01405],[.005,.0053125],[.005,.0053125]];
@@ -526,6 +575,22 @@ async function replay(browser,width) {
         {rate,bits,seconds:60}),'93.051');
       const labels = await cells.evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')));
       assert.equal(labels.length,27);
+      // A half-scale impulse has flat power density. 2 Hz is 1/60 of the wide band.
+      await pick(15);
+      assert.match(await scan(),/1\.7%/);
+      await range.press('End');
+      const value = (await scan()).match(/本格 ([.e+\d-]+) FS²/);
+      assert(value && Math.abs(Number(value[1])*3*rate*rate/2-1)<.0001);
+      await activate('#scan summary');
+      assert.match(await page.innerText('#scan details'),/上限 .* FS²/);
+      await pick(9);
+      assert(await range.isHidden());
+      assert.doesNotMatch(await page.innerText('#scan'),/FS²/);
+      assert.equal(await suggestions.count(),0);
+      assert.equal(await page.textContent('#scan [role=status]'),'');
+      await pick(15);
+      assert.equal(await range.inputValue(),'199');
+      assert.match(await page.innerText('#scan details'),/上限 .* FS²/);
       for (const [j,bw] of [2,120].entries()) {
         const unit = bw/(3*rate*rate);
         for (const [i,label] of labels.entries()) {
@@ -552,6 +617,9 @@ async function replay(browser,width) {
     assert.match(missing.changes[0],/^\+/);
     assert.match(missing.warnings,/前段.*过弱/);
     assert.doesNotMatch(missing.warnings,/高 [0-9.]+ dB/);
+    await pick(12);
+    assert.match(await page.innerText('#scan'),/过弱，暂不比较/);
+    assert.doesNotMatch(await scan(),/参考线/);
     const floor = await actual(wave(t=>sine(140,t)*(t>=20&&t<40?2:1),
       {rate,seconds:60}));
     changes(floor,'暂不比较','−6.02 dB');
@@ -559,6 +627,13 @@ async function replay(browser,width) {
     const silence = await actual(wave(t=>t<40?0:.02,{rate,seconds:60}));
     changes(silence,'暂不比较','暂不比较');
     assert.doesNotMatch(JSON.stringify(silence),/NaN|Infinity/);
+    assert(await range.isHidden());
+    assert.doesNotMatch(await page.innerText('#scan'),/Hz|FS²|%|NaN|Infinity/);
+    // One code step produces a non-zero spectrum, with no readable band.
+    await actual(wave(t=>t===30 ? 1/32768 : 0,{rate,seconds:60}));
+    await activate('#scan summary');
+    assert(await range.isHidden());
+    assert.doesNotMatch(await page.innerText('#scan'),/FS²|NaN|Infinity/);
     // If folded to 8 kHz without filtering, this strong tone would land at 93 Hz.
     const high = await actual(wave(t=>sine(7907,t),{rate:16000,bits:24,seconds:60}));
     changes(high,'暂不比较','暂不比较');
@@ -566,6 +641,37 @@ async function replay(browser,width) {
     assert.match(edge.warnings,/边缘/);
     assert.equal(edge.changes[1],'0.00 dB');
     assert(Math.abs(parseFloat(edge.changes[0])-5.92)<.06);
+    assert.match(await page.innerText('#scan'),/未达到提示门槛/);
+    // A one-Hz move alone clears the same-band threshold. Include both neighbours.
+    for (const offset of [-1,1]) {
+      await actual(wave(t=>sine(t>=20&&t<40 ? 93+offset : 93,t),{rate,seconds:60}));
+      assert.match(await page.innerText('#scan'),/未达到提示门槛/);
+      assert.equal(await range.inputValue(),String(93+offset));
+    }
+    // A larger absolute burst in a louder window falls short of its own 10% gate.
+    await actual(wave(t=>{
+      const amp = t<28 || t>=40 ? .3 : t<32 ? .2+.1*Math.cos(Math.PI*(t-28)/4) : .1;
+      return amp*Math.sin(2*Math.PI*93*t) +
+        (t>=20 && t<24 ? .08*Math.sin(2*Math.PI*176*t) :
+         t>=36 && t<40 ? .06*Math.sin(2*Math.PI*140*t) : 0);
+    },{rate,bits:24,seconds:60}));
+    assert.equal(await page.textContent('#span4'),'中段 · 36–40 秒');
+    assert.match(await scan(),/139–141 Hz.*26\.5%/s);
+    assert.match(await page.innerText('#scan'),/达到提示门槛.*增量最大/);
+    await pick(9);
+    assert.equal(await suggestions.count(),1);
+    assert.match(await page.innerText('#scan'),/未达到提示门槛/);
+    await range.press('End');
+    for (let i=199; i>176; --i) await range.press('ArrowLeft');
+    assert.match(await scan(),/175–177 Hz.*6\.6%/s);
+    // These bursts lie just outside the range. The window still leaks into it.
+    for (const f of [79.95,200.05]) {
+      await actual(wave(t=>sine(93,t)+(t>=33.4 && t<34.6 ? 1.5*sine(f,t) : 0),
+        {rate,bits:24,seconds:60}));
+      assert.equal(await page.textContent('#span4'),'中段 · 32–36 秒');
+      assert.match(await scan(),/边界.*漏入/);
+      assert.equal(await range.inputValue(),f<80?'81':'199');
+    }
     for (const [selector,value] of [['#center','110'],['#pre','0.1']]) {
       await page.evaluate(()=>{window.pauseRead=true;});
       await activate('#compare');
@@ -582,6 +688,7 @@ async function replay(browser,width) {
     }
   }
   await activate('#clear');
+  await cleared();
   assert.equal(await page.textContent('#spoken'),'');
   await activate('#toneMode');
   checkPeaks(await reading(),93,94);

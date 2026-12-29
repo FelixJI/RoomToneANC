@@ -167,7 +167,7 @@ tbody tr:last-child td {background: none}
   #comparison {padding: .9rem}
   #bands {gap: .45rem}
   #powerExamples {display: grid; grid-template-columns: repeat(2,minmax(0,1fr))}
-  #powerExamples span {grid-column: 1/-1}
+  #powerExamples span,#powerExamples button:last-child {grid-column: 1/-1}
   tbody small {display: block; font-size: inherit}
   #powerIntro h1 {text-wrap: balance}
   #bands div {padding: .7rem}
@@ -200,6 +200,47 @@ tbody tr:last-child td {background: none}
   #spectrum {height: 185px}
   #trend {height: 110px}
 }
+#scan {border-top:1px solid #416263; padding-top:1rem; margin-top:.9rem}
+#levels4 {display:flex; flex-wrap:wrap; column-gap:1.2rem}
+#levels4 span,#scan .axis span {color:inherit; font-size:inherit}
+#scan .scanHead button {display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:.1rem .5rem}
+#scan .scanHead button span {color:inherit}
+#scan .scanHead button b {white-space:nowrap}
+#scan .scanHead,#scan .scanHead div,#scan .axis {
+  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:.45rem;
+}
+#scan .scanHead {margin-bottom:.4rem}
+#scan .axis {margin-top:0; font-size:.8rem}
+#scan svg {width:calc(100% - 16px); margin:.65rem 8px 0; height:110px; cursor:crosshair; display:block; overflow:visible;
+  background:linear-gradient(180deg,#264c4b .5px,transparent 1px) 0 0/100% 50%; border-bottom:1px solid #3b6663}
+#scan input {accent-color:#ffc376}
+#scan input[type=range] {width:100%}
+#scan input[type=checkbox] {width:18px; height:18px; margin:0}
+#scan label {display:inline-flex; align-items:center; min-height:44px; gap:.45rem; font-size:.92rem; cursor:pointer}
+#scan input:focus-visible {outline-color:white}
+#scan polyline, #scan line {vector-effect:non-scaling-stroke; fill:none; stroke:#78e3c2; stroke-width:2.4; stroke-linejoin:round}
+#scan .cap {stroke:#c7dcda; stroke-width:1.8; stroke-dasharray:5 4}
+#scan line {stroke:#ffc376; stroke-width:2}
+#scan [role=status] {display:flex; flex-wrap:wrap; gap:.2rem 1.25rem; margin:.7rem 0 .4rem; align-items:baseline}
+#scan [role=status] strong {color:#ffd295; font-size:1.06rem}
+#scan [role=status] span {color:inherit; font-size:.92rem; white-space:nowrap}
+#scan [role=status] small {color:#ffd295; font-size:.92rem}
+#scan details {font-size:.88rem; max-width:88ch; color:#cee7de}
+#scan summary {color:#d6ede2; padding:.6rem 0 .35rem; font-weight:bold}
+@media (max-width: 600px) {
+  #scan .scanHead div {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%}
+  #scan .scanHead div.single {grid-template-columns:1fr}
+  #scan .scanHead div:not(.single) button {height:100%; flex-direction:column}
+  #scan .scanHead button {font-size:.86rem; padding:.4rem .25rem}
+  #scan [role=status] {column-gap:.65rem}
+  #scan svg {height:90px}
+}
+@media (forced-colors: active) {
+  #scan svg {forced-color-adjust:none; background:Canvas; border-color:CanvasText}
+  #scan polyline {stroke:CanvasText}
+  #scan .cap {stroke:LinkText}
+  #scan line {stroke:Highlight}
+}
 </style>
 </head>
 <body>
@@ -219,7 +260,7 @@ tbody tr:last-child td {background: none}
     </div>
     <div id="powerIntro" hidden>
       <h1>嗡声和低频都降了吗？</h1>
-      <p>同一声道各取 20 秒。比较中段和前后两段的平均功率。</p>
+      <p>同一声道各取 20 秒。比较平均功率，选一格看哪段频率突然变强。</p>
     </div>
     <input type="file" id="file" accept=".wav,audio/wav" hidden>
     <button id="choose"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11ZM3 11h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>选择本机 WAV</button>
@@ -237,6 +278,7 @@ tbody tr:last-child td {background: none}
     <button data-power="both">两带都降低</button>
     <button data-power="drift">前后不同</button>
     <button data-power="mix">段内起伏</button>
+    <button data-power="side">伴音突增</button>
   </div>
   <section id="filebar" aria-label="片段和声道" hidden>
     <div class="fileline">
@@ -281,7 +323,7 @@ tbody tr:last-child td {background: none}
           <button id="fullBand" aria-pressed="true">80–200 Hz</button>
         </div>
       </header>
-      <p class="key">选一格查看两带功率。每格 4 秒，每 2 秒取一格。斜纹表示过弱。三段共用线性标尺。</p>
+      <p class="key">选一格查看两带功率及突出的频段。每格 4 秒，每 2 秒取一格。斜纹表示过弱。三段共用线性标尺。</p>
       <p class="key" id="scale4"></p>
       <div id="trace" role="radiogroup" aria-label="选择四秒窗口"></div>
       <aside>
@@ -292,6 +334,7 @@ tbody tr:last-child td {background: none}
         </div>
         <button id="inspect" hidden>定位到六秒频谱</button>
       </aside>
+      <section id="scan" aria-label="查看当前四秒内的频段"></section>
     </section>
   </section>
   <section id="result" aria-label="六秒分析" hidden>
@@ -599,17 +642,20 @@ const byId = id => document.getElementById(id);
 const hz = x => x.toFixed(2)+' Hz';
 let displayed = null, zoomed = false;
 
+function vector(parent,kind,attrs,label) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg',kind);
+  for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+  if (label!==undefined) node.textContent = label;
+  parent.append(node);
+  return node;
+}
+
 function plot(svg, values, marks, frequency) {
   const width = svg.clientWidth, height = svg.clientHeight;
   if (!width || !height) return;
   svg.replaceChildren();
   svg.setAttribute('viewBox','0 0 '+width+' '+height);
-  function add(kind, attrs, label) {
-    const node = document.createElementNS('http://www.w3.org/2000/svg',kind);
-    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
-    if (label !== undefined) node.textContent = label;
-    svg.append(node);
-  }
+  const add = vector.bind(null,svg);
   function text(x,y,label,anchor='middle',color='#c7dcda') {
     add('text',{x,y,'text-anchor':anchor,fill:color,'font-size':12},label);
   }
@@ -773,7 +819,7 @@ function integrate(bins,step,low,high) {
 async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
   const step = rate/real.length, bins = new Float64Array(Math.ceil(200.25/step)+1);
   const current = new Float64Array(bins.length);
-  const bands = [[center-1,center+1],[80,200]], windows = [[],[]];
+  const bands = [[center-1,center+1],[80,200]], windows = [[],[]], slices = [];
   let energy = 0;
   for (const x of samples) energy += x*x;
   // Treat tiny leakage and near-quantization power as unreadable, never silence.
@@ -799,6 +845,12 @@ async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
       current[k] = 9*contribution;  // Before averaging, with no second transform.
     }
     const local = limit(sum/taper.length);
+    // The 119 overlapping bands share the original four-second spectrum.
+    // Store power only. The first centre is 81 Hz, the last is 199 Hz.
+    slices.push({
+      floor:local,
+      values:Array.from({length:119},(_,i)=>integrate(current,step,80+i,82+i))
+    });
     bands.forEach(([low,high],j)=>{
       const value = integrate(current,step,low,high);
       windows[j].push(value<=local ? null : value);
@@ -806,11 +858,12 @@ async function power20(samples, bits, center, {rate,taper,real,imag}, ticket) {
     await new Promise(resolve=>setTimeout(resolve,0));
     if (ticket !== revision) throw new Error();
   }
-  return bands.map(([low,high],j)=>{
+  const powers = bands.map(([low,high],j)=>{
     const value = integrate(bins,step,low,high);
     const edge = [low,high].some(f=>integrate(bins,step,f-.25,f+.25)>.4*value);
     return {value,weak:value<=floor,edge:value>floor && edge,windows:windows[j]};
   });
+  return {powers,slices};
 }
 
 function powerExample(name, index, rate) {
@@ -820,7 +873,10 @@ function powerExample(name, index, rate) {
   const fan = drift ? 0 : (name==='rise' && middle ? .16 : .025);
   for (let i=0; i<samples.length; ++i) {
     const t = 2*Math.PI*i/rate;
-    if (name==='mix') {
+    if (name==='side') {
+      const burst = middle && i/rate>=13.4 && i/rate<14.6;
+      samples[i] = .1*Math.cos(93*t+.25)+(burst ? .08 : .008)*Math.cos(176*t+.57);
+    } else if (name==='mix') {
       const time = 20*index+i/rate;
       const level = time>=23 && time<37 ? 0 : .1;
       const other = time>=28 && time<29 ? .26 : .008;
@@ -911,11 +967,183 @@ function windowNotes(band,j,falls,times,warnings) {
   return choice;
 }
 
-function renderWindows(rows,times,choice) {
+function bandComparison(slices,wide) {
+  const outer = slices.filter((_,i)=>i<9 || i>=18);
+  if (wide.some((w,i)=>w===null && (i<9 || i>=18))) return {cap:null};
+  // Use whole-band powers, never piecewise maxima of single FFT bins.
+  // A weak reading contributes its floor, not zero. Taking the maximum
+  // also over adjacent centres reduces responses to small pitch shifts.
+  const floor = Math.max(...outer.map(s=>s.floor));
+  const high = outer[0].values.map((_,k)=>Math.max(...outer.map(s=>s.values[k])));
+  const cap = high.map((v,k)=>Math.max(floor,v,high[k-1]??v,high[k+1]??v));
+  return {cap,floor};
+}
+
+function bandPicks(slice,wide,reference) {
+  let strongest = -1, increase = -1;
+  if (wide===null) return {strongest,increase};
+  let max = slice.floor, best = Math.max(slice.floor,.1*wide);
+  for (const [k,p] of slice.values.entries()) {
+    if (p>max) {
+      strongest = k;
+      max = p;
+    }
+    if (reference && p-reference[k]>best) {
+      increase = k;
+      best = p-reference[k];
+    }
+  }
+  return {strongest,increase};
+}
+
+function scanBands(slices,wide) {
+  const {cap,floor} = bandComparison(slices,wide);
+  const picks = slices.map((s,i)=>bandPicks(s,wide[i],i>=9 && i<18 ? cap : null));
+  // Prefer the original window warning. Otherwise show a change even when
+  // the twenty-second average moved little or the strongest tone stayed put.
+  let focus = 13, largest = 0;
+  for (let i=9; i<18; ++i) {
+    const k = picks[i].increase;
+    if (k<0) continue;
+    // Break ties at display precision towards the middle. Tiny roundoff
+    // on a constant tone must not single out the first or last window.
+    const diff = Number((slices[i].values[k]-cap[k]).toPrecision(6));
+    if (diff>largest || (diff===largest && Math.abs(i-13)<Math.abs(focus-13))) {
+      largest = diff;
+      focus = i;
+    }
+  }
+  return {slices,wide,cap,floor,picks,focus};
+}
+
+function rangeInspector({slices,wide,cap,floor,picks,focus}) {
+  const panel = byId('scan');
+  const wrap = add(panel,'div','');
+  wrap.className = 'scanHead';
+  add(wrap,'h3','这 4 秒里，哪些频段突出？');
+  const buttons = add(wrap,'div','');
+  const peak = add(buttons,'button',''), rise = add(buttons,'button','');
+  const status = add(panel,'p','');
+  status.className = 'key';
+  const body = add(panel,'div','');
+  const graph = vector(body,'svg',{viewBox:'0 0 118 100',preserveAspectRatio:'none','aria-hidden':true});
+  const slider = add(body,'input','');
+  slider.type = 'range';
+  slider.min = 81;
+  slider.max = 199;
+  slider.setAttribute('aria-label','查看两赫兹范围，中心频率，单位赫兹');
+  const labels = add(body,'div','');
+  labels.className = 'axis key';
+  for (const text of ['81 Hz','140 Hz','199 Hz']) add(labels,'span',text);
+  const reading = add(body,'div','');
+  reading.setAttribute('role','status');
+  const guide = add(body,'label','');
+  const hold = add(guide,'input','');
+  hold.type = 'checkbox';
+  guide.append('换格时固定频段');
+  add(body,'p','点图或拖动可选 2 Hz 范围。手选后自动固定，取消勾选可跟随每格提示。频段相互重叠，不能相加，也无法确定声源。').className = 'key';
+  const explain = add(panel,'details','');
+  add(explain,'summary','参考线和提示怎么算？');
+  add(explain,'p','对选中的中段窗口，比较前后 18 格的同一频段和两旁各移 1 Hz 的频段，取其中最高功率作为参考线。靠近 80 或 200 Hz 时只用范围内的频段。过弱的频段用该格可读底限代替。任一前后格的宽带读数过弱时不画参考线。');
+  add(explain,'p','只标出超出最多且差值同时高于本格可读底限和本格宽带功率 10% 的频段。有过弱或突增警示时优先定位到警示格。其余仅比较中段九格里各自达到提示门槛的频段，先看增量最大的一格。按六位有效数字比较，并列时选靠中间的一格。前后片段中短暂的强声会抬高参考线。频移、同一声音变强或边界外的强声漏入都可能触发提示。');
+  function setLabel(button,action,k) {
+    button.replaceChildren();
+    add(button,'span',action);
+    add(button,'b',name(k));
+  }
+  const name = k=>(80+k)+'–'+(82+k)+' Hz';
+  // Only windows with a visible curve may set its shared vertical scale.
+  const maxima = picks.map(({strongest:k},i)=>k<0 ? 0 : slices[i].values[k]);
+  const scale = Math.max(...maxima,...(cap||[]));
+  const axis = add(explain,'p','');
+
+  return index=>{
+    const s=slices[index], w=wide[index], mid=index>=9 && index<18;
+    const ref = mid ? cap : null;
+    const {strongest,increase} = picks[index];
+    body.hidden = peak.hidden = strongest<0;
+    rise.hidden = increase<0 || increase===strongest;
+    buttons.classList.toggle('single',rise.hidden);
+    slider.disabled = hold.disabled = strongest<0;
+    if (strongest<0) {
+      peak.onclick = rise.onclick = slider.oninput = graph.onclick = hold.onchange = null;
+      peak.removeAttribute('aria-pressed');
+      rise.removeAttribute('aria-pressed');
+      slider.removeAttribute('aria-valuetext');
+      peak.replaceChildren();
+      rise.replaceChildren();
+      status.textContent = w===null?'本格宽带功率过弱。':'本格的各两赫兹频段都过弱。';
+      reading.textContent = '';
+      axis.textContent = '';
+      graph.replaceChildren();
+      return;
+    }
+    axis.textContent = '横轴为频段中心，纵轴为线性功率，上限 '+formatPower(scale)+' FS²，切换时间格时不变。过弱的频段只保留曲线，不报本格数值。';
+    setLabel(peak,increase===strongest?'最强且超出最多':'本格最强',strongest);
+    if (!rise.hidden) setLabel(rise,'超出参考线最多',increase);
+    else rise.replaceChildren();
+    let note = '选中段的一格可与前后比较。';
+    if (mid) note = '前后格有宽带过弱，暂不比较。';
+    if (ref) {
+      note = '虚线为前后参考线。';
+      if (increase<0) note += '各频段的增量均未达到提示门槛。';
+      else if (picks.slice(9,18).every(p=>p.increase>=0)) note += '中段九格均有频段超过提示门槛。';
+      else if (index===focus) note += '在中段达到提示门槛的频段中，本格增量最大。';
+    }
+    status.textContent = '实线为本格功率。'+note;
+    const path = v=>v.map((p,i)=>i+','+(97-94*p/scale).toFixed(3)).join(' ');
+    graph.replaceChildren();
+    if (ref) vector(graph,'polyline',{class:'cap',points:path(ref)});
+    vector(graph,'polyline',{class:'cur',points:path(s.values)});
+    const marker = vector(graph,'line',{y1:0,y2:100});
+    function select(k) {
+      slider.value = k+81;
+      slider.setAttribute('aria-valuetext',name(k));
+      marker.setAttribute('x1',k);
+      marker.setAttribute('x2',k);
+      const value=s.values[k];
+      peak.setAttribute('aria-pressed',k===strongest);
+      rise.setAttribute('aria-pressed',!rise.hidden && k===increase);
+      reading.replaceChildren();
+      add(reading,'strong',name(k));
+      if (value<=s.floor) add(reading,'span','本格过弱');
+      else {
+        const share = 100*value/w;
+        add(reading,'span','占本格宽带 '+(share<.1?'不足 0.1':share.toFixed(1))+'%');
+        add(reading,'span','本格 '+formatPower(value)+' FS²');
+      }
+      if (ref) {
+        const label = ref[k]===floor ? '参考线取底限 ' : '参考线 ';
+        add(reading,'span',label+formatPower(ref[k])+' FS²');
+      }
+      if (k===0 || k===118)
+        add(reading,'small','靠近 '+(k?200:80)+' Hz 边界，范围外的强声也可能漏入。');
+    }
+    const suggested = increase>=0 ? increase : strongest;
+    function pin(k) {
+      hold.checked = true;
+      select(k);
+    }
+    hold.onchange = ()=>{if (!hold.checked) select(suggested)};
+    peak.onclick = ()=>pin(strongest);
+    rise.onclick = rise.hidden ? null : ()=>pin(increase);
+    slider.oninput = ()=>pin(slider.valueAsNumber-81);
+    graph.onclick = e=>{
+      const r=graph.getBoundingClientRect();
+      slider.value = 81+Math.round(118*(e.clientX-r.left)/r.width);
+      slider.oninput();
+    };
+    select(hold.checked ? slider.valueAsNumber-81 : suggested);
+  };
+}
+
+function renderWindows(rows,times,choice,slices) {
+  const scan = scanBands(slices,rows.flatMap(row=>row[1].windows));
+  const selectWindow = rangeInspector(scan);
   const jump = byId('inspect'), trace = byId('trace');
   const controls = [byId('focusBand'),byId('fullBand')];
   const units = value=>formatPower(value)+(value===null ? '' : ' FS²');
-  let selected = choice.index;
+  let selected = choice?.index ?? scan.focus;
   jump.hidden = byId('rangeHint').hidden = !currentFile;
   function draw(j) {
     controls.forEach((button,b)=>button.setAttribute('aria-pressed',b===j));
@@ -937,18 +1165,21 @@ function renderWindows(rows,times,choice) {
       windows.forEach((value,k)=>{
         const index = 9*i+k;
         const at = segment[i]+' · '+timeSpan(times[i]+2*k,4)+' 秒';
-        const levels = '目标 '+units(rows[i][0].windows[k])+' · 宽带 '+units(rows[i][1].windows[k]);
+        const levels = ['目标 '+units(rows[i][0].windows[k]),'宽带 '+units(rows[i][1].windows[k])];
         const cell = document.createElement('input');
         cell.type = 'radio';
         cell.name = 'window4';
-        cell.setAttribute('aria-label',at+'，'+levels);
+        cell.setAttribute('aria-label',at+'，'+levels.join('，'));
         if (value===null) cell.dataset.weak = '';
         else cell.style.setProperty('--level',100*value/scale+'%');
         series.append(cell);
         cell.onchange = ()=>{
           selected = index;
           byId('span4').textContent = at;
-          byId('levels4').textContent = levels;
+          const line = byId('levels4');
+          line.replaceChildren();
+          for (const level of levels) add(line,'span',level);
+          selectWindow(index);
           if (currentFile) {
             // Keep the six seconds inside this segment even at either end.
             const ticks = Math.round(times[i]*10)+10*Math.max(0,Math.min(14,2*k-1));
@@ -963,10 +1194,11 @@ function renderWindows(rows,times,choice) {
     });
   }
   controls.forEach((button,j)=>button.onclick = ()=>draw(j));
-  draw(choice.band);
+  draw(choice?.band ?? 1);
 }
 
-function renderPower(source, center, times, rows) {
+function renderPower(source, center, times, segments) {
+  const rows = segments.map(({powers})=>powers);
   const labels = [center+' Hz ±1 Hz','80–200 Hz'];
   let choice;
   const warnings = [], summary = [], powers = [[],[],[],[]];
@@ -1020,7 +1252,7 @@ function renderPower(source, center, times, rows) {
       cell.style.setProperty('--width',(value ? 100*value/maxPower : 0)+'%');
     }
   });
-  renderWindows(rows,times,choice || {band:1,index:13});
+  renderWindows(rows,times,choice,segments.flatMap(s=>s.slices));
   byId('warnings').textContent = warnings.join('');
   byId('warnings').hidden = !warnings.length;
   byId('notice').textContent = '';
@@ -1038,7 +1270,7 @@ let currentFile = null, opening = null, powerMode = false;
 function notice(message, failed=false) {
   displayed = null;
   byId('comparison').hidden = true;
-  for (const id of ['bands','powers','powerSource','warnings','scale4','trace','span4','levels4'])
+  for (const id of ['bands','powers','powerSource','warnings','scale4','trace','span4','levels4','scan'])
     byId(id).replaceChildren();
   byId('inspect').hidden = byId('rangeHint').hidden = true;
   for (const id of ['focusBand','fullBand','inspect']) byId(id).onclick = null;
