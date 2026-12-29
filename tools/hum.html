@@ -1052,8 +1052,10 @@ function rangeInspector({slices,wide,cap,floor,picks,focus}) {
     add(button,'b',name(k));
   }
   const name = k=>(80+k)+'–'+(82+k)+' Hz';
-  const scale = Math.max(...slices.map(s=>Math.max(...s.values)),...(cap||[]));
-  if (scale>0) add(explain,'p','横轴为频段中心，纵轴为线性功率，上限 '+formatPower(scale)+' FS²，切换时间格时不变。过弱的频段只保留曲线，不报本格数值。');
+  // Only windows with a visible curve may set its shared vertical scale.
+  const maxima = picks.map(({strongest:k},i)=>k<0 ? 0 : slices[i].values[k]);
+  const scale = Math.max(...maxima,...(cap||[]));
+  const axis = add(explain,'p','');
 
   return index=>{
     const s=slices[index], w=wide[index], mid=index>=9 && index<18;
@@ -1072,9 +1074,11 @@ function rangeInspector({slices,wide,cap,floor,picks,focus}) {
       rise.replaceChildren();
       status.textContent = w===null?'本格宽带功率过弱。':'本格的各两赫兹频段都过弱。';
       reading.textContent = '';
+      axis.textContent = '';
       graph.replaceChildren();
       return;
     }
+    axis.textContent = '横轴为频段中心，纵轴为线性功率，上限 '+formatPower(scale)+' FS²，切换时间格时不变。过弱的频段只保留曲线，不报本格数值。';
     setLabel(peak,increase===strongest?'最强且超出最多':'本格最强',strongest);
     if (!rise.hidden) setLabel(rise,'超出参考线最多',increase);
     else rise.replaceChildren();

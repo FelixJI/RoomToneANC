@@ -581,12 +581,16 @@ async function replay(browser,width) {
       await range.press('End');
       const value = (await scan()).match(/本格 ([.e+\d-]+) FS²/);
       assert(value && Math.abs(Number(value[1])*3*rate*rate/2-1)<.0001);
+      await activate('#scan summary');
+      assert.match(await page.innerText('#scan details'),/上限 .* FS²/);
       await pick(9);
       assert(await range.isHidden());
+      assert.doesNotMatch(await page.innerText('#scan'),/FS²/);
       assert.equal(await suggestions.count(),0);
       assert.equal(await page.textContent('#scan [role=status]'),'');
       await pick(15);
       assert.equal(await range.inputValue(),'199');
+      assert.match(await page.innerText('#scan details'),/上限 .* FS²/);
       for (const [j,bw] of [2,120].entries()) {
         const unit = bw/(3*rate*rate);
         for (const [i,label] of labels.entries()) {
@@ -625,6 +629,11 @@ async function replay(browser,width) {
     assert.doesNotMatch(JSON.stringify(silence),/NaN|Infinity/);
     assert(await range.isHidden());
     assert.doesNotMatch(await page.innerText('#scan'),/Hz|FS²|%|NaN|Infinity/);
+    // One code step produces a non-zero spectrum, with no readable band.
+    await actual(wave(t=>t===30 ? 1/32768 : 0,{rate,seconds:60}));
+    await activate('#scan summary');
+    assert(await range.isHidden());
+    assert.doesNotMatch(await page.innerText('#scan'),/FS²|NaN|Infinity/);
     // If folded to 8 kHz without filtering, this strong tone would land at 93 Hz.
     const high = await actual(wave(t=>sine(7907,t),{rate:16000,bits:24,seconds:60}));
     changes(high,'暂不比较','暂不比较');
