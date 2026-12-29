@@ -49,6 +49,7 @@ private:
         double mean() const { return total / bins; }
         double trend_power() const;
         bool moving(double jitter) const;
+        bool steady_half_seconds() const;
         bool flat() const;
     };
 
