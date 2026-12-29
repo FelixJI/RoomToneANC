@@ -31,7 +31,7 @@ def _commands(side, changes):
     return active
 
 
-def _bounds(sides, active, split, enabled, drive=None):
+def _bounds(sides, active, split, enabled, drives):
     """Largest possible levels under slew, silence and a shared prefix."""
     first = sides[0]["first_control_block"]
     last_block = max(map(len, active))
@@ -40,7 +40,7 @@ def _bounds(sides, active, split, enabled, drive=None):
         if side["peak_command"] > sides[1-i]["peak_command"] and not any(active[i][split:]):
             raise ValueError
     levels = []
-    for side, state in zip(sides, active):
+    for side, state, drive in zip(sides, active, drives):
         # Each proposal changes by at most SLEW. A later return to
         # zero bounds the preceding commands too. A fault just ends the run.
         v = [side["peak_command"] if state[k] else 0. for k in reports if k < len(state)]
@@ -51,11 +51,14 @@ def _bounds(sides, active, split, enabled, drive=None):
         for i in range(len(v)-2, -1, -1):
             v[i] = min(v[i], v[i+1]+SLEW)
         levels.append(v)
+    # Each trace constrains its own run. Intersect only the common
+    # reports, then verify the observed magnitudes against that result
+    # even when the other run stopped before it could return a trace.
     for i, (x, y) in enumerate(zip(*levels)):
         if reports[i] >= split:
             break
         levels[0][i] = levels[1][i] = min(x, y)
-    for side, v in zip(sides, levels):
+    for side, v, drive in zip(sides, levels, drives):
         # The initial report may be partial. The timed ramp cannot
         # advance faster than 0.25 in 250 blocks.
         last = 0.
@@ -257,7 +260,7 @@ def validate(row, changes, fields):
         raise ValueError
     drive = _drive(row, fields, a) if requires else None
     if first:
-        _bounds(sides, (a, b), split, enabled, drive)
+        _bounds(sides, (a, b), split, enabled, (drive, drive))
     return (a, b), drive
 
 
@@ -307,5 +310,5 @@ def check_scenarios(records):
                     if any(x[k] != y[k] for k in ("blocks", "reason", "peak_command", "control_blocks")):
                         raise ValueError
                 elif x["first_control_block"] and x["first_control_block"] <= event:
-                    _bounds((x, y), (a, b), event+1, enabled)
+                    _bounds((x, y), (a, b), event+1, enabled, (drive, previous))
         group.append((row, active, drive))

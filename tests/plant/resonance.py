@@ -590,16 +590,42 @@ class InvalidReply(unittest.TestCase):
         later = "mismatch 1189 1177 12 .008 -"
         self.pair_commands(later, later, decision="incomplete 0")
 
-    def test_calibration_and_listening_precede_their_boundary_blocks(self):
-        def compare(records):
-            trials, replies = [], []
-            for trial, frozen, candidate in records:
-                trials.append(trial)
-                replies.extend([frozen.split(), candidate.split()])
-            with patch.object(ramp, "_trials", return_value=trials), \
-                    patch.object(resonance, "_run", return_value=iter(replies)):
-                return ramp.compare("93")
+    @staticmethod
+    def compare_replies(records):
+        trials, replies = [], []
+        for trial, frozen, candidate in records:
+            trials.append(trial)
+            replies.extend([frozen.split(), candidate.split()])
+        with patch.object(ramp, "_trials", return_value=trials), \
+                patch.object(resonance, "_run", return_value=iter(replies)):
+            return ramp.compare("93")
 
+    def test_event_peak_respects_observed_commands_before_the_event(self):
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        steady, event = ("steady", plan, 16, 0), ("startup", plan[:-1] + (1,), 8, 0)
+        fit = " supported 150 -1 20 20"
+
+        def compare(reverse, peak, commands, interrupted_peak):
+            a = f"1 1164 inactive 0 lost_lock 1614 1177 437 {peak} -" + fit
+            b = f"1 1164 inactive 0 source_lost 1292 1177 115 {interrupted_peak} -" + fit
+            records = [(steady, a, a.replace("inactive", "trend:93,1,1.2e-6:" + commands)),
+                       (event, b, b.replace("inactive", "incomplete"))]
+            self.compare_replies(records[::-1] if reverse else records)
+
+        # The last command before a stop at 1292 was proposed for block
+        # 1289 (the event block); the next report at 1302 is independent.
+        constant = "1701,.00025,0"
+        change = "1701,.00001,0:"
+        for reverse in (True, False):
+            compare(reverse, ".00025", constant, ".00025")
+            compare(reverse, ".0004", change + "17701,.0004,0", ".00001")
+            for peak, commands, reported in ((".00025", constant, ".00001"),
+                                             (".0004", change + "16037,.0004,0", ".00001"),
+                                             (".0004", change + "17701,.0004,0", ".00025")):
+                with self.subTest(reverse=reverse, commands=commands), self.assertRaises(bench.Refused):
+                    compare(reverse, peak, commands, reported)
+
+    def test_calibration_and_listening_precede_their_boundary_blocks(self):
         pure, quiet = list(ramp._trials("93.000", False))[:2]
         reject = "0 0 inactive 0 weak_path 110 0 0 0 - incomplete 0 0 0 0"
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
@@ -607,8 +633,8 @@ class InvalidReply(unittest.TestCase):
         row = "1 1289 inactive 0 lost_lock 1302 0 0 0 - supported 150 -1 20 20"
         unstable = row.replace("inactive", "unstable")
         waiting = row.replace("inactive", "incomplete")
-        compare([(pure, reject, reject), (quiet, reject, reject)])
-        compare([(steady, row, unstable), (event, row, unstable)])
+        self.compare_replies([(pure, reject, reject), (quiet, reject, reject)])
+        self.compare_replies([(steady, row, unstable), (event, row, unstable)])
         conflicts = [[(steady, row, unstable), (event, row, waiting)]]
         for bad in ("weak_path 220", "unstable_probe 110", "unstable_probe 220"):
             other = reject.replace("weak_path 110", bad)
@@ -616,7 +642,7 @@ class InvalidReply(unittest.TestCase):
         for records in conflicts:
             for order in (records, records[::-1]):
                 with self.subTest(last=order[-1][2]), self.assertRaises(bench.Refused):
-                    compare(order)
+                    self.compare_replies(order)
 
     def test_event_cannot_rewrite_earlier_results(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
