@@ -97,6 +97,10 @@ def _stop(side, enabled):
         if not raw and not projected:
             raise ValueError
         return not projected
+    # Control seeds both references on the first accepted report.
+    # A mismatch needs a prior report, even if the first one was partial.
+    if reason == "mismatch" and not any(enabled < k < end for k in REPORTS):
+        raise ValueError
     if reason == "source_lost" and not report and (not first or end < first+2):
         raise ValueError
     if reason == "lost_lock" and not first and not report:
@@ -194,13 +198,16 @@ def check_scenarios(records):
     # Same generated path, seed, return and background. Only the event
     # and its start time vary. Compare every shared prefix, in either order.
     groups = {}
-    fits = {}
+    calibrations = {}
     for trial, row, active, fit in records:
         _, plan, _, colored = trial
         # Return, disturbance and colored background all begin after
-        # calibration. The original fit must agree even for rejected fits.
+        # calibration. All calibration failures have the same empty fit.
         key = plan[:6], plan[7]
-        if fits.setdefault(key, fit) != fit:
+        base = row["baseline"]
+        failure = (base["blocks"], base["reason"]) if base["stage"] == "rejected" else None
+        result = fit, failure
+        if calibrations.setdefault(key, result) != result:
             raise ValueError
         group = groups.setdefault((plan[:-1], colored), [])
         for other, states in group:
@@ -209,9 +216,11 @@ def check_scenarios(records):
             if min(enabled or replay.END+1, other["enable_block"] or replay.END+1) <= event:
                 if enabled != other["enable_block"] or row["installed"] != other["installed"]:
                     raise ValueError
+                # RampEcho.begin uses only the preceding listening blocks,
+                # even when the first disturbed block also enables control.
                 if (enabled + RAMP_BLOCKS <= event or
                         min(row["baseline"]["blocks"], other["baseline"]["blocks"]) <= event or
-                        enabled < event and "unstable" in (row["decision"], other["decision"])):
+                        "unstable" in (row["decision"], other["decision"])):
                     if (row["decision"], row["gain_step"]) != (other["decision"], other["gain_step"]):
                         raise ValueError
             for method, a, b in zip(("baseline", "candidate"), active, states):

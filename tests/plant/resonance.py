@@ -307,11 +307,12 @@ class InvalidReply(unittest.TestCase):
                     check(decision, held if decision.startswith("adjusted") else stopped)
 
     @staticmethod
-    def pair_commands(left, right, delay=37, decision="adjusted .002"):
+    def pair_commands(left, right, delay=37, decision="adjusted .002", enabled=1164):
         plan = (93000, delay, 150, 30, -1, 1, 1, 700, 6000, 0)
         fit = " supported 150 -1 20 20"
-        return ramp._pair(("steady", plan, 16, 0), ("1 1164 inactive 0 " + left + fit).split(),
-                          ("1 1164 " + decision + " " + right + fit).split())
+        prefix = f"1 {enabled} "
+        return ramp._pair(("steady", plan, 16, 0), (prefix + "inactive 0 " + left + fit).split(),
+                          (prefix + decision + " " + right + fit).split())
 
     def test_ramp_command_history_before_the_split(self):
         held = "held 3289 1177 2112 .12 26"
@@ -446,6 +447,44 @@ class InvalidReply(unittest.TestCase):
         tiny = "held 3289 1177 2112 .000001 0"
         with self.assertRaises(ValueError):
             self.pair_commands(tiny, tiny, decision="inconclusive 0")
+
+    def test_mismatch_requires_an_earlier_reference(self):
+        # Alternating 13/12-block reports, including a partial first window.
+        for enabled, end in ((1164, 1177), (1176, 1177), (1177, 1189), (1188, 1189)):
+            row = f"mismatch {end} 0 0 0 -"
+            with self.subTest(enabled=enabled), self.assertRaises(ValueError):
+                self.pair_commands(row, row, decision="incomplete 0", enabled=enabled)
+        # A first proposal can be followed by a mismatch one report later.
+        later = "mismatch 1189 1177 12 .008 -"
+        self.pair_commands(later, later, decision="incomplete 0")
+
+    def test_calibration_and_listening_precede_their_boundary_blocks(self):
+        def compare(records):
+            trials, replies = [], []
+            for trial, frozen, candidate in records:
+                trials.append(trial)
+                replies.extend([frozen.split(), candidate.split()])
+            with patch.object(ramp, "_trials", return_value=trials), \
+                    patch.object(resonance, "_run", return_value=iter(replies)):
+                return ramp.compare("93")
+
+        pure, quiet = list(ramp._trials("93.000", False))[:2]
+        reject = "0 0 inactive 0 weak_path 110 0 0 0 - incomplete 0 0 0 0"
+        plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
+        steady, event = ("steady", plan, 16, 0), ("startup", plan[:-1] + (1,), 8, 0)
+        row = "1 1289 inactive 0 lost_lock 1302 0 0 0 - supported 150 -1 20 20"
+        unstable = row.replace("inactive", "unstable")
+        waiting = row.replace("inactive", "incomplete")
+        compare([(pure, reject, reject), (quiet, reject, reject)])
+        compare([(steady, row, unstable), (event, row, unstable)])
+        conflicts = [[(steady, row, unstable), (event, row, waiting)]]
+        for bad in ("weak_path 220", "unstable_probe 110", "unstable_probe 220"):
+            other = reject.replace("weak_path 110", bad)
+            conflicts.append([(pure, reject, reject), (quiet, other, other)])
+        for records in conflicts:
+            for order in (records, records[::-1]):
+                with self.subTest(last=order[-1][2]), self.assertRaises(bench.Refused):
+                    compare(order)
 
     def test_event_cannot_rewrite_earlier_results(self):
         plan = (93000, 37, 150, 30, -1, 1, 1, 700, 6000, 0)
