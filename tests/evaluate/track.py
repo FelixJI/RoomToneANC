@@ -628,6 +628,39 @@ class Refusals(unittest.TestCase):
                     self.assertIn("跟踪报告", stderr.getvalue())
                     self.assertNotIn(str(path), stderr.getvalue())
 
+    def test_deadline_must_match_the_kind_of_wait(self):
+        # Only the worker knows whether an ambiguous report hit the deadline.
+        # A revoked confirmation can restart the five-second refill repeatedly.
+        fresh = ["warmup"]*9 + ["stabilizing"]*40
+        revoked = fresh + ["confirmed 93.000"]*10
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-wait.wav"
+            write_mono(path, [0]*(32*16000))
+            for before, count, valid in (
+                    (fresh, 202, False), (fresh, 199, False),
+                    (["silence"] + fresh[1:], 200, False),
+                    (revoked, 200, False), (revoked, 249, False),
+                    (revoked, 250, True), (revoked, 257, True)):
+                with self.subTest(start=len(before)+1, pending=count):
+                    states = before + ["pending"]*count + ["ambiguous envelope"]
+                    states += ["silence"]*(320-len(states))
+                    reply = "".join(f"0 {1600*i} {state}\n" for i, state in enumerate(states, 1))
+                    result = subprocess.CompletedProcess([], 0, stdout=reply.encode())
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with patch.object(subprocess, "run", return_value=result), \
+                            redirect_stdout(stdout), redirect_stderr(stderr):
+                        status = main(["track", "--wav", str(path), "--json"])
+                    if valid:
+                        self.assertEqual(status, 0, stderr.getvalue())
+                        wait, = json.loads(stdout.getvalue())["clips"][0]["waits"]
+                        self.assertEqual(wait["deadline"], "envelope")
+                        self.assertEqual(wait["next"], dict(s=6+count/10, state="ambiguous"))
+                    else:
+                        self.assertEqual(status, 1)
+                        self.assertEqual(stdout.getvalue(), "")
+                        self.assertIn("跟踪报告", stderr.getvalue())
+                        self.assertNotIn(str(path), stderr.getvalue())
+
     def test_invalid_inputs_emit_no_results_or_file_details(self):
         fmt = chunk(b"fmt ", stereo_fmt())
         data = chunk(b"data", bytes(4*96000))

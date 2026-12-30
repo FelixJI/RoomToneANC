@@ -62,7 +62,7 @@ python3 -m host.evaluate track --wav input.wav --channel right --start 31 --dura
 
 #### 为何又开始等待
 
-在同一个文件里，第 5 秒出现候选，第 60 秒仍待复核，中间可能已经重来几次。用[加入 140.125 Hz 伴音的合成例子](https://github.com/FelixJI/RoomToneANC/issues/198#issuecomment-8203761613)，从文件第 0.3 秒开始跟踪。候选在文件第 5.3 秒出现。第 25.3、50.3 秒分别复核到期，第 30.3、55.3 秒再次出现候选。第 60.3 秒片段结束，最后一轮还没有结果。
+在同一个文件里，第 5 秒出现候选，第 60 秒仍待复核，中间可能已经重来几次。用[加入 140.125 Hz 伴音的合成例子](https://github.com/FelixJI/RoomToneANC/issues/198#issuecomment-8203761613)，取 `r=0.05`、`d=0`，生成 60 秒单声道样本。在开头补 4,800 个零样本，保存为 16 kHz、16 位 PCM WAV，共 60.3 秒。运行 `python -m host.evaluate track --wav input.wav --start 0.3 --duration 60`。候选在文件第 5.3 秒出现。第 25.3、50.3 秒分别复核到期，第 30.3、55.3 秒再次出现候选。第 60.3 秒片段结束，最后一轮还没有结果。
 
 在 `--json` 结果里，`clips` 的每一项有一份 `waits` 列表，按先后列出连续待复核的区间。没有待复核时列表为空。时间都相对选区起点。
 

@@ -98,14 +98,23 @@ def _clip(name, title, decisions, warning):
     rows, waits, events = [], [], []
     waiting = None
     checked = False
-    last_rejection = None
+    last_reset = -1
     for i, (row, deadline) in enumerate(decisions):
         rows.append(row)
         state = row["state"]
-        # Check the worker's tag, never derive it from timing. At least five
-        # seconds to a candidate, then 20 more seconds of pending reports.
-        if deadline and (waiting is None or rows[waiting]["s"] < 5 or (i-waiting)*STEP < 20*RATE):
-            raise Refused(INVALID)
+        # Check only explicit deadline tags. A fresh candidate starts exactly
+        # five seconds after a reset. A revocation adds a restartable refill.
+        if deadline:
+            if waiting is None or waiting == 0:
+                raise Refused(INVALID)
+            age = (waiting - last_reset) * STEP
+            elapsed = (i - waiting) * STEP
+            previous = rows[waiting-1]["state"]
+            if previous == "confirmed":
+                if age <= 5*RATE or elapsed < 25*RATE:
+                    raise Refused(INVALID)
+            elif previous != "stabilizing" or age != 5*RATE or elapsed != 20*RATE:
+                raise Refused(INVALID)
         if state == "pending":
             if waiting is None:
                 waiting = i
@@ -119,11 +128,12 @@ def _clip(name, title, decisions, warning):
             events.append(row)
             checked = state == "confirmed"
         if state in REJECTIONS:
-            last_rejection = row
+            last_reset = i
     valid = next((r["s"] for r in rows if r["state"] in ("pending", "confirmed")), None)
     return dict(name=name, title=title, first_valid_s=valid, warning=warning, waits=waits,
                 first_confirmed_s=events[0]["s"] if events else None, events=events,
-                at_6s=rows[59], last=rows[-1], last_rejection=last_rejection, reports=rows)
+                at_6s=rows[59], last=rows[-1], last_rejection=rows[last_reset] if last_reset >= 0 else None,
+                reports=rows)
 
 
 def replay(filename=None, channel=None, start=None, resample=False, duration=None):
