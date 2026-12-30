@@ -481,7 +481,7 @@ bool Tracker::process(std::uint64_t first, const Block& input, Estimate& out, do
     for (float x : input) {
         roughness.sample(x, samples);
         peaks.sample(x);
-        sum += double(x) * std::polar(1.0, -tau * (samples % cycle) / cycle);
+        sum += double(x) * mixer.phase(samples);
         energy += double(x) * x;
         ++samples;
         ++first;
