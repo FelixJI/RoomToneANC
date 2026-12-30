@@ -311,12 +311,21 @@ async function replay(browser,width) {
     await reading();
     assert.equal(await matches.count(),0);
 
-    // Last incomplete slot and the cap both stop on a frame boundary.
-    await choose(wave(t=>t<6?0:sine(90,t),{seconds:12-1/8000,rate:8000}));
+    // A trailing chunk can make the file long enough for a sixth slot, but the
+    // PCM payload is one frame short. Only its successor's header may be read.
+    const shortPCM = wave(t=>t<6?0:sine(90,t),{seconds:12-1/8000,rate:8000});
+    const withTail = chunk('RIFF',Buffer.concat([
+      shortPCM.subarray(8),chunk('JUNK',Buffer.alloc(32001,0x55))
+    ]));
+    await page.evaluate(()=>{window.reads=[];});
+    await choose(withTail);
     await reading();
+    const endPCM = shortPCM.length;
+    assert.deepEqual(await page.evaluate(end=>window.reads.filter(([,b])=>b>end),endPCM),
+      [[endPCM,endPCM+8]]);
     assert.match(await locate(),/未找到/);
     assert.equal(await matches.count(),0);
-    assert.deepEqual(await pcmReads(),slots(base,32000,5));
+    assert.deepEqual(await page.evaluate(()=>window.reads),slots(shortPCM.indexOf('data')+8,32000,5));
     await choose(wave(t=>t<180?0:t===186?1:sine(90,t),{seconds:190,rate:8000}));
     await reading();
     await activate('#next');
