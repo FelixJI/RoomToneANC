@@ -628,6 +628,21 @@ class Refusals(unittest.TestCase):
                     self.assertIn("跟踪报告", stderr.getvalue())
                     self.assertNotIn(str(path), stderr.getvalue())
 
+    def worker_timeline(self, path, states, *, valid):
+        reply = "".join(f"0 {1600*i} {state}\n" for i, state in enumerate(states, 1))
+        result = subprocess.CompletedProcess([], 0, stdout=reply.encode())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(subprocess, "run", return_value=result), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            status = main(["track", "--wav", str(path), "--json"])
+        if valid:
+            self.assertEqual(status, 0, stderr.getvalue())
+            return json.loads(stdout.getvalue())["clips"][0]["waits"]
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("跟踪报告", stderr.getvalue())
+        self.assertNotIn(str(path), stderr.getvalue())
+
     def test_deadline_must_match_the_kind_of_wait(self):
         # Only the worker knows whether an ambiguous report hit the deadline.
         # A revoked confirmation can restart the five-second refill repeatedly.
@@ -644,22 +659,38 @@ class Refusals(unittest.TestCase):
                 with self.subTest(start=len(before)+1, pending=count):
                     states = before + ["pending"]*count + ["ambiguous envelope"]
                     states += ["silence"]*(320-len(states))
-                    reply = "".join(f"0 {1600*i} {state}\n" for i, state in enumerate(states, 1))
-                    result = subprocess.CompletedProcess([], 0, stdout=reply.encode())
-                    stdout, stderr = io.StringIO(), io.StringIO()
-                    with patch.object(subprocess, "run", return_value=result), \
-                            redirect_stdout(stdout), redirect_stderr(stderr):
-                        status = main(["track", "--wav", str(path), "--json"])
+                    waits = self.worker_timeline(path, states, valid=valid)
                     if valid:
-                        self.assertEqual(status, 0, stderr.getvalue())
-                        wait, = json.loads(stdout.getvalue())["clips"][0]["waits"]
+                        wait, = waits
                         self.assertEqual(wait["deadline"], "envelope")
                         self.assertEqual(wait["next"], dict(s=6+count/10, state="ambiguous"))
-                    else:
-                        self.assertEqual(status, 1)
-                        self.assertEqual(stdout.getvalue(), "")
-                        self.assertIn("跟踪报告", stderr.getvalue())
-                        self.assertNotIn(str(path), stderr.getvalue())
+
+    def test_wait_without_a_tag_cannot_outlive_its_first_deadline(self):
+        fresh = ["warmup"]*9 + ["stabilizing"]*40
+        confirmed = "confirmed 93.000"
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "private-wait.wav"
+            write_mono(path, [0]*(25*16000))
+            for name, states in (
+                    ("unfinished", fresh + ["pending"]*201),
+                    ("after reset", ["silence"] + fresh[:-1] + ["pending"]),
+                    ("late start", fresh + ["stabilizing", "pending"]),
+                    ("no rejection", fresh + ["pending", "warmup"]),
+                    ("off cadence", fresh + ["pending", confirmed]),
+                    ("short refill", fresh + [confirmed, "pending", confirmed])):
+                with self.subTest(case=name):
+                    self.worker_timeline(path, states + ["silence"]*(250-len(states)), valid=False)
+
+            normal = fresh + ["pending"]*200 + ["ambiguous none"]
+            wait, = self.worker_timeline(path, normal, valid=True)
+            self.assertIsNone(wait["deadline"])
+            self.assertEqual(wait["next"], dict(s=25, state="ambiguous"))
+
+            # Repeated short trends can keep a revoked peak pending past 25 s.
+            write_mono(path, [0]*(32*16000))
+            revoked = fresh + [confirmed] + ["pending"]*270
+            wait, = self.worker_timeline(path, revoked, valid=True)
+            self.assertEqual(wait, dict(start_s=5.1, last_pending_s=32, next=None, deadline=None))
 
     def test_invalid_inputs_emit_no_results_or_file_details(self):
         fmt = chunk(b"fmt ", stereo_fmt())

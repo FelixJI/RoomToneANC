@@ -94,6 +94,38 @@ def _weak_warning(selection, signal, end):
             "频率确认不能说明实际响度。")
 
 
+def _check_timing(rows, last_reset, waiting, deadline):
+    # Only reject contradictions in the worker stream. Timing cannot tell
+    # an ordinary rejection from an expired check in the same report.
+    i = len(rows) - 1
+    state = rows[i]["state"]
+    age = (i - last_reset) * STEP
+    if state in ("silence", "weak_tone"):
+        return  # Raw power can reset the tracker at any report.
+    if age < RATE:
+        allowed = ("warmup",)
+    elif age < 5*RATE:
+        allowed = ("stabilizing", "low_prominence", "ambiguous", "unstable")
+    else:
+        allowed = ("pending", "confirmed", *REJECTIONS)
+    if state not in allowed or (deadline and waiting is None):
+        raise Refused(INVALID)
+    if waiting is None:
+        return
+
+    elapsed = (i - waiting) * STEP
+    if rows[waiting-1]["state"] == "confirmed":
+        # A revoked peak refills for five seconds. Each trend can restart it.
+        if (state == "confirmed" and elapsed < 5*RATE) or (deadline and elapsed < 25*RATE):
+            raise Refused(INVALID)
+    else:
+        # A fresh peak is reconsidered every half second until the hard stop.
+        if ((state == "pending" and elapsed >= 20*RATE)
+                or (state == "confirmed" and elapsed % (RATE//2))
+                or (deadline and elapsed != 20*RATE)):
+            raise Refused(INVALID)
+
+
 def _clip(name, title, decisions, warning):
     rows, waits, events = [], [], []
     waiting = None
@@ -102,19 +134,7 @@ def _clip(name, title, decisions, warning):
     for i, (row, deadline) in enumerate(decisions):
         rows.append(row)
         state = row["state"]
-        # Check only explicit deadline tags. A fresh candidate starts exactly
-        # five seconds after a reset. A revocation adds a restartable refill.
-        if deadline:
-            if waiting is None or waiting == 0:
-                raise Refused(INVALID)
-            age = (waiting - last_reset) * STEP
-            elapsed = (i - waiting) * STEP
-            previous = rows[waiting-1]["state"]
-            if previous == "confirmed":
-                if age <= 5*RATE or elapsed < 25*RATE:
-                    raise Refused(INVALID)
-            elif previous != "stabilizing" or age != 5*RATE or elapsed != 20*RATE:
-                raise Refused(INVALID)
+        _check_timing(rows, last_reset, waiting, deadline)
         if state == "pending":
             if waiting is None:
                 waiting = i
