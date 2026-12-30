@@ -205,6 +205,169 @@ async function replay(browser,width) {
   assert.equal(await page.textContent('#companions'),'');
   assert.equal(await page.textContent('#spoken'),'');
 
+  // A quiet first view should not require paging through the whole recording.
+  let seed=119211;
+  function intermittent(t){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const air = .003*(seed/2147483648-1) + .08*sine(140,t);
+    const pulse = t>=27.4 && t<27.7 ? .8*sine(176,t) : 0;
+    const tone = t>=63.4 && t<81.4 ? sine(93,t)
+               : t>=124 && t<135 ? .8*(sine(93,t)+sine(94,t))
+               : t>=168.8 ? .55*sine(99.6,t) : 0;
+    return air+tone+pulse;
+  }
+  const buffer = wave(intermittent,{seconds:180});
+  const pcmReads = () => page.evaluate(()=>window.reads.filter(([a,b])=>b-a>10000));
+  const matches = page.locator('#matches button');
+  async function locate() {
+    await page.evaluate(()=>{window.reads=[];});
+    await activate('#find');
+    await page.locator('#findProgress').waitFor({state:'hidden',timeout:20000});
+    return page.textContent('#findStatus');
+  }
+  const slots = (offset,bytes,count)=>Array.from({length:count},(_,i)=>
+    [offset+i*bytes,offset+(i+1)*bytes]);
+  await choose(buffer);
+  const base = buffer.indexOf('data')+8;
+  assert.equal((await reading()).kind,'none');
+  assert.deepEqual(await pcmReads(),[[base,base+192000]]);
+  assert.match(await page.textContent('#findSpan'),/单声道.*0–180 秒/);
+  await locate();
+  assert.deepEqual(await pcmReads(),slots(base,64000,90));
+  assert.equal((await reading()).kind,'none');
+  assert.equal(await matches.count(),3);
+  for (const [i,begin,end,at,first,second] of [[0,62,82,69,93],[1,124,136,127,93,94],[2,168,180,171,99.6]]) {
+    const cell = matches.nth(i);
+    const label = await cell.textContent();
+    assert(label.includes(begin+'–'+end+' 秒') && label.includes(at+'–'+(at+6)+' 秒'),label);
+    if (mobile) await cell.tap();
+    else {
+      if (i) await matches.nth(i-1).focus();
+      await page.keyboard.press('Tab');
+      assert(await cell.evaluate(e=>e===document.activeElement));
+      await page.keyboard.press('Enter');
+    }
+    const selected = await reading();
+    checkPeaks(selected,first,second);
+    assert.equal(selected.span,at+'.000 – '+(at+6)+'.000 秒');
+    assert.equal(await cell.getAttribute('aria-current'),'true');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'position');
+    assert.deepEqual((await pcmReads()).slice(90+i),[[base+at*32000,base+(at+6)*32000]]);
+  }
+  await activate('#prev');
+  await reading();
+  assert.equal(await matches.count(),3);
+  assert.equal(await page.locator('#matches [aria-current=true]').count(),0);
+  await activate('#powerMode');
+  assert(await page.isHidden('#finder'));
+  assert.equal(await matches.count(),0);
+  await activate('#toneMode');
+  await reading();
+  assert.equal(await page.textContent('#findStatus'),'');
+  await activate('#clear');
+
+  // Preserve a one-frame last step even when the first frame clips.
+  const edge = wave(t=>t===0?-1:sine(110,t),{rate:48000,bits:24,seconds:6+1/48000});
+  await choose(edge);
+  checkError(await reading(),/削波/);
+  assert.match(await locate(),/1 格.*削波/);
+  assert.equal(await matches.count(),0);
+  await page.press('#position','End');
+  checkPeaks(await reading(),110);
+  await locate();
+  assert.match(await matches.first().textContent(),/0\.00002–6\.00002 秒/);
+  await activate('#matches button');
+  const lastRead = await reading();
+  assert.equal(lastRead.span,'0.00002 – 6.00002 秒');
+  checkPeaks(lastRead,110);
+  const startByte = edge.indexOf('data')+8+3;
+  assert.deepEqual(await pcmReads(),[
+    ...slots(startByte,48000*6,3),[startByte,startByte+48000*18]
+  ]);
+
+  if (!mobile) {
+    // An isolated hit before a clipped frame and two hits after it cannot join.
+    const sides = wave((t,ch)=>ch ?
+      sine(93,t)+.7*sine(100,t)+(t>=6 && t<8 ? 2*sine(114,t) : 0) :
+      t===2 ? 1 : t<8 ? sine(90,t) : 0,{channels:2,rate:8000,seconds:16});
+    await choose(sides);
+    checkError(await reading(),/削波/);
+    assert.match(await locate(),/1 格.*削波/);
+    assert.equal(await matches.count(),0);
+    await page.selectOption('#channel','1');
+    await reading();
+    assert.match(await locate(),/右声道.*0–16 秒/);
+    assert.deepEqual(await matches.allTextContents(),['连续 3 格看 0–6 秒','8–16 秒看 9–15 秒']);
+    await activate('#matches button:nth-child(2)');
+    const multi = await reading();
+    assert.equal(multi.span,'9.000 – 15.000 秒');
+    assert.match(multi.source,/右声道/);
+    assert.deepEqual(multi.parts,Array(3).fill('多峰待核'));
+    const sideStart = sides.indexOf('data')+8;
+    assert.deepEqual(await pcmReads(),[
+      ...slots(sideStart,64000,8),[sideStart+32000*9,sideStart+32000*15]
+    ]);
+    await page.selectOption('#channel','0');
+    await reading();
+    assert.equal(await matches.count(),0);
+
+    // Last incomplete slot and the cap both stop on a frame boundary.
+    await choose(wave(t=>t<6?0:sine(90,t),{seconds:12-1/8000,rate:8000}));
+    await reading();
+    assert.match(await locate(),/未找到/);
+    assert.equal(await matches.count(),0);
+    assert.deepEqual(await pcmReads(),slots(base,32000,5));
+    await choose(wave(t=>t<180?0:t===186?1:sine(90,t),{seconds:190,rate:8000}));
+    await reading();
+    await activate('#next');
+    await reading();
+    assert.match(await locate(),/6–186 秒/);
+    assert.deepEqual(await pcmReads(),slots(base+6*16000,32000,90));
+    assert.deepEqual(await matches.allTextContents(),['连续 3 格看 180–186 秒']);
+
+    // Simulate the previous read settling after the user has taken another action.
+    const short = wave(t=>sine(93,t),{rate:8000,channels:2,seconds:8});
+    await choose(short);
+    await reading();
+    for (const action of ['cancel','retry','retryFail','channel','seek','mode','replace','demo','clear','error']) {
+      await page.evaluate(()=>{window.pauseRead=true; window.reads=[];});
+      await activate('#find');
+      await page.locator('html[data-pending]').waitFor();
+      assert(await page.isVisible('#findProgress'));
+      assert.match(await page.textContent('#find'),/取消/);
+      const retry = action.startsWith('retry');
+      if (action==='cancel' || retry) {
+        await activate('#find');
+        assert.match(await page.textContent('#findStatus'),/已取消/);
+        if (retry) await locate();
+      } else if (action==='channel') await page.selectOption('#channel','1');
+      else if (action==='seek') await activate('#next');
+      else if (action==='mode') await activate('#powerMode');
+      else if (action==='replace') await choose(short);
+      else if (action==='demo') await demo('fan');
+      else if (action==='clear') await activate('#clear');
+      if (action!=='clear') await reading();
+      const count = (await pcmReads()).length;
+      await page.evaluate(async fail=>{
+        window.finishRead(fail);
+        await new Promise(requestAnimationFrame);
+      },['retryFail','mode','demo','error'].includes(action));
+      assert.equal((await pcmReads()).length,count);
+      assert(await page.isHidden('#findProgress'));
+      assert.equal(await matches.count(),retry?1:0);
+      const status = await page.textContent('#findStatus');
+      if (action==='error') assert.match(status,/中断.*读取/);
+      else if (action==='cancel') assert.match(status,/已取消/);
+      else if (retry) assert.match(status,/找到 1 处/);
+      else assert.equal(status,'');
+      if (action==='mode') await activate('#toneMode');
+      if (action==='demo' || action==='clear') await choose(short);
+      checkPeaks(await reading(),93);
+    }
+    await activate('#clear');
+  }
+  await page.evaluate(()=>{window.reads=[];});
+
   const stereo = wave((t,ch) => {
     if (t<6) return (ch?-1:1)*sine(93,t);
     return ch && t===6 ? 1 : sine(110,t);
