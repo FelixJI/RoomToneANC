@@ -53,6 +53,25 @@ button[aria-pressed=true]:hover {background-color: #245158}
 .controls {margin-top: .4rem}
 .controls label {font-weight: 600}
 input[type=range] {flex: 1; min-width: 100px; height: 42px; margin: 0}
+#finder {border-top:1px solid var(--rule); margin-top:.6rem; padding-top:.75rem}
+.findLine {display:flex; flex-wrap:wrap; align-items:center; gap:.45rem .9rem}
+#find {color:var(--teal); border-color:#70a59e}
+#findHint,#matches small {font-size:.86rem; color:var(--soft)}
+#findStatus:not(:empty) {margin-top:.6rem}
+#findStatus[data-error] {color:var(--rust)}
+#findProgress {display:block; width:100%; height:.8rem; margin-top:.65rem; accent-color:var(--teal)}
+#matches:not(:empty) {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.55rem;
+  margin-top:.5rem; max-height:14rem; overflow:auto; padding:6px; margin-inline:-6px;
+}
+#matches button {display:flex; align-items:center; justify-content:space-between; gap:.2rem .8rem;
+  flex-wrap:wrap; padding:.45rem .75rem; color:var(--teal)}
+#matches small {font-weight:500}
+#matches [aria-current=true] {background:var(--mint); border-color:var(--teal); text-decoration:underline; text-underline-offset:.2em}
+@media (max-width:600px) {
+  #find {width:100%}
+  #matches:not(:empty) {gap:.35rem}
+}
 #result {
   display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr);
   grid-template-areas: "graph reading" "graph parts"; gap: 1.15rem;
@@ -317,6 +336,18 @@ tbody tr:last-child td {background: none}
       <input id="position" type="range" min="0" step="1" value="0" aria-label="片段起点">
       <button id="next">后 6 秒</button>
     </div>
+    <section id="finder" aria-label="查找有峰片段" hidden>
+      <div class="findLine">
+        <button id="find" aria-describedby="findSpan findHint">查找有峰片段</button>
+        <div>
+          <b>查找范围 · <span id="findSpan"></span></b>
+          <p id="findHint">从当前起点最多查 180 秒，只看完整的 2 秒格。连续 3 格有 90–110 Hz 主峰才列出。</p>
+        </div>
+      </div>
+      <progress id="findProgress" aria-label="已查格数" hidden></progress>
+      <p id="findStatus" role="status" aria-atomic="true"></p>
+      <div id="matches" role="group" aria-label="点选片段查看中间六秒"></div>
+    </section>
     <form id="powerForm" hidden novalidate autocomplete="off">
       <p id="intervals">每段 20 秒。按 0.1 秒填起点，可留空档避开过渡。选择相同位置、固定增益的稳定片段。</p>
       <div>
@@ -399,6 +430,7 @@ tbody tr:last-child td {background: none}
   <details>
     <summary>支持哪些文件？如何判断读数？</summary>
     <p>请选有权使用的本地 RIFF/WAVE 文件，至少 6 秒，16 或 24 位整数 PCM，单声道或立体声。支持 8、12、16、22.05、24、32、44.1 和 48 kHz。立体声默认只看左声道，切换后可单独看右声道。</p>
+    <p>点“查找有峰片段”才会额外读选定范围，每次两秒。只看当前声道。尾部不足两秒的部分不查。取 86–114 Hz 中最高的峰，达到短窗强度要求且落在 90–110 Hz 就计一格，含多峰。三格的峰可以不同，较强的带外峰会遮住带内峰。移动起点会中止查找，已有结果可继续点选。</p>
     <p>三段功率需要至少 60 秒。先用六秒频谱查看前后片段，再手填 90–110 Hz 内想核对的同一中心。计算前请自行确认声道、位置和增益一致。页面不会判断何时开启了设备。</p>
     <p>先算前后两段功率的算术平均，再除以中段，取常用对数乘 10。FS 指数字满量程，功率按 4 秒 Hann 窗的单边功率谱密度积分。读数过弱时不算该带的分贝差。恰在带边的单音约有一半功率落在带内。</p>
     <p>相邻四秒窗重叠，片段首尾权重低，短时增强可能漏掉。前后 18 格均可读时，若某带中段平均降低，中段最强可读窗却高于前后最高功率的两倍，会提示复查。窗间差按段内最强和最弱两格的功率比计算。</p>
@@ -416,6 +448,7 @@ const formats = new Set([8000,12000,16000,22050,24000,32000,44100,48000]);
 const unsupported = '请选 16 或 24 位整数 PCM WAV，单声道或立体声，采样率见下方说明。';
 const incomplete = '文件不完整或帧信息不一致。请换一份完整的 PCM WAV。';
 class InputError extends Error {}
+class Clipped extends InputError {}
 let revision = 0;
 
 async function read(file, offset, count, ticket) {
@@ -486,7 +519,7 @@ async function excerpt(info, start, channel, ticket, seconds=6) {
   for (let i=0, p=channel*bits/8; i<samples.length; ++i,p+=frame) {
     const n = bits === 16 ? raw.getInt16(p,true) : raw.getInt8(p+2)*65536 + raw.getUint16(p,true);
     if (n === -scale || n === scale-1)
-      throw new InputError('所选声道触及满量程，可能削波。请换一个片段或声道。');
+      throw new Clipped('所选声道触及满量程，可能削波。请换一个片段或声道。');
     samples[i] = n/scale;
   }
   return samples;
@@ -1093,8 +1126,8 @@ const segment = ['前段','中段','后段','前后均值'];
 function formatPower(value) {
   return value===null ? '过弱' : value<.001 ? value.toExponential(5) : value.toPrecision(6);
 }
-function timeSpan(start,length) {
-  return Number(start.toFixed(1))+'–'+Number((start+length).toFixed(1));
+function timeSpan(start,length,digits=1) {
+  return Number(start.toFixed(digits))+'–'+Number((start+length).toFixed(digits));
 }
 
 function windowNotes(band,j,falls,times,warnings) {
@@ -1459,6 +1492,104 @@ const position = byId('position'), channel = byId('channel');
 const powerForm = byId('powerForm');
 let currentFile = null, opening = null, powerMode = false;
 
+const finder = byId('finder'), findButton = byId('find');
+const progress = byId('findProgress'), matches = byId('matches'), findStatus = byId('findStatus');
+
+function resetFinder() {
+  progress.hidden = true;
+  progress.removeAttribute('value');
+  progress.removeAttribute('max');
+  matches.replaceChildren();
+  byId('findSpan').textContent = findStatus.textContent = '';
+  delete findStatus.dataset.error;
+  findButton.textContent = '查找有峰片段';
+}
+
+function startFrame() {
+  const {frames,rate} = currentFile;
+  return Math.min(frames-6*rate,position.valueAsNumber*rate/10);
+}
+
+function searchRange() {
+  const {rate,frames,channels} = currentFile;
+  const start = startFrame();
+  const count = Math.min(90,Math.floor((frames-start)/(2*rate)));
+  const name = channels===1 ? '单声道' : channel.selectedOptions[0].textContent;
+  const range = name+' · '+timeSpan(start/rate,count*2,5)+' 秒';
+  return {start,count,range};
+}
+
+function addMatch(first,end,start,rate,ticks) {
+  // Centre six seconds in the run. Keep the last (possibly off-grid) slider tick.
+  const offset = (first+end)-3; // Each index spans two seconds.
+  const button = add(matches,'button','');
+  button.value = ticks+offset*10;
+  const span = timeSpan(start/rate+2*first,2*(end-first),5);
+  add(button,'small',end-first===3 ? '连续 3 格' : span+' 秒');
+  add(button,'span','看 '+timeSpan(start/rate+offset,6,5)+' 秒');
+  button.onclick = ()=>show({seek:Number(button.value),reveal:true});
+}
+
+function markMatch() {
+  for (const button of matches.children)
+    button.setAttribute('aria-current',button.value===position.value);
+}
+
+findButton.onclick = async ()=>{
+  const ticket = ++revision;
+  const cancel = !progress.hidden;
+  resetFinder();
+  const {start,count,range} = searchRange();
+  byId('findSpan').textContent = range;
+  if (cancel) {
+    findStatus.textContent = '已取消查找。';
+    return;
+  }
+  const {rate,bits} = currentFile, index = Number(channel.value);
+  const ticks = position.valueAsNumber;
+  progress.max = count;
+  progress.value = 0;
+  progress.hidden = false;
+  findButton.textContent = '取消查找';
+  findStatus.textContent = '正在逐格查找…';
+  const runs = [];
+  let first = 0, clipped = 0;
+  try {
+    for (let i=0; i<count; ++i) {
+      let hit = false;
+      try {
+        const samples = await excerpt(currentFile,start+i*2*rate,index,ticket,2);
+        const view = await spectrum(samples,rate,bits,.25,ticket,hann(samples));
+        hit = view.peaks[0]?.hit;
+      } catch (error) {
+        if (!(error instanceof Clipped)) throw error;
+        ++clipped;
+      }
+      if (ticket!==revision) return;
+      if (!hit) {
+        if (i-first>=3) runs.push([first,i]);
+        first = i+1;
+      }
+      progress.value = i+1;
+    }
+    if (count-first>=3) runs.push([first,count]);
+    for (const [begin,end] of runs) addMatch(begin,end,start,rate,ticks);
+    markMatch();
+    findStatus.textContent = '已查 '+range+'。'+(clipped ? clipped+' 格可能削波，未计入。' : '')+
+      (runs.length ? '找到 '+runs.length+' 处。点选看中间六秒。范围不代表持续时长或频率稳定。' :
+        '未找到连续 3 格。短时、较弱或被遮住的峰可能漏掉。');
+  } catch (error) {
+    if (ticket!==revision) return;
+    findStatus.dataset.error = '';
+    findStatus.textContent = '查找中断，无法读取或分析。请重新选择本机 WAV。';
+  } finally {
+    if (ticket===revision) {
+      progress.hidden = true;
+      findButton.textContent = '查找有峰片段';
+    }
+  }
+};
+
 function notice(message, failed=false) {
   displayed = null;
   byId('comparison').hidden = true;
@@ -1479,6 +1610,8 @@ function notice(message, failed=false) {
 }
 
 function discardFile() {
+  resetFinder();
+  finder.hidden = true;
   currentFile = opening = null;
   powerForm.reset();
   byId('filebar').hidden = true;
@@ -1499,7 +1632,12 @@ function updateRange(seek) {
   position.hidden = byId('prev').hidden = byId('next').hidden = max===0;
   byId('prev').disabled = position.valueAsNumber===0;
   byId('next').disabled = position.valueAsNumber===max;
-  const start = Math.min(last,position.valueAsNumber*rate/10);
+  const start = startFrame();
+  finder.hidden = max===0;
+  if (!finder.hidden) {
+    byId('findSpan').textContent = searchRange().range;
+    markMatch();
+  }
   const decimals = (start*1000)%rate ? 5 : 3;
   const time = (start/rate).toFixed(decimals)+' – '+(start/rate+6).toFixed(decimals)+' 秒';
   byId('span').textContent = time;
@@ -1508,9 +1646,14 @@ function updateRange(seek) {
 }
 
 // Only the latest selection can publish a reading or an error.
-async function show({file,demo,seek,compare=false} = {}) {
+async function show({file,demo,seek,compare=false,reveal=false} = {}) {
   const ticket = ++revision;
+  findButton.disabled = true;
   if (file || demo) discardFile();
+  else if (powerMode || !progress.hidden) {
+    resetFinder();
+    finder.hidden = true;
+  }
   for (const button of examples)
     button.setAttribute('aria-pressed',(button.dataset.example || button.dataset.power)===demo);
   notice(file ? '正在读取文件信息…' : powerMode ? '准备比较三段功率…' : '正在计算 6 秒片段…');
@@ -1560,6 +1703,9 @@ async function show({file,demo,seek,compare=false} = {}) {
   } finally {
     if (ticket===revision) {
       opening = null;
+      findButton.disabled = false;
+      if (reveal && document.activeElement===position)
+        (byId('result').hidden ? byId('notice') : byId('reading')).scrollIntoView({block:'nearest'});
       if (compare) {
         const result = byId('comparison');
         (result.hidden ? byId('notice') : result).scrollIntoView({block:'nearest'});
@@ -1603,7 +1749,11 @@ byId('clear').onclick = () => {
   notice('已清除文件。可以选择新的 WAV 或合成示例。');
   byId('choose').focus();
 };
-channel.onchange = position.oninput = () => { if (currentFile) show(); };
+channel.onchange = () => {
+  resetFinder();
+  if (currentFile) show();
+};
+position.oninput = () => { if (currentFile) show(); };
 function move(delta) {
   position.valueAsNumber += delta;
   show();
