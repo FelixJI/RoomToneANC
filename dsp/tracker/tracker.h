@@ -6,6 +6,9 @@
 
 namespace roomtone {
 using Spectrum = std::array<std::uint8_t, 11>; // 90..110 Hz, all zero if unavailable
+// Diagnostic only. A regular ambiguous report can occur at the same time.
+enum class PeakDeadline : std::uint8_t { none, recent_trend, jitter_and_crest, envelope };
+
 struct Estimate {
     std::uint64_t end_sample;  // exclusive
     double hz = 0;
@@ -16,6 +19,7 @@ struct Estimate {
     const char* reason = "warmup";
     Spectrum bands{};
     bool peak_pending{};  // Frequency observed, single-tone evidence still incomplete.
+    PeakDeadline peak_deadline{};
 
     bool confirmed() const { return valid && !peak_pending; }
 };
@@ -94,7 +98,7 @@ private:
                            const std::array<double, capacity>& amplitudes,
                            double spread, double jitter, double shift, bool needs_hold);
         bool competing(const Envelope& window, const std::array<double, 10>& envelope,
-                       double jitter, double sustained, bool short_trend);
+                       double jitter, double sustained, bool short_trend, PeakDeadline& deadline);
     } peaks{};
 
     void clear();

@@ -21,6 +21,11 @@ REJECTIONS = {
     "ambiguous": "无法确认单峰",
     "unstable": "频率不稳定",
 }
+DEADLINES = {
+    "recent_trend": "最近五秒的幅度趋势未通过检查",
+    "jitter_and_crest": "周期抖动仍偏大，峰顶复核也未通过",
+    "envelope": "每半秒的平均幅度未通过趋势复核",
+}
 LABELS = {
     **REJECTIONS,
     "warmup": "重新积累样本",
@@ -57,16 +62,20 @@ def _decision(line, index, end):
     if len(fields) < 3 or fields[:2] != [str(index), str(end)]:
         raise Refused(INVALID)
     state = fields[2]
+    if state == "ambiguous":
+        if len(fields) != 4 or (fields[3] != "none" and fields[3] not in DEADLINES):
+            raise Refused(INVALID)
+        return dict(s=end / RATE, state=state), None if fields[3] == "none" else fields[3]
     if state == "confirmed":
         if len(fields) != 4 or not re.fullmatch(r"[0-9]{2,3}\.[0-9]{3}", fields[3]):
             raise Refused(INVALID)
         hz = float(fields[3])
         if not 90 <= hz <= 110:
             raise Refused(INVALID)
-        return dict(s=end / RATE, state=state, hz=hz)
+        return dict(s=end / RATE, state=state, hz=hz), None
     if len(fields) != 3 or state not in LABELS:
         raise Refused(INVALID)
-    return dict(s=end / RATE, state=state)
+    return dict(s=end / RATE, state=state), None
 
 
 def _weak_warning(selection, signal, end):
@@ -85,21 +94,66 @@ def _weak_warning(selection, signal, end):
             "频率确认不能说明实际响度。")
 
 
-def _clip(name, title, rows, warning):
-    valid = next((r["s"] for r in rows if r["state"] in ("pending", "confirmed")), None)
-    events = []
+def _check_timing(rows, last_reset, waiting, deadline):
+    # Only reject contradictions in the worker stream. Timing cannot tell
+    # an ordinary rejection from an expired check in the same report.
+    i = len(rows) - 1
+    state = rows[i]["state"]
+    age = (i - last_reset) * STEP
+    if state in ("silence", "weak_tone"):
+        return  # Raw power can reset the tracker at any report.
+    if age < RATE:
+        allowed = ("warmup",)
+    elif age < 5*RATE:
+        allowed = ("stabilizing", "low_prominence", "ambiguous", "unstable")
+    else:
+        allowed = ("pending", "confirmed", *REJECTIONS)
+    if state not in allowed or (deadline and waiting is None):
+        raise Refused(INVALID)
+    if waiting is None:
+        return
+
+    elapsed = (i - waiting) * STEP
+    if rows[waiting-1]["state"] == "confirmed":
+        # A revoked peak refills for five seconds. Each trend can restart it.
+        if (state == "confirmed" and elapsed < 5*RATE) or (deadline and elapsed < 25*RATE):
+            raise Refused(INVALID)
+    else:
+        # A fresh peak is reconsidered every half second until the hard stop.
+        if ((state == "pending" and elapsed >= 20*RATE)
+                or (state == "confirmed" and elapsed % (RATE//2))
+                or (deadline and elapsed != 20*RATE)):
+            raise Refused(INVALID)
+
+
+def _clip(name, title, decisions, warning):
+    rows, waits, events = [], [], []
+    waiting = None
     checked = False
-    last_rejection = None
-    for row in rows:
+    last_reset = -1
+    for i, (row, deadline) in enumerate(decisions):
+        rows.append(row)
         state = row["state"]
+        _check_timing(rows, last_reset, waiting, deadline)
+        if state == "pending":
+            if waiting is None:
+                waiting = i
+                waits.append(dict(start_s=row["s"], next=None, deadline=None))
+            waits[-1]["last_pending_s"] = row["s"]
+        elif waiting is not None:
+            waits[-1].update(next=dict(s=row["s"], state=state), deadline=deadline)
+            waiting = None
+
         if (state == "confirmed") != checked:
             events.append(row)
             checked = state == "confirmed"
         if state in REJECTIONS:
-            last_rejection = row
-    return dict(name=name, title=title, first_valid_s=valid, warning=warning,
+            last_reset = i
+    valid = next((r["s"] for r in rows if r["state"] in ("pending", "confirmed")), None)
+    return dict(name=name, title=title, first_valid_s=valid, warning=warning, waits=waits,
                 first_confirmed_s=events[0]["s"] if events else None, events=events,
-                at_6s=rows[59], last=rows[-1], last_rejection=last_rejection, reports=rows)
+                at_6s=rows[59], last=rows[-1], last_rejection=rows[last_reset] if last_reset >= 0 else None,
+                reports=rows)
 
 
 def replay(filename=None, channel=None, start=None, resample=False, duration=None):
@@ -119,14 +173,14 @@ def replay(filename=None, channel=None, start=None, resample=False, duration=Non
         raise Refused("无法运行跟踪器，请核对 C++17 工具链和临时目录权限") from None
     clips = []
     for index, (name, title, signal) in enumerate(inputs):
-        rows = []
+        decisions = []
         warning = None
         for end in range(STEP, len(signal) + 1, STEP):
-            row = _decision(next(lines, ""), index, end)
+            row, deadline = _decision(next(lines, ""), index, end)
             if selection and warning is None and row["state"] == "confirmed":
                 warning = _weak_warning(selection, signal, end)
-            rows.append(row)
-        clips.append(_clip(name, title, rows, warning))
+            decisions.append((row, deadline))
+        clips.append(_clip(name, title, decisions, warning))
     if next(lines, None) is not None:
         raise Refused(INVALID)
     timing = "每段从空历史开始，报告时刻相对片段起点，以秒为单位。"
@@ -171,17 +225,33 @@ def render(report):
         lines.append(f'  前六秒结束 {stamp(6)}　{_state(clip["at_6s"])}')
         if clip["warning"]:
             lines.append("  " + clip["warning"])
-        events = clip["events"]
-        if not events:
-            lines.append("  本段未确认单峰")
+        events, waits = clip["events"], clip["waits"]
+        # A confirmation or a return to pending is already a change event.
+        # Add only the missing starts and rejections, in the same timeline.
+        timeline = {}
+        for wait in waits:
+            if wait["start_s"] != first:
+                timeline[wait["start_s"]] = "再次出现候选，单峰待复核"
+            end = wait["next"]
+            if end and end["state"] != "confirmed":
+                cause = wait["deadline"]
+                change = "复核到期，" + DEADLINES[cause] if cause else _state(end)
+                timeline[end["s"]] = change + "。重新积累"
         for i, event in enumerate(events):
             if event["state"] == "confirmed":
                 change = ("再次" if i else "首次") + _state(event)
             else:
                 change = "撤回确认，" + _state(event)
-            lines.append(f'  {stamp(event["s"])}　{change}')
+            timeline[event["s"]] = change
+        for when, change in sorted(timeline.items()):
+            lines.append(f"  {stamp(when)}　{change}")
+        if not events:
+            lines.append("  本段未确认单峰")
+        if any(wait["deadline"] for wait in waits):
+            lines.append("  可在同一声道回看对应时段的伴音和强弱起伏。到期不能说明声源数量。")
         last, reason = clip["last"], clip["last_rejection"]
-        if reason and reason != last and (not events or reason["s"] > events[-1]["s"]):
+        if (reason and reason != last and reason["s"] not in timeline
+                and (not events or reason["s"] > events[-1]["s"])):
             lines.append(f'  最近一次拒识 {stamp(reason["s"])}　{_state(reason)}')
         lines.append(f'  末次 {stamp(last["s"])}　{_state(last)}')
     return "\n".join(lines)
