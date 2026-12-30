@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
+#include <string_view>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -27,7 +28,20 @@ int main() {
             if (!tracker.push(i, block, estimate)) continue;
             std::cout << clip << ' ' << estimate.end_sample << ' ';
             if (estimate.confirmed()) std::cout << "confirmed " << estimate.hz;
-            else std::cout << (estimate.valid ? "pending" : estimate.reason);
+            else if (estimate.valid) std::cout << "pending";
+            else {
+                std::cout << estimate.reason;
+                if (std::string_view{estimate.reason} == "ambiguous") {
+                    // Explicit absence distinguishes ordinary rejection from a truncated line.
+                    using roomtone::PeakDeadline;
+                    switch (estimate.peak_deadline) {
+                    case PeakDeadline::none: std::cout << " none"; break;
+                    case PeakDeadline::recent_trend: std::cout << " recent_trend"; break;
+                    case PeakDeadline::jitter_and_crest: std::cout << " jitter_and_crest"; break;
+                    case PeakDeadline::envelope: std::cout << " envelope"; break;
+                    }
+                }
+            }
             std::cout << '\n';
         }
         ++clip;

@@ -378,7 +378,7 @@ bool Tracker::PeakCheck::allows_change(const std::array<double, 10>& envelope,
 }
 
 bool Tracker::PeakCheck::competing(const Envelope& window, const std::array<double, 10>& envelope,
-                                   double jitter, double sustained, bool short_trend) {
+                                   double jitter, double sustained, bool short_trend, PeakDeadline& deadline) {
     // A much noisier interval cannot borrow the certainty of a prior tone.
     // Keep a floor for clean signals and allow twice the measured RMS jitter.
     // A single off-band cycle may jump out and straight back. Only the
@@ -422,7 +422,12 @@ bool Tracker::PeakCheck::competing(const Envelope& window, const std::array<doub
     resolved = !short_trend && enough && span.steady_half_seconds(pairs);
     if (resolved)
         relative_ceiling = std::max(jitter_floor * jitter_floor, 4 * noise / (span.bins * span.mean() * span.mean()));
-    return !resolved && span.bins >= 50;  // At 25 s, reject without granting a lock.
+    if (resolved || span.bins < 50) return false;
+    // Report only the first failed test, in the same short-circuit order.
+    // Earlier rejections (including span.moving at 25 s) never get this tag.
+    deadline = short_trend ? PeakDeadline::recent_trend :
+               !enough ? PeakDeadline::jitter_and_crest : PeakDeadline::envelope;
+    return true;
 }
 
 // The coherent fit used to place the crest sectors can predate the
@@ -602,6 +607,7 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
     // Unresolved tones can still fit one frequency near a beat maximum.
     // Compare variation between half-second means with cycle-to-cycle noise.
     bool beating = false, falling = false;
+    PeakDeadline deadline{};
     if (count >= 500) {
         const auto ratio = image_ratio(out.raw_hz - center);
         std::array<double, 10> envelope{};
@@ -681,7 +687,7 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
                   peaks.changed(unmatched, short_jitter, roughness, mean) ||
                   (!hold && (varying || persistent)) ||
                   peaks.competing(trend, envelope, jitter, (differences - reversal) / (2 * 499),
-                                  short_trend && !hold);
+                                  short_trend && !hold, deadline);
     }
 
     // Distinct local maxima plus a residual check for unresolved pairs.
@@ -692,8 +698,10 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
     // Require a full five seconds before assessing the inclusive band.
     if (count >= 500 && !in_band(out.hz)) out.reason = "out_of_band";
     else if (out.prominence_db < 10) out.reason = "low_prominence";
-    else if ((beating && !falling) || second > 0.25118864 * *peak || out.confidence < 0.85) out.reason = "ambiguous";
-    else if (falling || beating || (stable && std::abs(previous - out.hz) > 0.1) ||
+    else if ((beating && !falling) || second > 0.25118864 * *peak || out.confidence < 0.85) {
+        out.reason = "ambiguous";
+        out.peak_deadline = deadline;
+    } else if (falling || beating || (stable && std::abs(previous - out.hz) > 0.1) ||
              std::abs(recent / 10.0 - fitted / double(count)) > 0.45 * std::abs(fitted) / count)
         out.reason = "unstable";
     else {
