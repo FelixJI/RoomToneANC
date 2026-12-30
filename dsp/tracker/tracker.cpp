@@ -1,4 +1,5 @@
 #include "tracker.h"
+#include "spectrum.h"
 #include <algorithm>
 #include <cmath>
 
@@ -528,33 +529,16 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
         window[i] = 0.5 - 0.5 * std::cos(tau * i / count);
         power += std::norm(at(i));
     }
-    constexpr double step = 0.125;
-    constexpr int middle = int((half_band + 5) / step);
+    static_assert(capacity <= detail::grid && detail::step * detail::grid == center);
+    constexpr double step = detail::step;
+    constexpr int middle = detail::middle;
     constexpr int bins = 2 * middle + 1;
-    std::array<double, bins> spectrum{};
+    detail::Powers spectrum;
+    detail::spectrum_power(count, [&](int i) { return at(i) * window[i]; }, spectrum);
     double background = 0;
-    int guards = 0;
-    // Opposite frequency offsets share their cosine and differ only
-    // in the sign of the sine. Baseband data are complex: keep both
-    // components of each sum and score both sides independently.
-    for (int k = 0; k <= middle; ++k) {
-        const double offset = k * step;
-        const auto rotation = std::polar(1.0, tau * offset / center);
-        Complex phase{1}, cosine{}, sine{};
-        for (int i = 0; i < count; ++i) {
-            const auto value = at(i) * window[i];
-            cosine += value * phase.real();
-            sine += value * phase.imag();
-            phase *= rotation;
-        }
-        const Complex quadrature{-sine.imag(), sine.real()};
-        spectrum[middle-k] = std::norm(cosine + quadrature);
-        spectrum[middle+k] = std::norm(cosine - quadrature);
-        if (offset >= half_band + 2) {
-            background += spectrum[middle-k] + spectrum[middle+k];
-            guards += 2;
-        }
-    }
+    constexpr int guards = 2 * (middle - detail::first_guard + 1);
+    for (int k = detail::first_guard; k <= middle; ++k)
+        background += spectrum[middle-k] + spectrum[middle+k];
     const auto peak = std::max_element(spectrum.begin(), spectrum.end());
     // Group existing bins by nearest 2 Hz center. Quantize relative power
     // in ~6 dB steps without another transform or exposing complex samples.
@@ -570,7 +554,10 @@ void Tracker::analyze(Estimate& out, double carrier_hz) {
             const double top = *std::max_element(first, last);
             auto& level = out.bands[(j - first_bin) / stride];
             level = 9;
-            for (double threshold = *peak; level && top < threshold; threshold *= 0.25)
+            // Keep exact quarter-power boundaries in the upper display step.
+            // This allowance is for drawing only, never for peak decisions.
+            const double display_power = top + 1e-12 * *peak;
+            for (double threshold = *peak; level && display_power < threshold; threshold *= 0.25)
                 --level;
         }
     }
