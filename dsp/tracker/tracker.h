@@ -1,5 +1,6 @@
 #pragma once
 #include "band.h"
+#include "mixer.h"
 #include <array>
 #include <complex>
 #include <cstdint>
@@ -38,6 +39,7 @@ private:
     static constexpr int capacity = 600;
     std::array<Phasor, capacity> history{};
     std::uint64_t next = 0;
+    detail::Mixer<cycle> mixer;
     Phasor sum{};
     double energy = 0;
     int samples = 0;
