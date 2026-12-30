@@ -81,9 +81,54 @@ void check_padding() {
         }
     }
 }
+
+// The first background bin can itself be the competing maximum. Near a
+// flat shoulder, preserve the original strict comparison with its inner
+// neighbour. The tie can fall on either side on different math libraries.
+void check_guard() {
+    for (int side : {-1, 1}) {
+        for (double delta : {-1e-11, -1e-15, 0., 1e-15, 1e-11}) {
+            std::array<Complex, 490> input;
+            for (int i = 0; i < 490; ++i) {
+                const double t = side * tau * (i - 245) / 800;
+                const double w = 1 - std::cos(tau * i / 490);
+                auto tone = [=](double k) { return std::polar(1., k*t); };
+                input[i] = w/8 * (tone(92.32) + w * (
+                    (-.08682948174281616 + delta) * (tone(95) - tone(96))
+                    + .268967278649588 * (tone(96) - .5013*tone(92))));
+            }
+            roomtone::detail::Powers actual, reference{};
+            roomtone::detail::spectrum_power(490, [&](int i) { return input[i]; }, actual);
+
+            // Use the old paired order, not a mathematical tie-break.
+            for (int k = 92; k <= 97; ++k) {
+                const auto rotation = std::polar(1., tau * (k * .125) / 100.);
+                Complex phase{1}, cosine{}, sine{};
+                for (auto z : input) {
+                    cosine += z * phase.real();
+                    sine += z * phase.imag();
+                    phase *= rotation;
+                }
+                const Complex q{-sine.imag(), sine.real()};
+                reference[120 + side*k] = std::norm(side > 0 ? cosine-q : cosine+q);
+            }
+            const int j = 120 + side*96;
+            auto competes = [&](const auto& p) {
+                return p[j] > p[j-1] && p[j] >= p[j+1]
+                    && p[j] > .25118864 * p[120 + side*92];
+            };
+            if (competes(actual) != competes(reference)) {
+                std::cerr << "guard competition changed, side=" << side
+                          << " delta=" << delta << '\n';
+                std::exit(1);
+            }
+        }
+    }
+}
 }  // namespace
 
 int main() {
+    check_guard();
     check_padding();
     for (int count = 100; count <= 600; count += 10)
         check(count, 573, 1.);

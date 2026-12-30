@@ -72,7 +72,9 @@ void spectrum_power(int count, Windowed at, Powers& spectrum) {
     // The screening floor is below the 0.25118864 decision threshold.
     const double top = *std::max_element(spectrum.begin(), spectrum.end());
     std::array<bool, first_guard> revisit{};
-    for (int k = 1 - first_guard; k < first_guard; ++k) {
+    // A maximum at the first background bin also needs its inner neighbour.
+    static_assert(first_guard < middle);
+    for (int k = -first_guard; k <= first_guard; ++k) {
         const int j = middle + k;
         if (spectrum[j] < .25 * top ||
             spectrum[j] + 1e-12 * top < std::max(spectrum[j-1], spectrum[j+1])) continue;
