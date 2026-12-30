@@ -64,6 +64,10 @@ jobs:
         run: bash tests/ui/run.sh
       - name: 验证合成信号的锁频、拒识和撤出
         run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/tracker/spectrum.cpp -o "$RUNNER_TEMP/test-spectrum"
+          "$RUNNER_TEMP/test-spectrum"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tests/tracker/decisions.cpp dsp/tracker/tracker.cpp -o "$RUNNER_TEMP/test-decisions"
+          "$RUNNER_TEMP/test-decisions"
           python3 tests/tracker/run.py
           python3 tests/tracker/test_evidence.py -v
       - name: 核对 WAV 低通转换、原始逐窗跟踪、确认与撤回
